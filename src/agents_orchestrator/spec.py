@@ -493,6 +493,11 @@ class AutoCompact(_Strict):
         return v
 
 
+class ToolHygiene(_Strict):
+    deny_wait: bool | None = None
+    read_max_bytes: int | None = Field(default=None, ge=1)
+
+
 class Permissions(_Strict):
     allow: list[str] | None = None
     deny: list[str] | None = None
@@ -541,6 +546,7 @@ class WrapperSettings(_Strict):
 
     hooks: dict[str, list[HookAction]] | None = None
     auto_compact: AutoCompact | None = None
+    tool_hygiene: ToolHygiene | None = None
     system_append: str | None = Field(default=None, max_length=SYSTEM_APPEND_MAX)
     permissions: Permissions | None = None
     mcp_servers: dict[str, McpServer] | None = None

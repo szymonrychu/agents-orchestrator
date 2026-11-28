@@ -142,6 +142,17 @@ class Settings(BaseSettings):
     default_memory_limit: str = "8Gi"
     default_replicas: int = 1
     default_auto_compact_pct: int = 95
+    #: Leaders (hive or session_messaging): the prompt-cache TTL pinned in the pod env (None: the
+    #: Claude Code default) and the idle auto-compaction default and cap, kept below the 1h TTL
+    #: so a compaction fires while the cache is warm (S-100 step 5).
+    prompt_cache_ttl_leader: Literal["5m", "1h"] | None = "1h"
+    leader_idle_compact_seconds: int = Field(default=3000, gt=0, le=3300)
+    #: Sets ENABLE_TOOL_SEARCH in every pod (None: the Claude Code default).
+    enable_tool_search: bool | None = None
+    #: `sessions.tool_hygiene` defaults of the wrapper; rendered only when they differ from the
+    #: wrapper's own (a preset's `wrapper.tool_hygiene` always renders).
+    tool_hygiene_deny_wait: bool = True
+    tool_hygiene_read_max_bytes: int | None = Field(default=8000, ge=1)
     default_restart_continue_prompt: str = (
         "Claude was restarted. Continue the task where you left off."
     )

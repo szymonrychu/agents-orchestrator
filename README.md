@@ -45,6 +45,10 @@ Every process reads `ORCH_*` variables (the contract `agents-orchestrator-settin
 | `ORCH_DEFAULT_MEMORY_LIMIT` | `8Gi` | api, reconciler | agent container memory limit filled in when a session is created and the key is empty |
 | `ORCH_DEFAULT_REPLICAS` | `1` | api | default agents per session |
 | `ORCH_DEFAULT_AUTO_COMPACT_PCT` | `95` | api, dispatcher | auto-compact threshold percent (gauge tick, CLAUDE_AUTOCOMPACT_PCT_OVERRIDE and the `hive_state` handover hint) |
+| `ORCH_PROMPT_CACHE_TTL_LEADER` | `1h` | api, dispatcher | `CLAUDE_CODE_PROMPT_CACHE_TTL` (`5m` or `1h`) in the pods of leaders (hive or session_messaging); empty: not set |
+| `ORCH_LEADER_IDLE_COMPACT_SECONDS` | `3000` | api, dispatcher | leaders' `sessions.auto_compact.idle_seconds` when the preset sets none; any value is clamped to 3300 so compaction fires inside the 1h cache |
+| `ORCH_ENABLE_TOOL_SEARCH` | unset | api, dispatcher | sets `ENABLE_TOOL_SEARCH` (true or false) in every pod |
+| `ORCH_TOOL_HYGIENE_DENY_WAIT`, `ORCH_TOOL_HYGIENE_READ_MAX_BYTES` | `true`, `8000` | api, dispatcher | wrapper `sessions.tool_hygiene`, rendered only when they differ from these defaults (needs a wrapper with the key); a preset's `wrapper.tool_hygiene` replaces the block |
 | `ORCH_DEFAULT_RESTART_CONTINUE_PROMPT` | `Claude was restarted. Continue the task where you left off.` | reconciler | `sessions.restart_continue_prompt` rendered into every agent wrapper config unless `spec.wrapper.restart_continue_prompt` is set: the prompt that continues a turn cut off by a claude crash or a wrapper shutdown (pod restart) instead of failing it; `$` is escaped like a `spec.wrapper` string; empty disables the continuation |
 | `ORCH_PVC_STORAGE_CLASS` | `rook-ceph-rwx` | api, reconciler | RWX storage class |
 | `ORCH_PVC_SIZE` | `20Gi` | api, reconciler | workspace PVC size |

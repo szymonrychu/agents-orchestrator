@@ -79,6 +79,7 @@ NON_SECURITY: frozenset[str] = frozenset(
         "wrapper.max_restarts",
         "wrapper.turn_max_seconds",
         "wrapper.agent_commands",
+        "wrapper.tool_hygiene",
     }
 )
 # Fields of a live session that a spec edit may not change.

@@ -1311,3 +1311,38 @@ def test_envelope_stop_hook_comes_before_preset_stop_hooks():
     stop = cfg["hooks"]["onStop"]
     assert stop[0]["url"].endswith("/agent/v1/envelope/stop")
     assert stop[1]["run"] == "echo mine"
+
+
+@pytest.mark.parametrize(
+    ("spec", "ttl"),
+    [({"replicas": 2}, "1h"), ({"session_messaging": True}, "1h"), ({}, None)],
+    ids=["hive", "session_messaging", "plain"],
+)
+def test_cache_ttl_env_only_on_leaders(spec, ttl):
+    objs = render.render_session(make_session(**spec), make_settings(), TOKENS)
+    assert config_of(objs)["claude"]["env"].get("claude_code_prompt_cache_ttl") == ttl
+
+
+@pytest.mark.parametrize(
+    ("spec", "idle"),
+    [
+        ({"replicas": 2}, 3000),
+        ({"replicas": 2, "wrapper": {"auto_compact": {"idle_seconds": 9000}}}, 3300),
+        ({"replicas": 2, "wrapper": {"auto_compact": {"idle_seconds": 1800}}}, 1800),
+        ({}, None),
+    ],
+    ids=["default", "clamped", "kept", "plain"],
+)
+def test_auto_compact_idle_below_leader_ttl(spec, idle):
+    objs = render.render_session(make_session(**spec), make_settings(), TOKENS)
+    compact = config_of(objs)["sessions"].get("auto_compact", {})
+    assert compact.get("idle_seconds") == idle
+
+
+def test_preset_overrides_tool_hygiene():
+    settings = make_settings(tool_hygiene_deny_wait=False)
+    plain = config_of(render.render_session(make_session(), settings, TOKENS))
+    assert plain["sessions"]["tool_hygiene"] == {"deny_wait": False, "read_max_bytes": 8000}
+    preset = make_session(wrapper={"tool_hygiene": {"read_max_bytes": 500}})
+    cfg = config_of(render.render_session(preset, settings, TOKENS))
+    assert cfg["sessions"]["tool_hygiene"] == {"read_max_bytes": 500}
