@@ -1,5 +1,6 @@
-"""The hard usage gate: where the account's usage stands (`UsageSource`) and whether a start
-or scale-up must be refused (`breach`, raised as `refusal` by `check` and `enforce`).
+"""The usage gate: where the account's usage stands (`UsageSource`) and whether a start or
+scale-up must be refused (`gate`, raised as `refusal` by `check` and `enforce`): a hard breach
+on either window (409 `usage_quota`), or the weekly soft limit (409 `usage_soft_quota`).
 
 The usage service (agents-usage) answers `GET /usage/v1/current`. Missing or reset data never
 gates: an unreachable service, a timeout, a bad answer, an absent window or a window that has
@@ -16,6 +17,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictFloat, StrictInt, ValidationError
@@ -48,15 +50,16 @@ class Breach:
     limit: int
     resets_at: datetime
     stale: bool = False
+    code: Literal["usage_quota", "usage_soft_quota"] = "usage_quota"
 
 
-def breach(
+def _hard_breach(
     windows: dict[str, UsageWindow] | None,
     quota: UsageQuota | None,
     default_pct: int,
     now: datetime,
 ) -> Breach | None:
-    """The breach to report, or None when a start may proceed.
+    """The hard breach to report, or None.
 
     A metric gates when its window exists, has not reset yet and `percent >= limit` (`>=`, so
     the default 100 gates at the real limit). A stale reading gates too (agents go quiet at
@@ -79,15 +82,58 @@ def breach(
     return max(found, key=lambda b: b.resets_at, default=None)
 
 
+def _soft_breach(
+    windows: dict[str, UsageWindow] | None,
+    quota: UsageQuota | None,
+    now: datetime,
+) -> Breach | None:
+    """The weekly soft breach: `seven_day` at or above `seven_day_soft_pct`. No soft limit
+    unless the spec sets one; there is no five-hour soft limit."""
+    soft = quota.seven_day_soft_pct if quota is not None else None
+    window = (windows or {}).get("seven_day")
+    if soft is None or window is None or window.resets_at <= now or window.percent < soft:
+        return None
+    return Breach(
+        "seven_day", window.percent, soft, window.resets_at, window.stale, "usage_soft_quota"
+    )
+
+
+def gate(
+    windows: dict[str, UsageWindow] | None,
+    quota: UsageQuota | None,
+    default_pct: int,
+    now: datetime,
+) -> Breach | None:
+    """The breach to report, or None when a start may proceed: a hard breach over both metrics
+    first, else the soft breach on `seven_day`."""
+    return _hard_breach(windows, quota, default_pct, now) or _soft_breach(windows, quota, now)
+
+
+def usage_state(
+    windows: dict[str, UsageWindow] | None,
+    quota: UsageQuota | None,
+    default_pct: int,
+    now: datetime,
+) -> Literal["ok", "soft", "hard"] | None:
+    """Where the session stands against its limits; None when the usage is unknown."""
+    if not windows:
+        return None
+    found = gate(windows, quota, default_pct, now)
+    if found is None:
+        return "ok"
+    return "soft" if found.code == "usage_soft_quota" else "hard"
+
+
 def refusal(b: Breach, now: datetime) -> ApiError:
-    """409 `usage_quota` with the breach as `usage` (`stale` true for an old reading) and the
+    """409 `b.code` with the breach as `usage` (`stale` true for an old reading) and the
     seconds until it resets, at least 1, as `retry_after` (body and `Retry-After` header)."""
     resets_at = b.resets_at.isoformat()
     reading = " (stale reading, a lower bound)" if b.stale else ""
+    kind = "soft limit" if b.code == "usage_soft_quota" else "quota"
     return ApiError(
         409,
-        "usage_quota",
-        f"{b.metric} usage {b.percent:g}%{reading} is at or above the quota {b.limit}% "
+        b.code,
+        f"{b.metric} usage {b.percent:g}%{reading} is at or above the {kind} {b.limit}% "
         f"until {resets_at}",
         retry_after=max(1, math.ceil((b.resets_at - now).total_seconds())),
         extra={
@@ -109,7 +155,7 @@ def check(
     now: datetime,
 ) -> None:
     """Raise the refusal when the windows breach the quota; return otherwise."""
-    found = breach(windows, quota, default_pct, now)
+    found = gate(windows, quota, default_pct, now)
     if found is not None:
         raise refusal(found, now)
 

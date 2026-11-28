@@ -1,0 +1,129 @@
+"""The weekly soft limit: validated below the hard quota, refused at start and scale-up (409
+`usage_soft_quota`), and shown with each session's `usage_state` on the admin usage view."""
+
+from __future__ import annotations
+
+import pytest
+from factories import insert_session
+from fastapi.exceptions import RequestValidationError
+from test_agent_scale import replicas_of
+from test_agent_session_messaging import alone
+from test_api_agent import client_for as agent_client
+from test_api_agent import headers
+from test_api_agent import make_settings as agent_settings
+from test_api_sessions import assert_error, client_for, make_settings
+from test_api_usage_gate import (
+    Upstream,
+    close_usage_sources,  # noqa: F401
+    gated,
+    make_preset,
+    session_count,
+    windows,
+)
+from test_session_spec_service import _patch, _seed
+
+from agents_orchestrator.api.admin import ADMIN_PREFIX
+from agents_orchestrator.api.errors import ApiError
+
+C = "/api/v1/sessions"
+P = "/api/v1/presets"
+USAGE = f"{ADMIN_PREFIX}/usage"
+
+# columns: soft, hard, ORCH_USAGE_QUOTA_DEFAULT, accepted
+SOFT_VS_HARD = [
+    (90, 90, 100, False),
+    (95, None, 90, False),
+    (80, 90, 100, True),
+    (80, None, 100, True),
+]
+
+
+def quota(soft, hard) -> dict:
+    return {"seven_day_soft_pct": soft, **({"seven_day_pct": hard} if hard else {})}
+
+
+@pytest.mark.parametrize(("soft", "hard", "default", "ok"), SOFT_VS_HARD)
+async def test_soft_must_be_below_hard_on_preset_create(pool, dsn, soft, hard, default, ok):
+    app = gated(make_settings(dsn, usage_quota_default=default), pool, Upstream())
+    async with client_for(app) as http:
+        r = await http.post(P, json={"name": "p", "spec": {"usage_quota": quota(soft, hard)}})
+    assert r.status_code == (201 if ok else 422), r.text
+    if not ok:
+        assert "seven_day_soft_pct" in r.text
+
+
+@pytest.mark.parametrize(("soft", "hard", "default", "ok"), SOFT_VS_HARD)
+async def test_soft_must_be_below_hard_on_session_patch(pool, dsn, soft, hard, default, ok):
+    settings = agent_settings(dsn).model_copy(update={"usage_quota_default": default})
+    me = await alone(pool, "soft-patch", superleader=True)
+    await _seed(pool, settings, me, {})
+    patch = {"usage_quota": quota(soft, hard)}
+    if ok:
+        await _patch(pool, settings, me, me, patch)
+    else:
+        # soft >= an explicit hard fails the body model; soft >= the default hard fails validation
+        with pytest.raises((ApiError, RequestValidationError)):
+            await _patch(pool, settings, me, me, patch)
+
+
+async def test_create_refused_at_soft(pool, dsn):
+    app = gated(make_settings(dsn), pool, Upstream(windows(seven_day=85.0)))
+    async with client_for(app) as http:
+        preset = await make_preset(http, "soft", {"usage_quota": {"seven_day_soft_pct": 80}})
+        before = await session_count(pool)
+        r = await http.post(C, json={"preset_id": preset["id"], "slug": "over"})
+    assert_error(r, 409, "usage_soft_quota")
+    assert r.json()["error"]["usage"]["limit"] == 80
+    assert await session_count(pool) == before
+
+
+async def test_scale_up_refused_at_soft(pool, dsn):
+    spec = {"replicas": 1, "max_replicas": 3, "usage_quota": {"seven_day_soft_pct": 80}}
+    c = await insert_session(pool, spec=spec)
+    app = gated(make_settings(dsn), pool, Upstream(windows(seven_day=85.0)))
+    async with client_for(app) as http:
+        r = await http.post(f"{C}/{c['id']}/scale", json={"replicas": 2})
+    assert_error(r, 409, "usage_soft_quota")
+    assert await replicas_of(pool, c["id"]) == 1
+
+
+async def test_admin_usage_lists_session_states(pool, dsn):
+    boss = await alone(pool, "u-boss", superleader=True)
+    async with pool.connection() as conn:
+        await conn.execute("INSERT INTO projects (slug, name) VALUES ('other', 'Other')")
+    soft = await alone(pool, "u-soft", project="other")
+    async with pool.connection() as conn:
+        await conn.execute("UPDATE sessions SET usage_state = 'soft' WHERE id = %s", (soft.id,))
+        await conn.execute(
+            'UPDATE sessions SET spec = spec || \'{"usage_quota": {"seven_day_soft_pct": 70,'
+            ' "seven_day_pct": 95}}\' WHERE id = %s',
+            (soft.id,),
+        )
+    app = gated(agent_settings(dsn), pool, Upstream(windows(seven_day=10)))
+    async with agent_client(app, boss.leader_ip) as http:
+        r = await http.get(USAGE, headers=headers(boss.id))
+    assert r.status_code == 200, r.text
+    by_slug = {s["slug"]: s for s in r.json()["sessions"]}
+    assert by_slug["u-soft"] == {
+        "id": str(soft.id),
+        "slug": "u-soft",
+        "preset": None,
+        "seven_day_soft_pct": 70,
+        "seven_day_hard_pct": 95,
+        "usage_state": "soft",
+    }
+    assert by_slug["u-boss"]["seven_day_soft_pct"] is None
+    assert by_slug["u-boss"]["seven_day_hard_pct"] == 100
+    assert by_slug["u-boss"]["usage_state"] == "ok"
+
+
+async def test_admin_usage_leader_sees_only_its_projects(pool, dsn):
+    async with pool.connection() as conn:
+        await conn.execute("INSERT INTO projects (slug, name) VALUES ('other', 'Other')")
+    mine = await alone(pool, "u-mine", project="default")
+    await alone(pool, "u-theirs", project="other")
+    app = gated(agent_settings(dsn), pool, Upstream(windows(seven_day=10)))
+    async with agent_client(app, mine.leader_ip) as http:
+        r = await http.get(USAGE, headers=headers(mine.id))
+    assert r.status_code == 200, r.text
+    assert [s["slug"] for s in r.json()["sessions"]] == ["u-mine"]

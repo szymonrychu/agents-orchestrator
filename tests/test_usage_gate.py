@@ -13,10 +13,11 @@ from agents_orchestrator.api.usage_gate import (
     Breach,
     UsageSource,
     UsageWindow,
-    breach,
     check,
     enforce,
+    gate,
     refusal,
+    usage_state,
 )
 from agents_orchestrator.spec import UsageQuota
 
@@ -32,86 +33,148 @@ def test_gated_metrics():
 
 
 def test_default_100_gates_at_100():
-    assert breach({"seven_day": W(100.0)}, None, 100, NOW) == Breach(
+    assert gate({"seven_day": W(100.0)}, None, 100, NOW) == Breach(
         "seven_day", 100.0, 100, NOW + timedelta(hours=24)
     )
 
 
 def test_over_100_gates():
-    assert breach({"seven_day": W(103.0)}, None, 100, NOW) == Breach(
+    assert gate({"seven_day": W(103.0)}, None, 100, NOW) == Breach(
         "seven_day", 103.0, 100, NOW + timedelta(hours=24)
     )
 
 
 def test_below_quota_passes():
-    assert breach({"seven_day": W(79.99)}, UsageQuota(seven_day_pct=80), 100, NOW) is None
+    assert gate({"seven_day": W(79.99)}, UsageQuota(seven_day_pct=80), 100, NOW) is None
 
 
 def test_at_quota_gates():
-    got = breach({"seven_day": W(80.0)}, UsageQuota(seven_day_pct=80), 100, NOW)
+    got = gate({"seven_day": W(80.0)}, UsageQuota(seven_day_pct=80), 100, NOW)
     assert got == Breach("seven_day", 80.0, 80, NOW + timedelta(hours=24))
 
 
 def test_default_applies_without_quota_for_that_metric():
     quota = UsageQuota(five_hour_pct=50)
-    assert breach({"seven_day": W(99.0)}, quota, 100, NOW) is None
-    assert breach({"seven_day": W(99.0)}, quota, 90, NOW).limit == 90
+    assert gate({"seven_day": W(99.0)}, quota, 100, NOW) is None
+    assert gate({"seven_day": W(99.0)}, quota, 90, NOW).limit == 90
 
 
 def test_quota_per_metric():
     quota = UsageQuota(five_hour_pct=50)
     windows = {"five_hour": W(60.0, hours=3), "seven_day": W(99.0)}
-    got = breach(windows, quota, 100, NOW)
+    got = gate(windows, quota, 100, NOW)
     assert got == Breach("five_hour", 60.0, 50, NOW + timedelta(hours=3))
 
 
 def test_stale_breaching_reading_still_gates():
-    got = breach({"seven_day": W(99.0, stale=True)}, UsageQuota(seven_day_pct=10), 100, NOW)
+    got = gate({"seven_day": W(99.0, stale=True)}, UsageQuota(seven_day_pct=10), 100, NOW)
     assert got == Breach("seven_day", 99.0, 10, NOW + timedelta(hours=24), stale=True)
 
 
 def test_fresh_breach_is_not_marked_stale():
-    assert breach({"seven_day": W(99.0)}, None, 90, NOW).stale is False
+    assert gate({"seven_day": W(99.0)}, None, 90, NOW).stale is False
 
 
 def test_stale_non_breaching_reading_passes():
-    assert breach({"seven_day": W(9.0, stale=True)}, UsageQuota(seven_day_pct=10), 100, NOW) is None
+    assert gate({"seven_day": W(9.0, stale=True)}, UsageQuota(seven_day_pct=10), 100, NOW) is None
 
 
 def test_stale_reading_already_reset_passes():
     stale_reset = W(99.0, stale=True, hours=0)
-    assert breach({"seven_day": stale_reset}, UsageQuota(seven_day_pct=10), 100, NOW) is None
+    assert gate({"seven_day": stale_reset}, UsageQuota(seven_day_pct=10), 100, NOW) is None
 
 
 def test_missing_data_passes():
-    assert breach(None, None, 100, NOW) is None
-    assert breach({}, None, 100, NOW) is None
-    assert breach({"seven_day": W(99.0)}, None, 90, NOW).metric == "seven_day"
-    assert breach({"other": W(99.0)}, None, 90, NOW) is None
+    assert gate(None, None, 100, NOW) is None
+    assert gate({}, None, 100, NOW) is None
+    assert gate({"seven_day": W(99.0)}, None, 90, NOW).metric == "seven_day"
+    assert gate({"other": W(99.0)}, None, 90, NOW) is None
 
 
 def test_reset_window_never_gates():
-    assert breach({"seven_day": W(99.0, hours=0)}, UsageQuota(seven_day_pct=10), 100, NOW) is None
-    assert breach({"seven_day": W(99.0, hours=-1)}, UsageQuota(seven_day_pct=10), 100, NOW) is None
+    assert gate({"seven_day": W(99.0, hours=0)}, UsageQuota(seven_day_pct=10), 100, NOW) is None
+    assert gate({"seven_day": W(99.0, hours=-1)}, UsageQuota(seven_day_pct=10), 100, NOW) is None
 
 
 def test_absent_and_unavailable():
     quota = UsageQuota(seven_day_pct=10)
-    assert breach({}, quota, 100, NOW) is None
-    assert breach(None, quota, 100, NOW) is None
+    assert gate({}, quota, 100, NOW) is None
+    assert gate(None, quota, 100, NOW) is None
 
 
 def test_ungated_metric_ignored():
-    assert breach({"seven_day_opus": W(100.0)}, None, 100, NOW) is None
+    assert gate({"seven_day_opus": W(100.0)}, None, 100, NOW) is None
 
 
 def test_latest_reset_reported():
     windows = {"five_hour": W(100.0, hours=2), "seven_day": W(100.0, hours=48)}
-    got = breach(windows, None, 100, NOW)
+    got = gate(windows, None, 100, NOW)
     assert got.metric == "seven_day"
     assert got.resets_at == NOW + timedelta(hours=48)
     windows = {"five_hour": W(100.0, hours=60), "seven_day": W(100.0, hours=48)}
-    assert breach(windows, None, 100, NOW).metric == "five_hour"
+    assert gate(windows, None, 100, NOW).metric == "five_hour"
+
+
+def Q(soft=None, hard=None, five=None):
+    return UsageQuota(seven_day_soft_pct=soft, seven_day_pct=hard, five_hour_pct=five)
+
+
+@pytest.mark.parametrize(
+    ("windows", "quota", "code", "metric", "limit"),
+    [
+        ({"seven_day": W(95.0)}, Q(90, 100), "usage_soft_quota", "seven_day", 90),
+        ({"seven_day": W(100.0)}, Q(90, 100), "usage_quota", "seven_day", 100),
+        ({"seven_day": W(89.0)}, Q(90, 100), None, None, None),
+        ({"seven_day": W(99.0)}, None, None, None, None),  # Q4: no soft limit unless set
+        ({"five_hour": W(100.0)}, Q(90, 100), "usage_quota", "five_hour", 100),
+        ({"five_hour": W(95.0)}, Q(90, 100), None, None, None),  # Q5: weekly only
+        ({"seven_day": W(95.0, hours=0)}, Q(90, 100), None, None, None),  # window reset
+        (
+            {"five_hour": W(100.0), "seven_day": W(95.0)},
+            Q(90, 100),
+            "usage_quota",
+            "five_hour",
+            100,
+        ),  # hard first over both metrics
+    ],
+)
+def test_gate_refuses_by_level(windows, quota, code, metric, limit):
+    got = gate(windows, quota, 100, NOW)
+    if code is None:
+        assert got is None
+    else:
+        assert (got.code, got.metric, got.limit) == (code, metric, limit)
+
+
+@pytest.mark.parametrize(
+    ("windows", "expected"),
+    [
+        (None, None),
+        ({}, None),
+        ({"seven_day": W(50.0)}, "ok"),
+        ({"seven_day": W(90.0)}, "soft"),
+        ({"seven_day": W(100.0)}, "hard"),
+        ({"seven_day": W(95.0, stale=True)}, "soft"),
+        ({"seven_day": W(95.0, hours=0)}, "ok"),
+        ({"five_hour": W(100.0)}, "hard"),
+    ],
+)
+def test_usage_state(windows, expected):
+    assert usage_state(windows, Q(90, 100), 100, NOW) == expected
+
+
+def test_soft_refusal_body():
+    b = gate({"seven_day": W(95.0)}, Q(90, 100), 100, NOW)
+    err = refusal(b, NOW)
+    assert (err.status, err.code) == (409, "usage_soft_quota")
+    assert err.extra["usage"] == {
+        "metric": "seven_day",
+        "percent": 95.0,
+        "limit": 90,
+        "resets_at": (NOW + timedelta(hours=24)).isoformat(),
+        "stale": False,
+    }
+    assert err.retry_after == 24 * 3600
 
 
 # --- UsageSource ---------------------------------------------------------------------------

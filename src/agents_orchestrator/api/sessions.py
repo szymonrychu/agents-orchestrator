@@ -186,6 +186,7 @@ def _view(session: repo.Session, agg: dict | None, settings: Settings) -> schema
         parked_at=session.parked_at,
         parked_reason=session.parked_reason,
         parked_detail=session.parked_detail,
+        usage_state=session.usage_state,
     )
 
 

@@ -332,6 +332,23 @@ def test_tighten_quota(metric):
     assert tighten(q(30), {}, quota_default=20) == []  # the default is tighter than the stored
 
 
+@pytest.mark.parametrize(
+    ("stored", "new", "looser"),
+    [
+        (None, 80, False),
+        (80, 70, False),
+        (70, 80, True),
+        (80, None, True),
+    ],
+)
+def test_agent_edit_soft_limit(stored, new, looser):
+    def q(v):
+        return {"usage_quota": {"seven_day_soft_pct": v}}
+
+    want = ["usage_quota.seven_day_soft_pct"] if looser else []
+    assert tighten(q(stored), q(new)) == want
+
+
 def test_tighten_quota_metrics_are_independent():
     stored = {"usage_quota": {"five_hour_pct": 50, "seven_day_pct": 50}}
     new = {"usage_quota": {"five_hour_pct": 60, "seven_day_pct": 40}}

@@ -475,6 +475,8 @@ class SessionView(BaseModel):
     parked_at: datetime | None = None
     parked_reason: ParkedReason | None = None
     parked_detail: dict[str, Any] | None = None
+    # where the session stands against the weekly usage limits (soft or hard: no starts)
+    usage_state: Literal["ok", "soft", "hard"] = "ok"
 
 
 class InitScriptsIn(BaseModel):
@@ -689,6 +691,18 @@ class UsageWindowView(BaseModel):
     source: str | None
 
 
+class UsageSessionView(BaseModel):
+    """One session's effective usage limits and state (`seven_day_pct` falls back to the deploy
+    default quota)."""
+
+    id: uuid.UUID
+    slug: str
+    preset: str | None
+    seven_day_soft_pct: int | None
+    seven_day_hard_pct: int
+    usage_state: Literal["ok", "soft", "hard"]
+
+
 class UsageView(BaseModel):
     """The account's usage windows as the usage gate reads them (read-only)."""
 
@@ -698,6 +712,7 @@ class UsageView(BaseModel):
     updated_at: datetime | None
     five_hour: UsageWindowView | None
     seven_day: UsageWindowView | None
+    sessions: list[UsageSessionView] = []
 
 
 class SessionTokens(BaseModel):

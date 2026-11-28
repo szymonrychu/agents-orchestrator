@@ -112,6 +112,8 @@ class Session:
     parked_detail: dict[str, Any] | None = None
     park_notified_at: datetime | None = None
     guard_reset_at: datetime | None = None
+    # where the session stands against the weekly usage limits: ok, soft or hard
+    usage_state: str = "ok"
 
     @property
     def projects(self) -> tuple[str, ...]:
@@ -157,6 +159,7 @@ def _from_row(row: dict[str, Any]) -> Session:
         parked_detail=row["parked_detail"],
         park_notified_at=row["park_notified_at"],
         guard_reset_at=row["guard_reset_at"],
+        usage_state=row["usage_state"],
     )
 
 

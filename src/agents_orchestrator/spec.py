@@ -683,10 +683,23 @@ def _volume_problems(spec: SessionSpec, max_per_preset: int) -> list[str]:
 class UsageQuota(_Strict):
     """Per-preset ceilings, in percent of the account's usage windows, below the default
     (`ORCH_USAGE_QUOTA_DEFAULT`) at which starting or growing a session is refused. A metric
-    left unset uses the default."""
+    left unset uses the default. `seven_day_soft_pct` is the weekly soft limit: at or above it no
+    session of the preset starts or scales up (409 `usage_soft_quota`); unset means no soft
+    limit."""
 
     five_hour_pct: int | None = Field(default=None, ge=1, le=100)
     seven_day_pct: int | None = Field(default=None, ge=1, le=100)
+    seven_day_soft_pct: int | None = Field(default=None, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def _soft_below_hard(self) -> UsageQuota:
+        if (
+            self.seven_day_soft_pct is not None
+            and self.seven_day_pct is not None
+            and self.seven_day_soft_pct >= self.seven_day_pct
+        ):
+            raise ValueError("seven_day_soft_pct must be lower than seven_day_pct")
+        return self
 
 
 class InactivityLimits(_Strict):
@@ -1090,6 +1103,17 @@ def validate_spec(spec: SessionSpec, settings: Settings, stored: SessionSpec | N
         and (stored is None or spec.image != stored.image)
     ):
         errors.append(f"image {spec.image!r} is not in the allowed agent images")
+    quota = spec.usage_quota
+    if (
+        quota is not None
+        and quota.seven_day_soft_pct is not None
+        and quota.seven_day_pct is None
+        and quota.seven_day_soft_pct >= settings.usage_quota_default
+    ):
+        errors.append(
+            "usage_quota.seven_day_soft_pct: must be lower than the effective seven_day_pct "
+            f"({settings.usage_quota_default})"
+        )
     if spec.discard_hook_url is not None:
         parsed = urlparse(spec.discard_hook_url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:

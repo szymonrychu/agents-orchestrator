@@ -68,6 +68,7 @@ from agents_orchestrator.db import queue as q
 from agents_orchestrator.db import sessions as sessions_repo
 from agents_orchestrator.db.usage_rollup import usage_rollup
 from agents_orchestrator.settings import Settings
+from agents_orchestrator.spec import UsageQuota
 
 log = logging.getLogger(__name__)
 
@@ -1153,12 +1154,28 @@ async def cancel_session_message(
 # ---------------------------------------------------------------- usage
 
 
+def _usage_session_view(
+    session: sessions_repo.Session, settings: Settings
+) -> schemas.UsageSessionView:
+    quota = session.spec.usage_quota or UsageQuota()
+    return schemas.UsageSessionView(
+        id=session.id,
+        slug=session.slug,
+        preset=session.preset_name,
+        seven_day_soft_pct=quota.seven_day_soft_pct,
+        seven_day_hard_pct=quota.seven_day_pct or settings.usage_quota_default,
+        usage_state=session.usage_state,
+    )
+
+
 # leader gate: the current window (decision 934); history and sessions stay superleader
 @leader_router.get("/usage", response_model=schemas.UsageView)
-async def get_usage(usage: Usage) -> schemas.UsageView:
+async def get_usage(request: Request, pool: Pool, settings: Cfg, usage: Usage) -> schemas.UsageView:
     """The account's five_hour and seven_day windows, read-only, from the same cached
-    `UsageSource` the usage gate reads. An unconfigured or unreachable usage service answers
-    200 with `available` false and null windows: the gate allows then, and so does this."""
+    `UsageSource` the usage gate reads, and `sessions`: the effective weekly limits and
+    `usage_state` of the sessions the caller may list. An unconfigured or unreachable usage
+    service answers 200 with `available` false and null windows: the gate allows then, and so
+    does this."""
     windows = await usage.current() if usage is not None else None
     windows = windows or {}
 
@@ -1176,6 +1193,8 @@ async def get_usage(usage: Usage) -> schemas.UsageView:
 
     five, seven = view("five_hour"), view("seven_day")
     seen = [w.observed_at for w in (five, seven) if w is not None and w.observed_at]
+    async with pool.connection() as conn:
+        found = await sessions_repo.list_sessions(conn, projects=caller_projects(request))
     return schemas.UsageView(
         configured=usage is not None,
         available=bool(windows),
@@ -1183,4 +1202,20 @@ async def get_usage(usage: Usage) -> schemas.UsageView:
         updated_at=max(seen, default=None),
         five_hour=five,
         seven_day=seven,
+        sessions=[
+            schemas.UsageSessionView(
+                id=c.id,
+                slug=c.slug,
+                preset=c.preset_name,
+                seven_day_soft_pct=c.spec.usage_quota.seven_day_soft_pct
+                if c.spec.usage_quota
+                else None,
+                seven_day_hard_pct=(
+                    c.spec.usage_quota.seven_day_pct if c.spec.usage_quota else None
+                )
+                or settings.usage_quota_default,
+                usage_state=c.usage_state,
+            )
+            for c in found
+        ],
     )
