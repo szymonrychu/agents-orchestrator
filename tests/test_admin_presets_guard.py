@@ -653,6 +653,7 @@ NON_SECURITY_EDITS: dict[str, dict] = {
     "wrapper.max_restarts": {"wrapper": {"max_restarts": 2}},
     "wrapper.turn_max_seconds": {"wrapper": {"turn_max_seconds": 900}},
     "wrapper.agent_commands": {"wrapper": {"agent_commands": ["compact"]}},
+    "wrapper.tool_hygiene": {"wrapper": {"tool_hygiene": {"deny_wait": False}}},
 }
 
 
