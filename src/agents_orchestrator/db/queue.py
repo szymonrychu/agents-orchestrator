@@ -11,6 +11,7 @@ caller controls the commit.
 from __future__ import annotations
 
 import contextlib
+import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -834,13 +835,39 @@ async def heartbeat_dispatching(conn: psycopg.AsyncConnection, id: int) -> bool:
         return cur.rowcount == 1
 
 
-async def mark_sent(conn: psycopg.AsyncConnection, id: int, turn_id: str) -> bool:
+ORCH_MESSAGE_ID = re.compile(r"^orch-(\d+)$")
+
+
+async def mark_sent(
+    conn: psycopg.AsyncConnection, id: int, turn_id: str, *, delivered: bool = False
+) -> bool:
+    """The wrapper accepted the message (202). `delivered` is true for a fresh turn typed into
+    an idle claude; a text typed into a running turn (queued) waits for prompt_delivered."""
     row = await _transition(
         conn,
-        "UPDATE messages SET status = 'sent', turn_id = %(turn_id)s, error = NULL"
+        "UPDATE messages SET status = 'sent', turn_id = %(turn_id)s, error = NULL,"
+        # keep a value the prompt_delivered event already set (it can be ingested before the
+        # 202 commits this update)
+        " delivered_at = CASE WHEN %(delivered)s THEN COALESCE(delivered_at, now())"
+        " ELSE delivered_at END"
         " WHERE id = %(id)s AND status = 'dispatching' RETURNING session_id",
-        {"id": id, "turn_id": turn_id},
+        {"id": id, "turn_id": turn_id, "delivered": delivered},
         clear_attachments=True,
+    )
+    return row is not None
+
+
+async def mark_delivered(
+    conn: psycopg.AsyncConnection, session_id: uuid.UUID, message_id: int, at: datetime
+) -> bool:
+    """The wrapper's prompt_delivered: the prompt reached the model at `at`. The first ACK wins,
+    and only an in-flight message of this session takes it."""
+    row = await _one(
+        conn,
+        "UPDATE messages SET delivered_at = %s WHERE id = %s AND session_id = %s"
+        " AND delivered_at IS NULL AND status IN ('dispatching', 'verifying', 'sent')"
+        " RETURNING id",
+        (at, message_id, session_id),
     )
     return row is not None
 
@@ -960,7 +987,8 @@ async def list_verifying(conn: psycopg.AsyncConnection, limit: int) -> list[Veri
 async def resolve_started(conn: psycopg.AsyncConnection, id: int, turn_id: str) -> bool:
     row = await _transition(
         conn,
-        "UPDATE messages SET status = 'sent', turn_id = %(turn_id)s, error = NULL"
+        "UPDATE messages SET status = 'sent', turn_id = %(turn_id)s, error = NULL,"
+        " delivered_at = COALESCE(delivered_at, now())"
         " WHERE id = %(id)s AND status = 'verifying' RETURNING session_id",
         {"id": id, "turn_id": turn_id},
         clear_attachments=True,

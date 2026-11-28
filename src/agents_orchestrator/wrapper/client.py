@@ -224,7 +224,7 @@ class WrapperClient:
                 # a retried interrupt send whose first send is still interrupting: the turn
                 # is not running yet, so the verifier decides once it starts or is dropped
                 return Ambiguous(f"{status} turn {turn_id} pending")
-            return TurnAccepted(turn_id)
+            return TurnAccepted(turn_id, isinstance(body, dict) and body.get("queued") is True)
         code, message = _error_parts(resp)
         reason = f"{status} {code}: {message}"
         if status == 409:

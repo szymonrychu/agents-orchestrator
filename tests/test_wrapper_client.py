@@ -115,6 +115,19 @@ async def test_submit_turn_maps_202_409_503(resp):
     assert isinstance(await client(boom).submit_turn("ses_1", "hi"), Unavailable)
 
 
+@pytest.mark.parametrize(
+    ("body", "queued"),
+    [
+        ({"turn_id": "t1", "queued": True}, True),
+        ({"turn_id": "t1", "queued": False}, False),
+        ({"turn_id": "t1"}, False),
+    ],
+)
+async def test_submit_maps_queued(body, queued):
+    out = await client(lambda r: httpx.Response(202, json=body)).submit_turn("ses_1", "hi")
+    assert out == TurnAccepted("t1", queued)
+
+
 async def test_submit_turn_sends_attachments_base64():
     seen = {}
 

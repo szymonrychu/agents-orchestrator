@@ -6,6 +6,7 @@ import asyncio
 import json
 import random
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import psycopg
 import pytest
@@ -827,3 +828,66 @@ async def test_failed_keeps_attachment_bytes_and_retry_resends_them(pool):
     assert await _call(pool, q.message_attachments, mid) == [
         q.StoredAttachment("a.png", "image/png", b"PNGDATA")
     ]
+
+
+# ---------------------------------------------------------------- delivery ACK (delivered_at)
+
+ACK_AT = datetime(2026, 11, 28, 10, 0, tzinfo=UTC)
+
+
+async def _dispatching(pool, text: str = "hi") -> tuple[uuid.UUID, int]:
+    cid = (await insert_session(pool))["id"]
+    await _ready_agent(pool, cid)
+    mid = await _enqueue(pool, cid, text)
+    assert (await _claim(pool)).message_id == mid
+    return cid, mid
+
+
+@pytest.mark.parametrize("ack_first", [True, False])
+async def test_ack_before_or_after_mark_sent_keeps_delivered_at(pool, ack_first):
+    cid, mid = await _dispatching(pool)
+    if ack_first:  # prompt_delivered ingested before the 202 commits mark_sent
+        assert await _call(pool, q.mark_delivered, cid, mid, ACK_AT) is True
+    assert await _call(pool, q.mark_sent, mid, "t1") is True
+    if not ack_first:
+        assert await _call(pool, q.mark_delivered, cid, mid, ACK_AT) is True
+    row = await _msg(pool, mid)
+    assert (row["status"], row["delivered_at"]) == ("sent", ACK_AT)
+
+
+async def test_mark_sent_delivered_sets_delivered_at(pool):
+    _, mid = await _dispatching(pool)
+    async with pool.connection() as conn:
+        assert await q.mark_sent(conn, mid, "t1", delivered=True) is True
+    assert (await _msg(pool, mid))["delivered_at"] is not None
+
+
+async def test_second_ack_keeps_the_first_value(pool):
+    cid, mid = await _dispatching(pool)
+    await _call(pool, q.mark_sent, mid, "t1")
+    assert await _call(pool, q.mark_delivered, cid, mid, ACK_AT) is True
+    later = ACK_AT + timedelta(minutes=3)
+    assert await _call(pool, q.mark_delivered, cid, mid, later) is False
+    assert (await _msg(pool, mid))["delivered_at"] == ACK_AT
+
+
+@pytest.mark.parametrize("status", ["queued", "failed", "cancelled"])
+async def test_ack_ignored_for_message_not_in_flight(pool, status):
+    cid = (await insert_session(pool))["id"]
+    m = await insert_message(pool, cid, status=status)
+    assert await _call(pool, q.mark_delivered, cid, m["id"], ACK_AT) is False
+    assert (await _msg(pool, m["id"]))["delivered_at"] is None
+
+
+async def test_ack_scoped_to_the_messages_session(pool):
+    cid, mid = await _dispatching(pool)
+    other = (await insert_session(pool))["id"]
+    assert await _call(pool, q.mark_delivered, other, mid, ACK_AT) is False
+    assert (await _msg(pool, mid))["delivered_at"] is None
+
+
+async def test_verified_sent_is_delivered(pool):
+    cid, mid = await _dispatching(pool)
+    assert await _call(pool, q.mark_verifying, mid, "ambiguous") is True
+    assert await _call(pool, q.resolve_started, mid, "t1") is True
+    assert (await _msg(pool, mid))["delivered_at"] is not None

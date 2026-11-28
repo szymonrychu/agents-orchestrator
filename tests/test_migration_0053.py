@@ -80,6 +80,7 @@ def test_stored_caps_1_to_4_raised_to_5_others_untouched(empty_dsn, tmp_path):
         "0062",
         "0063",
         "0064",
+        "0065",
     ]  # fmt: skip
     with psycopg.connect(empty_dsn) as c:
         for name, want in EXPECTED.items():

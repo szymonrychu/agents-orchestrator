@@ -136,6 +136,8 @@ class PeersView(_Model):
 @dataclass(frozen=True)
 class TurnAccepted:
     turn_id: str
+    # 202 with queued true: typed into a running turn, still waiting in claude's own queue
+    queued: bool = False
 
 
 @dataclass(frozen=True)

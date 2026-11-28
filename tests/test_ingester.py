@@ -1889,3 +1889,43 @@ async def test_envelope_relay_crash_is_restarted_with_backoff(pool, dsn, monkeyp
         stop.set()
         await asyncio.wait_for(task, 20)
     assert sleeps and sleeps[0] == ing.backoff_initial
+
+
+async def delivered_at(pool, message_id: int) -> datetime | None:
+    return (await fetch(pool, "SELECT delivered_at FROM messages WHERE id = %s", (message_id,)))[0][
+        "delivered_at"
+    ]
+
+
+@pytest.mark.parametrize("message_status", ["dispatching", "sent"])
+async def test_prompt_delivered_marks_message(harness, pool, message_status) -> None:
+    h = await harness()
+    await h.start()
+    await h.stored_through(h.last_fake_seq())
+    m = await insert_message(pool, h.session_id, status=message_status, agent_id=h.agent_id)
+
+    h.emit_at("prompt_delivered", T1, {"message_id": f"orch-{m['id']}", "lane": "idle"})
+    await h.stored_through(h.last_fake_seq())
+    assert await delivered_at(pool, m["id"]) == datetime.fromisoformat(T1)
+
+    # a second event for the same message keeps the first value
+    h.emit_at("prompt_delivered", T2, {"message_id": f"orch-{m['id']}", "lane": "idle"})
+    await h.stored_through(h.last_fake_seq())
+    assert await delivered_at(pool, m["id"]) == datetime.fromisoformat(T1)
+
+
+@pytest.mark.parametrize("foreign", ["not-ours", "orch-abc", "other-session"])
+async def test_prompt_delivered_foreign_id_changes_nothing(harness, pool, foreign) -> None:
+    h = await harness()
+    await h.start()
+    await h.stored_through(h.last_fake_seq())
+    mine = await insert_message(pool, h.session_id, status="sent", agent_id=h.agent_id)
+    other_session = (await insert_session(pool))["id"]
+    theirs = await insert_message(pool, other_session, status="sent")
+    message_id = f"orch-{theirs['id']}" if foreign == "other-session" else foreign
+
+    h.emit_at("prompt_delivered", T1, {"message_id": message_id, "lane": "idle"})
+    await h.stored_through(h.last_fake_seq())
+
+    assert await delivered_at(pool, mine["id"]) is None
+    assert await delivered_at(pool, theirs["id"]) is None
