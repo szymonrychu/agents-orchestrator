@@ -49,7 +49,9 @@ _AGENT_TYPE = """
 """
 _AGENT_TYPE_EXPR = """CASE WHEN e.data->>'agent_id' IS NULL THEN 'main'
                 ELSE COALESCE(MAX(st.kind), 'unknown') END"""
-_MINUTES = "ROUND((EXTRACT(EPOCH FROM (MAX(e.ts) - MIN(e.ts))) / 60)::numeric, 1)::float"
+_MINUTES = (
+    "COALESCE(ROUND((EXTRACT(EPOCH FROM (MAX(e.ts) - MIN(e.ts))) / 60)::numeric, 1), 0)::float"
+)
 
 _AGENTS = (
     _USAGE
