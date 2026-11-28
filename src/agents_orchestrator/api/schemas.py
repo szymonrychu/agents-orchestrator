@@ -716,11 +716,22 @@ class SessionAgentUsage(SessionTokens):
     last_at: datetime
 
 
+class SessionAgentSummary(SessionTokens):
+    agent_id: str | None
+    agent_type: str
+    models: list[str]
+    turns: int
+    minutes: float
+    messages: int
+
+
 class SessionTurnUsage(SessionTokens):
-    turn_id: str
+    turn_id: str | None
 
 
 class SessionTotalUsage(SessionTokens):
+    turns: int
+    minutes: float
     messages: int
 
 
@@ -729,6 +740,7 @@ class SessionUsageView(BaseModel):
     turn and the total. Counts only."""
 
     agents: list[SessionAgentUsage]
+    agent_summaries: list[SessionAgentSummary]
     turns: list[SessionTurnUsage]
     total: SessionTotalUsage
 

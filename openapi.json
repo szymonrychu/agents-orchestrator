@@ -5717,6 +5717,74 @@
         "title": "ScaleResult",
         "type": "object"
       },
+      "SessionAgentSummary": {
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "agent_type": {
+            "title": "Agent Type",
+            "type": "string"
+          },
+          "cache_creation_input_tokens": {
+            "title": "Cache Creation Input Tokens",
+            "type": "integer"
+          },
+          "cache_read_input_tokens": {
+            "title": "Cache Read Input Tokens",
+            "type": "integer"
+          },
+          "input_tokens": {
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "messages": {
+            "title": "Messages",
+            "type": "integer"
+          },
+          "minutes": {
+            "title": "Minutes",
+            "type": "number"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "output_tokens": {
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "turns": {
+            "title": "Turns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input_tokens",
+          "output_tokens",
+          "cache_creation_input_tokens",
+          "cache_read_input_tokens",
+          "agent_id",
+          "agent_type",
+          "models",
+          "turns",
+          "minutes",
+          "messages"
+        ],
+        "title": "SessionAgentSummary",
+        "type": "object"
+      },
       "SessionAgentUsage": {
         "properties": {
           "agent_id": {
@@ -6915,8 +6983,16 @@
             "title": "Messages",
             "type": "integer"
           },
+          "minutes": {
+            "title": "Minutes",
+            "type": "number"
+          },
           "output_tokens": {
             "title": "Output Tokens",
+            "type": "integer"
+          },
+          "turns": {
+            "title": "Turns",
             "type": "integer"
           }
         },
@@ -6925,6 +7001,8 @@
           "output_tokens",
           "cache_creation_input_tokens",
           "cache_read_input_tokens",
+          "turns",
+          "minutes",
           "messages"
         ],
         "title": "SessionTotalUsage",
@@ -6949,8 +7027,15 @@
             "type": "integer"
           },
           "turn_id": {
-            "title": "Turn Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn Id"
           }
         },
         "required": [
@@ -6966,6 +7051,13 @@
       "SessionUsageView": {
         "description": "Token usage of one session rolled up from its usage events: per agent and model, per\nturn and the total. Counts only.",
         "properties": {
+          "agent_summaries": {
+            "items": {
+              "$ref": "#/components/schemas/SessionAgentSummary"
+            },
+            "title": "Agent Summaries",
+            "type": "array"
+          },
           "agents": {
             "items": {
               "$ref": "#/components/schemas/SessionAgentUsage"
@@ -6986,6 +7078,7 @@
         },
         "required": [
           "agents",
+          "agent_summaries",
           "turns",
           "total"
         ],

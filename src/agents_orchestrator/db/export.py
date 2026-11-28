@@ -8,9 +8,10 @@ agents-history scopes reads on, the provenance `preset_id`,
 quiet clock), each null when unset; never the vault pins), then the
 `agent`, `message`, `turn`, `command`, `check`, `event`, `usage` and `handoff` records of that
 session, each kind in id order (turns in started_at order). The `usage` records are token counts
-rolled up from the usage events (`scope` `agent` per agent and model, `turn`, and one `session`
-total), none when the session has no usage events. Every kind is read through a server-side
-cursor, so a long history is never held in memory.
+rolled up from the usage events (`scope` `agent` per agent and model, `agent_summary` per
+agent over its models, `turn`, and one `session` total), none when the
+session has no usage events. Every kind is read through a server-side cursor, so a long history is
+never held in memory.
 """
 
 from __future__ import annotations
@@ -68,6 +69,7 @@ def _usage_lines(rollup: UsageRollup) -> list[str]:
     if not rollup.agents:
         return []
     scoped = [("agent", asdict(a)) for a in rollup.agents]
+    scoped += [("agent_summary", asdict(a)) for a in rollup.agent_summaries]
     scoped += [("turn", asdict(t)) for t in rollup.turns]
     scoped.append(("session", asdict(rollup.total)))
     return [_line("usage", {"scope": scope, **body}) for scope, body in scoped]

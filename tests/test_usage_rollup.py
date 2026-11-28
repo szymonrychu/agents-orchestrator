@@ -17,9 +17,9 @@ from agents_orchestrator.db.usage_rollup import usage_rollup
 pytestmark = pytest.mark.critical
 
 
-def tokens(i, o, cc, cr, model, agent_id=None):
+def tokens(i, o, cc, cr, model, agent_id=None, message_id=None):
     return {
-        "message_id": "m",
+        "message_id": message_id or f"m-{model}-{agent_id}-{i}-{o}",
         "model": model,
         "agent_id": agent_id,
         "input_tokens": i,
@@ -41,10 +41,12 @@ async def seed(pool, session):
         )
     rows = [
         ("t1", tokens(10, 5, 2, 100, "opus")),
-        ("t1", tokens(1, 1, 0, 7, "sonnet", "sub-a")),
+        ("t1", tokens(1, 1, 0, 7, "sonnet", "sub-a", "m-stream")),
+        ("t1", tokens(1, 1, 0, 7, "sonnet", "sub-a", "m-stream")),
         ("t2", tokens(2, 2, 1, 3, "haiku", "sub-b")),
         ("t2", tokens(4, 4, 0, 0, "haiku", "sub-b")),
         ("t2", tokens(1, 0, 0, 0, "haiku", "ghost")),
+        (None, tokens(0, 3, 0, 0, "opus")),
     ]
     for turn, data in rows:
         await insert_event(pool, session.id, ev, type="usage", turn_id=turn, data=data)
@@ -75,12 +77,51 @@ async def test_usage_rollup_two_subagents_two_models(pool):
     assert (turns["t1"].input_tokens, turns["t1"].cache_read_input_tokens) == (11, 107)
     assert (turns["t2"].input_tokens, turns["t2"].output_tokens) == (7, 6)
     assert r.total.input_tokens == sum(a.input_tokens for a in r.agents) == 18
-    assert r.total.input_tokens == sum(t.input_tokens for t in r.turns)
     assert (r.total.output_tokens, r.total.cache_read_input_tokens, r.total.messages) == (
-        12,
+        15,
         110,
-        5,
+        6,
     )
+
+
+async def test_usage_rollup_turns_cover_total_and_null_turn(pool):
+    s = await hive(pool, "ur-turns")
+    await seed(pool, s)
+    async with pool.connection() as conn:
+        r = await usage_rollup(conn, s.id)
+    null_turn = [t for t in r.turns if t.turn_id is None]
+    assert [(t.input_tokens, t.output_tokens) for t in null_turn] == [(0, 3)]
+    for field in ("input_tokens", "output_tokens", "cache_creation_input_tokens"):
+        assert sum(getattr(t, field) for t in r.turns) == getattr(r.total, field)
+
+
+async def test_usage_rollup_agent_summaries_turns_minutes(pool):
+    s = await hive(pool, "ur-sum")
+    await seed(pool, s)
+    ev = s.leader_id
+    await insert_event(
+        pool, s.id, ev, type="usage", turn_id="t3", data=tokens(1, 1, 0, 0, "sonnet", "sub-b")
+    )
+    async with pool.connection() as conn:
+        r = await usage_rollup(conn, s.id)
+    by = {a.agent_id: a for a in r.agent_summaries}
+    assert (by["sub-b"].models, by["sub-b"].turns, by["sub-b"].messages) == (
+        ["haiku", "sonnet"],
+        2,
+        3,
+    )
+    assert by["sub-b"].input_tokens == 7 and by[None].turns == 1
+    assert all(isinstance(a.minutes, float) and a.minutes >= 0 for a in r.agent_summaries)
+    assert r.total.turns == 3 and r.total.minutes >= 0
+
+
+async def test_usage_rollup_counts_duplicate_message_id_once(pool):
+    s = await hive(pool, "ur-dup")
+    await seed(pool, s)
+    async with pool.connection() as conn:
+        r = await usage_rollup(conn, s.id)
+    sub_a = next(a for a in r.agents if a.agent_id == "sub-a")
+    assert (sub_a.messages, sub_a.input_tokens) == (1, 1)
 
 
 async def test_usage_rollup_unknown_agent_type(pool):
@@ -99,8 +140,12 @@ async def test_export_emits_usage_records(pool):
         lines = [ln async for ln in export_session_history(conn, s.id)]
     records = [json.loads(ln) for ln in lines]
     usage = [r for r in records if r["kind"] == "usage"]
-    assert [u["scope"] for u in usage] == ["agent"] * 4 + ["turn"] * 2 + ["session"]
-    assert usage[-1]["input_tokens"] == 18 and usage[-1]["messages"] == 5
+    assert [u["scope"] for u in usage] == ["agent"] * 4 + ["agent_summary"] * 4 + ["turn"] * 3 + [
+        "session"
+    ]
+    assert usage[-1]["input_tokens"] == 18 and usage[-1]["messages"] == 6
+    assert usage[-1]["turns"] == 2 and "minutes" in usage[-1]
+    assert "BODY-NOT-EXPORTED" not in json.dumps(usage)
     assert {u["agent_type"] for u in usage if u["scope"] == "agent"} == {
         "main",
         "Explore",
