@@ -1329,9 +1329,10 @@ def test_cache_ttl_env_only_on_leaders(spec, ttl):
         ({"replicas": 2}, 3000),
         ({"replicas": 2, "wrapper": {"auto_compact": {"idle_seconds": 9000}}}, 3300),
         ({"replicas": 2, "wrapper": {"auto_compact": {"idle_seconds": 1800}}}, 1800),
+        ({"replicas": 2, "wrapper": {"auto_compact": {"idle_seconds": 0}}}, 0),
         ({}, None),
     ],
-    ids=["default", "clamped", "kept", "plain"],
+    ids=["default", "clamped", "kept", "off", "plain"],
 )
 def test_auto_compact_idle_below_leader_ttl(spec, idle):
     objs = render.render_session(make_session(**spec), make_settings(), TOKENS)

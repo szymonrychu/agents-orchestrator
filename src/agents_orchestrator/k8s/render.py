@@ -720,7 +720,9 @@ def _apply_cache_and_hygiene(cfg: dict[str, Any], spec: Any, settings: Settings)
 def _align_leader_idle_compact(cfg: dict[str, Any], settings: Settings) -> None:
     """Idle compaction fires inside the 1h cache window: default when unset, clamped to the cap."""
     compact = cfg["sessions"].setdefault("auto_compact", {})
-    idle = compact.get("idle_seconds") or settings.leader_idle_compact_seconds
+    idle = compact.get("idle_seconds")
+    if idle is None:
+        idle = settings.leader_idle_compact_seconds
     compact["idle_seconds"] = min(idle, LEADER_IDLE_COMPACT_MAX)
 
 
