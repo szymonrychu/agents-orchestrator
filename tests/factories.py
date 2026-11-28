@@ -291,11 +291,12 @@ async def insert_turn(
     final_text: str | None = None,
     usage: dict | None = None,
     completed_at: datetime | None = None,
+    started_at: datetime | None = None,
 ) -> dict[str, Any]:
     return await _one(
         pool,
-        "INSERT INTO turns (turn_id, agent_id, origin, status, final_text, usage, completed_at)"
-        " VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+        "INSERT INTO turns (turn_id, agent_id, origin, status, final_text, usage, completed_at,"
+        " started_at) VALUES (%s,%s,%s,%s,%s,%s,%s,COALESCE(%s, now())) RETURNING *",
         (
             turn_id or uuid.uuid4().hex,
             agent_id,
@@ -304,6 +305,7 @@ async def insert_turn(
             final_text,
             Jsonb(usage) if usage is not None else None,
             completed_at,
+            started_at,
         ),
     )
 
