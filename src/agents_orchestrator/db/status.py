@@ -30,7 +30,7 @@ Timestamp = datetime | str | None
 # turn origins that start a new task window (a delivered message); every other origin
 # (agent, hook, ...) continues the running window
 DELIVERED_ORIGINS = frozenset({"client", "initial", "peer"})
-_BILLABLE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens")
+BILLABLE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens")
 
 
 @dataclass(frozen=True)
@@ -528,7 +528,7 @@ def billable_tokens(data: Mapping[str, Any]) -> int:
     """Input, output and cache-creation tokens of a usage event; cache reads never count and a
     non-int or negative value counts 0."""
     total = 0
-    for key in _BILLABLE_KEYS:
+    for key in BILLABLE_KEYS:
         value = data.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and value > 0:
             total += value

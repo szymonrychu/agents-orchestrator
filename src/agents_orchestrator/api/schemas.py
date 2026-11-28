@@ -708,6 +708,7 @@ class SessionTokens(BaseModel):
 
 
 class SessionAgentUsage(SessionTokens):
+    pod: str
     agent_id: str | None
     agent_type: str
     model: str
@@ -717,6 +718,7 @@ class SessionAgentUsage(SessionTokens):
 
 
 class SessionAgentSummary(SessionTokens):
+    pod: str
     agent_id: str | None
     agent_type: str
     models: list[str]
@@ -736,8 +738,10 @@ class SessionTotalUsage(SessionTokens):
 
 
 class SessionUsageView(BaseModel):
-    """Token usage of one session rolled up from its usage events: per agent and model, per
-    turn and the total. Counts only."""
+    """Token usage of one session rolled up from its usage events: per (pod, subagent, model),
+    per (pod, subagent) over its models, per turn (attributed by the pod's turn time window,
+    null before the first turn) and the total. `pod` is the agent pod id; `agent_id` the
+    subagent id, null for the main agent. Counts only."""
 
     agents: list[SessionAgentUsage]
     agent_summaries: list[SessionAgentSummary]

@@ -6,12 +6,14 @@ agents-history scopes reads on, the provenance `preset_id`,
 `close_requested_at`, `close_reason`, `close_kind` and `close_deadline_at`, and the inactivity
 `inactivity_reminded_at` and `last_update_at` (the api-written update stamp, not the computed
 quiet clock), each null when unset; never the vault pins), then the
-`agent`, `message`, `turn`, `command`, `check`, `event`, `usage` and `handoff` records of that
-session, each kind in id order (turns in started_at order). The `usage` records are token counts
-rolled up from the usage events (`scope` `agent` per agent and model, `agent_summary` per
-agent over its models, `turn`, and one `session` total), none when the
-session has no usage events. Every kind is read through a server-side cursor, so a long history is
-never held in memory.
+`agent`, `message`, `turn`, `command`, `check` and `event` records of that session, each kind in
+id order (turns in started_at order), then the `usage` records, then the `handoff` records. The
+`usage` records are token counts rolled up from the usage events (`scope` `agent` per pod,
+subagent and model, `agent_summary` per pod and subagent over its models, `turn`, and one
+`session` total), none when the session has no usage events. Every kind is read through a
+server-side cursor, so a long history is never held in memory; the whole export reads one
+REPEATABLE READ snapshot (when it opens the transaction), so the rollup counts exactly the
+exported events.
 """
 
 from __future__ import annotations
@@ -19,14 +21,15 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
+from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 
-from agents_orchestrator.db.usage_rollup import UsageRollup, usage_rollup
+from agents_orchestrator.api.schemas import SessionUsageView
+from agents_orchestrator.db.usage_rollup import usage_rollup
 
 FETCH_SIZE = 500
 
@@ -46,9 +49,9 @@ QUERIES: tuple[tuple[str, str], ...] = (
     ),
     ("check", "SELECT * FROM checks WHERE session_id = %(c)s ORDER BY id"),
     ("event", "SELECT * FROM events WHERE session_id = %(c)s ORDER BY id"),
-    # last: the discard cascade deletes these rows right after the export (decision 771)
-    ("handoff", "SELECT * FROM agent_handoffs WHERE session_id = %(c)s ORDER BY id"),
 )
+# last: the discard cascade deletes these rows right after the export (decision 771)
+HANDOFFS = "SELECT * FROM agent_handoffs WHERE session_id = %(c)s ORDER BY id"
 
 
 def _default(value: Any) -> Any:
@@ -65,13 +68,13 @@ def _line(kind: str, row: dict[str, Any]) -> str:
     return json.dumps({"kind": kind, **row}, default=_default, separators=(",", ":")) + "\n"
 
 
-def _usage_lines(rollup: UsageRollup) -> list[str]:
+def _usage_lines(rollup: SessionUsageView) -> list[str]:
     if not rollup.agents:
         return []
-    scoped = [("agent", asdict(a)) for a in rollup.agents]
-    scoped += [("agent_summary", asdict(a)) for a in rollup.agent_summaries]
-    scoped += [("turn", asdict(t)) for t in rollup.turns]
-    scoped.append(("session", asdict(rollup.total)))
+    scoped = [("agent", a.model_dump()) for a in rollup.agents]
+    scoped += [("agent_summary", a.model_dump()) for a in rollup.agent_summaries]
+    scoped += [("turn", t.model_dump()) for t in rollup.turns]
+    scoped.append(("session", rollup.total.model_dump()))
     return [_line("usage", {"scope": scope, **body}) for scope, body in scoped]
 
 
@@ -79,8 +82,13 @@ async def export_session_history(
     conn: psycopg.AsyncConnection, session_id: uuid.UUID
 ) -> AsyncIterator[str]:
     """Yield the JSONL lines (newline-terminated) of a session's full history."""
+    # the snapshot is ours only when we open the outermost transaction; inside a caller's
+    # open transaction (a savepoint) its isolation level stands
+    outermost = conn.info.transaction_status == TransactionStatus.IDLE
     async with conn.transaction():
         async with conn.cursor(row_factory=dict_row) as cur:
+            if outermost:
+                await cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             await cur.execute(
                 "SELECT id, slug, spec, created_at, project, extra_projects, preset_id,"
                 " preset_name, created_by_service, created_by_session, close_requested_at,"
@@ -94,11 +102,20 @@ async def export_session_history(
             return
         yield _line("session", row)
         for kind, query in QUERIES:
-            async with conn.cursor(name=f"export_{kind}", row_factory=dict_row) as cur:
-                cur.itersize = FETCH_SIZE
-                await cur.execute(query, {"c": session_id})
-                async for row in cur:
-                    yield _line(kind, row)
-            if kind == "event":  # the rollup survives the discard cascade that drops the events
-                for line in _usage_lines(await usage_rollup(conn, session_id)):
-                    yield line
+            async for line in _rows(conn, kind, query, session_id):
+                yield line
+        # the rollup survives the discard cascade that drops the events
+        for line in _usage_lines(await usage_rollup(conn, session_id)):
+            yield line
+        async for line in _rows(conn, "handoff", HANDOFFS, session_id):
+            yield line
+
+
+async def _rows(
+    conn: psycopg.AsyncConnection, kind: str, query: str, session_id: uuid.UUID
+) -> AsyncIterator[str]:
+    async with conn.cursor(name=f"export_{kind}", row_factory=dict_row) as cur:
+        cur.itersize = FETCH_SIZE
+        await cur.execute(query, {"c": session_id})
+        async for row in cur:
+            yield _line(kind, row)

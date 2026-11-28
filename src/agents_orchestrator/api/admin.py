@@ -932,8 +932,7 @@ async def session_usage(slug: str, request: Request, pool: Pool) -> schemas.Sess
     """The token usage of any session, rolled up from its stored usage events (S-100)."""
     async with pool.connection() as conn:
         target = await _readable_target(conn, slug, caller_projects(request))
-        rollup = await usage_rollup(conn, target.id)
-    return schemas.SessionUsageView.model_validate(rollup.to_dict())
+        return await usage_rollup(conn, target.id)
 
 
 # agent gate: the caller's projects (decision 865)

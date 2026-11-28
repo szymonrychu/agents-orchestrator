@@ -5765,6 +5765,10 @@
             "title": "Output Tokens",
             "type": "integer"
           },
+          "pod": {
+            "title": "Pod",
+            "type": "string"
+          },
           "turns": {
             "title": "Turns",
             "type": "integer"
@@ -5775,6 +5779,7 @@
           "output_tokens",
           "cache_creation_input_tokens",
           "cache_read_input_tokens",
+          "pod",
           "agent_id",
           "agent_type",
           "models",
@@ -5835,6 +5840,10 @@
           "output_tokens": {
             "title": "Output Tokens",
             "type": "integer"
+          },
+          "pod": {
+            "title": "Pod",
+            "type": "string"
           }
         },
         "required": [
@@ -5842,6 +5851,7 @@
           "output_tokens",
           "cache_creation_input_tokens",
           "cache_read_input_tokens",
+          "pod",
           "agent_id",
           "agent_type",
           "model",
@@ -7049,7 +7059,7 @@
         "type": "object"
       },
       "SessionUsageView": {
-        "description": "Token usage of one session rolled up from its usage events: per agent and model, per\nturn and the total. Counts only.",
+        "description": "Token usage of one session rolled up from its usage events: per (pod, subagent, model),\nper (pod, subagent) over its models, per turn (attributed by the pod's turn time window,\nnull before the first turn) and the total. `pod` is the agent pod id; `agent_id` the\nsubagent id, null for the main agent. Counts only.",
         "properties": {
           "agent_summaries": {
             "items": {
