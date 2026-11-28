@@ -5717,6 +5717,73 @@
         "title": "ScaleResult",
         "type": "object"
       },
+      "SessionAgentUsage": {
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "agent_type": {
+            "title": "Agent Type",
+            "type": "string"
+          },
+          "cache_creation_input_tokens": {
+            "title": "Cache Creation Input Tokens",
+            "type": "integer"
+          },
+          "cache_read_input_tokens": {
+            "title": "Cache Read Input Tokens",
+            "type": "integer"
+          },
+          "first_at": {
+            "format": "date-time",
+            "title": "First At",
+            "type": "string"
+          },
+          "input_tokens": {
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "last_at": {
+            "format": "date-time",
+            "title": "Last At",
+            "type": "string"
+          },
+          "messages": {
+            "title": "Messages",
+            "type": "integer"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "output_tokens": {
+            "title": "Output Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input_tokens",
+          "output_tokens",
+          "cache_creation_input_tokens",
+          "cache_read_input_tokens",
+          "agent_id",
+          "agent_type",
+          "model",
+          "messages",
+          "first_at",
+          "last_at"
+        ],
+        "title": "SessionAgentUsage",
+        "type": "object"
+      },
       "SessionBackup": {
         "description": "What a discard would save now; each flag is true only when that save would really run.\n\n`workdir` is true when a read-write backup_restore volume is mounted at the workdir or below it.\n`reason` is null when the transcripts save runs, else `no_session_cache` (no backup_restore\nvolume), `cache_not_configured` (no S3 cache configured) or the save's skip reason.",
         "properties": {
@@ -6828,6 +6895,101 @@
           "permission_unavailable_agents"
         ],
         "title": "SessionSummary",
+        "type": "object"
+      },
+      "SessionTotalUsage": {
+        "properties": {
+          "cache_creation_input_tokens": {
+            "title": "Cache Creation Input Tokens",
+            "type": "integer"
+          },
+          "cache_read_input_tokens": {
+            "title": "Cache Read Input Tokens",
+            "type": "integer"
+          },
+          "input_tokens": {
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "messages": {
+            "title": "Messages",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "title": "Output Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input_tokens",
+          "output_tokens",
+          "cache_creation_input_tokens",
+          "cache_read_input_tokens",
+          "messages"
+        ],
+        "title": "SessionTotalUsage",
+        "type": "object"
+      },
+      "SessionTurnUsage": {
+        "properties": {
+          "cache_creation_input_tokens": {
+            "title": "Cache Creation Input Tokens",
+            "type": "integer"
+          },
+          "cache_read_input_tokens": {
+            "title": "Cache Read Input Tokens",
+            "type": "integer"
+          },
+          "input_tokens": {
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "input_tokens",
+          "output_tokens",
+          "cache_creation_input_tokens",
+          "cache_read_input_tokens",
+          "turn_id"
+        ],
+        "title": "SessionTurnUsage",
+        "type": "object"
+      },
+      "SessionUsageView": {
+        "description": "Token usage of one session rolled up from its usage events: per agent and model, per\nturn and the total. Counts only.",
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/SessionAgentUsage"
+            },
+            "title": "Agents",
+            "type": "array"
+          },
+          "total": {
+            "$ref": "#/components/schemas/SessionTotalUsage"
+          },
+          "turns": {
+            "items": {
+              "$ref": "#/components/schemas/SessionTurnUsage"
+            },
+            "title": "Turns",
+            "type": "array"
+          }
+        },
+        "required": [
+          "agents",
+          "turns",
+          "total"
+        ],
+        "title": "SessionUsageView",
         "type": "object"
       },
       "SessionView": {
@@ -15284,6 +15446,87 @@
           }
         },
         "summary": "Scale Session",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/agent/v1/admin/sessions/{slug}/usage": {
+      "get": {
+        "description": "The token usage of any session, rolled up from its stored usage events (S-100).",
+        "operationId": "session_usage_agent_v1_admin_sessions__slug__usage_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "title": "Slug",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-orch-session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Orch-Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionUsageView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "not_superleader: the caller is not a superleader"
+          },
+          "404": {
+            "description": "not_found: no session has that slug"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Session Usage",
         "tags": [
           "admin"
         ]

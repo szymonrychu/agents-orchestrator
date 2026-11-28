@@ -850,3 +850,9 @@ in the namespace, so an attached vault value is exposed to it. Decision: attach 
 - B3 deletions (config, structure, docs text): the 13 chart render test files and `helm_render.py`, settings defaults and refusals (`test_settings.py` keeps only the two token non-leak tests), `test_settings_docker`, `test_nomenclature`, `test_project_name`, `test_images`, `test_frontend_retired`, README text checks (the OpenAPI drift check survives as `test_openapi_snapshot.py`; README route coverage is no longer tested), e2e script and values text checks. `test:chart` and the CI chart pytest step are gone; `lint:chart` (helm lint) stays. Net 5657 to 5300 tests.
 - Ruff adds C90, PLR0911, PLR0912, PLR0915, RET and ERA (canonical block). The complexity baseline is 63 `noqa` lines (C901/PLR09xx only); no new ones. ERA001 flagged section dividers ending in `(...)`: write `# ---- name: ref` instead.
 - The release job computes the version with agents-common's `next-version` (`pipx run --spec git+...agents-common@v0.23.0`); `scripts/next_version.py` and its test are deleted (owned by agents-common now).
+
+## 2026-11-28 - S-100 step 7: per-session usage rollup
+
+- `db/usage_rollup.py` rolls the stored `usage` events up in SQL per (agent_id, model), per turn (events.turn_id) and total; agent type comes from the `subagent_started` event of that agent id (`main` when usage has no agent id, `unknown` when no start event). Cache reads are counted in the rollup (the guard still bills without them).
+- The pre-discard export emits `usage` records (scope agent/turn/session) right after the `event` kind, so they survive the discard cascade; none when the session has no usage events. Counts only, never message bodies.
+- Route is `GET /agent/v1/admin/sessions/{slug}/usage` (slug, like its sibling admin reads, not the uuid) behind the reader (superleader) gate.

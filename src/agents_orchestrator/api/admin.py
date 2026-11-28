@@ -66,6 +66,7 @@ from agents_orchestrator.db import file_locks, leadership, views
 from agents_orchestrator.db import presets as presets_repo
 from agents_orchestrator.db import queue as q
 from agents_orchestrator.db import sessions as sessions_repo
+from agents_orchestrator.db.usage_rollup import usage_rollup
 from agents_orchestrator.settings import Settings
 
 log = logging.getLogger(__name__)
@@ -388,6 +389,7 @@ ADMIN_VISIBILITY: dict[tuple[str, str], str] = {
     ("DELETE", f"{ADMIN_PREFIX}/presets/{{ref}}/vault/{{entry_id}}"): "preset",
     ("GET", f"{ADMIN_PREFIX}/sessions/{{slug}}"): "session",
     ("GET", f"{ADMIN_PREFIX}/sessions/{{slug}}/activity"): "session",
+    ("GET", f"{ADMIN_PREFIX}/sessions/{{slug}}/usage"): "session",
     ("GET", f"{ADMIN_PREFIX}/sessions/{{slug}}/events"): "session",
     ("GET", f"{ADMIN_PREFIX}/sessions/{{slug}}/messages"): "session",
     ("GET", f"{ADMIN_PREFIX}/sessions/{{slug}}/locks"): "session",
@@ -918,6 +920,20 @@ async def session_activity(
     async with pool.connection() as conn:
         target = await _readable_target(conn, slug, caller_projects(request))
         return await activity_lines(conn, target, peer, limit)
+
+
+# reader gate (superleader)
+@reader_router.get(
+    "/sessions/{slug}/usage",
+    response_model=schemas.SessionUsageView,
+    responses={403: FORBIDDEN, 404: SESSION_NOT_FOUND},
+)
+async def session_usage(slug: str, request: Request, pool: Pool) -> schemas.SessionUsageView:
+    """The token usage of any session, rolled up from its stored usage events (S-100)."""
+    async with pool.connection() as conn:
+        target = await _readable_target(conn, slug, caller_projects(request))
+        rollup = await usage_rollup(conn, target.id)
+    return schemas.SessionUsageView.model_validate(rollup.to_dict())
 
 
 # agent gate: the caller's projects (decision 865)

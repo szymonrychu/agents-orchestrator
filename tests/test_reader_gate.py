@@ -40,6 +40,7 @@ def test_reader_routes_are_exactly_the_read_set_and_the_copy():
     assert set(_reader_routes()) == {
         ("GET", f"{p}/presets"),
         ("GET", f"{p}/sessions/{{slug}}/activity"),
+        ("GET", f"{p}/sessions/{{slug}}/usage"),
         ("GET", f"{p}/sessions/{{slug}}/messages"),
         ("GET", f"{p}/usage/history"),
         ("GET", f"{p}/backups"),

@@ -700,6 +700,39 @@ class UsageView(BaseModel):
     seven_day: UsageWindowView | None
 
 
+class SessionTokens(BaseModel):
+    input_tokens: int
+    output_tokens: int
+    cache_creation_input_tokens: int
+    cache_read_input_tokens: int
+
+
+class SessionAgentUsage(SessionTokens):
+    agent_id: str | None
+    agent_type: str
+    model: str
+    messages: int
+    first_at: datetime
+    last_at: datetime
+
+
+class SessionTurnUsage(SessionTokens):
+    turn_id: str
+
+
+class SessionTotalUsage(SessionTokens):
+    messages: int
+
+
+class SessionUsageView(BaseModel):
+    """Token usage of one session rolled up from its usage events: per agent and model, per
+    turn and the total. Counts only."""
+
+    agents: list[SessionAgentUsage]
+    turns: list[SessionTurnUsage]
+    total: SessionTotalUsage
+
+
 class MetaCredential(BaseModel):
     expires_at: datetime | None
     phase: Literal["unknown", "ok", "warn", "refuse", "expired"]
