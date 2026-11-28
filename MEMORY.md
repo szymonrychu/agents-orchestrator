@@ -877,3 +877,4 @@ in the namespace, so an attached vault value is exposed to it. Decision: attach 
 - Ordering: the event can be ingested before the 202 commits `mark_sent`, so `mark_delivered` accepts dispatching, verifying and sent, only while `delivered_at IS NULL` (first ACK wins), and `mark_sent`/`resolve_started` never overwrite an existing value (COALESCE).
 - The dispatcher now always sends `message_id=orch-<id>` (the ACK key, `queue.ORCH_MESSAGE_ID`), not only with attachments; the event is scoped to the ingesting session so a foreign id changes nothing.
 - Tests changed because behaviour changed: `test_message_without_attachments_sends_no_message_id_on_regular_lane` became `test_send_passes_orch_message_id` (the id is now always sent); migration list pins in test_migrations, test_migration_0041 and test_migration_0062 gained 0065.
+- Test updated because the reply now maps queued: `test_idle_lane_on_running_turn_queues_into_it` expects `TurnAccepted(turn_id, queued=True)`.
