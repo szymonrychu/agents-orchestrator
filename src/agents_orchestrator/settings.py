@@ -40,6 +40,10 @@ _SERVICE_TOKEN_RE = re.compile(r"^([a-z0-9][a-z0-9-]{0,62}):([0-9a-f]{64})$")
 CsvList = Annotated[list[str], NoDecode]
 
 
+#: Idle compaction of a leader stays below the 1h prompt-cache TTL (leaves 5 minutes of margin).
+LEADER_IDLE_COMPACT_MAX = 3300
+
+
 class SettingsError(ValueError):
     """One error naming every bad ORCH_* variable."""
 
@@ -146,7 +150,7 @@ class Settings(BaseSettings):
     #: Claude Code default) and the idle auto-compaction default and cap, kept below the 1h TTL
     #: so a compaction fires while the cache is warm (S-100 step 5).
     prompt_cache_ttl_leader: Literal["5m", "1h"] | None = "1h"
-    leader_idle_compact_seconds: int = Field(default=3000, gt=0, le=3300)
+    leader_idle_compact_seconds: int = Field(default=3000, gt=0, le=LEADER_IDLE_COMPACT_MAX)
     #: Sets ENABLE_TOOL_SEARCH in every pod (None: the Claude Code default).
     enable_tool_search: bool | None = None
     #: `sessions.tool_hygiene` defaults of the wrapper; rendered only when they differ from the

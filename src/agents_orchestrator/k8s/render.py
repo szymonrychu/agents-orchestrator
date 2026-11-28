@@ -32,7 +32,7 @@ from agents_orchestrator.k8s.labels import (
 )
 from agents_orchestrator.k8s.on_start import READ_ONLY_TOOLS, render_on_start, start_role_tools
 from agents_orchestrator.pressure_levels import compact_pct
-from agents_orchestrator.settings import Settings
+from agents_orchestrator.settings import LEADER_IDLE_COMPACT_MAX, Settings
 from agents_orchestrator.spec import (
     KUBE_TIERS,
     WORKDIR_ROOT,
@@ -46,8 +46,6 @@ from agents_orchestrator.tokens import SessionTokens
 
 HASH_ANNOTATION = "agents.szymonrichert.pl/config-hash"
 SESSIONS_ROOT = "/sessions"
-#: Idle compaction of a leader stays below the 1h prompt-cache TTL (leaves 5 minutes of margin).
-LEADER_IDLE_COMPACT_MAX = 3300
 # The shared Claude dir of a session (PVC subPath `claude`), the same in every pod and Job. It is
 # distinct from, and neither contains nor lies inside, the sessions root where each session config
 # dir lives: the wrapper links <config>/skills and rules to it and has no guard against equal paths.
