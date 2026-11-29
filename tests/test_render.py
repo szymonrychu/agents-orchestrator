@@ -1195,6 +1195,7 @@ def test_rendered_pressure_limit_admits_the_longest_policy_the_orchestrator_buil
     body = pressure_policy.build(lv, None, True, "chat", row, hive=True, version=1, extras=extras)
     longest = PressurePolicy.model_validate(body).max_text_len()
     assert longest > 4000  # the wrapper default would refuse it
+    assert longest == handoff_texts.STEERING_MAX_CHARS  # the maximal row hits the cap
     assert longest <= _guard_cfg()["pressure"]["max_text_chars"]
 
 

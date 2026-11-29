@@ -73,9 +73,37 @@ async def test_changed_policy_body_warns_again(caplog):
         WrapperError(500, "internal", "boom"),
         WrapperError(404, "not_found", "no route"),
         WrapperError(409, "pressure_disabled", "off"),
+        WrapperError(409, "stale_version", "older"),
     ],
 )
 async def test_transient_and_off_answers_never_warn(caplog, error):
     caplog.set_level(logging.INFO, logger=LOGGER)
     await _ticks(hive.HiveState(), error, ["a"] * 3)
     assert logging.WARNING not in _levels(caplog)
+
+
+async def test_warned_entry_of_a_gone_agent_is_pruned(monkeypatch):
+    agent_id = uuid.uuid4()
+    state = hive.HiveState()
+    state.pressure_warned[agent_id] = "a"
+
+    class _Conn:
+        def transaction(self):
+            return self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class _Pool:
+        def connection(self):
+            return _Conn()
+
+    async def no_targets(conn, settings, state):
+        return []
+
+    monkeypatch.setattr(hive, "_pressure_targets", no_targets)
+    await hive._push_pressure(_Pool(), None, lambda *_: None, state, lambda: 0.0)
+    assert agent_id not in state.pressure_warned

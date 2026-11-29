@@ -819,7 +819,7 @@ def _off(state: HiveState, target: _PressureTarget, exc: WrapperError) -> bool:
 def _log_refusal(state: HiveState, target: _PressureTarget, exc: WrapperError) -> None:
     """A permanent 4xx refusal is a warning once per agent and policy body (it repeats every tick
     until the body changes); any other wrapper error stays at info."""
-    if not 400 <= exc.status < 500:
+    if not 400 <= exc.status < 500 or exc.code == "stale_version":
         log.info("pressure policy for agent %s not pushed: %s", target.agent_id, exc)
     elif state.pressure_warned.get(target.agent_id) != target.hash:
         state.pressure_warned[target.agent_id] = target.hash
@@ -923,6 +923,8 @@ async def _push_pressure(
     wanted = {t.agent_id for t in targets}
     for agent_id in [a for a in state.pressure_pushed if a not in wanted]:
         await _drop_policy(agent_id, state, pool, client_factory)
+    for agent_id in [a for a in state.pressure_warned if a not in wanted]:
+        del state.pressure_warned[agent_id]
     taken = await asyncio.gather(*(_push_policy(t, state, client_factory, now) for t in targets))
     return sum(taken)
 
