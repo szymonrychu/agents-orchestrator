@@ -29,11 +29,16 @@ AUTOCLOSE_POLL_SECONDS = 10
 
 @dataclass
 class UsageNotices:
-    """The owner's usage notice tasks of this process, by (level, resets_at): `pending` until a
-    post succeeds (retried each pass with the same client_key), then `posted`."""
+    """The owner's usage notice tasks of this process, by (level, weekly window to the minute):
+    `pending` until a post succeeds (retried each pass with the same client_key), then `posted`.
+    Entries of a window that has reset are dropped."""
 
     pending: set[tuple[usage_texts.Level, datetime]] = field(default_factory=set)
     posted: set[tuple[usage_texts.Level, datetime]] = field(default_factory=set)
+
+    def prune(self, now: datetime) -> None:
+        self.pending = {e for e in self.pending if e[1] > now}
+        self.posted = {e for e in self.posted if e[1] > now}
 
 
 async def sweep(
@@ -57,10 +62,10 @@ async def sweep_once(
     """One poll, in order: deliver handover notices to new leaders, ask sessions past their
     lifetime to close, release inactivity closes an inbound message or an update answered, ask
     quiet sessions to close, send reminders, park runaways, move usage states, re-ask and arm
-    usage closes, discard idle closing sessions once their answer window passed. Each step runs
-    on its own connection and a step that fails is logged and skipped: the other steps still run,
-    and the failed one is retried next poll. The limits are passed on every poll, so they apply
-    to running sessions."""
+    usage closes, discard idle closing sessions once their answer window passed, then post the
+    owner's usage notice tasks with no connection held. Each step runs on its own connection and
+    a step that fails is logged and skipped: the other steps still run, and the failed one is
+    retried next poll. The limits are passed on every poll, so they apply to running sessions."""
 
     steps: list[tuple[str, Callable[[AsyncConnection], Awaitable[object]]]] = [
         (
@@ -103,7 +108,7 @@ async def sweep_once(
         ("park_runaway", lambda conn: sessions.park_breaching(conn, _decide(settings))),
         ("interrupt_parked", sessions.interrupt_parked),
         ("notify_parked", lambda conn: _notify_parked(conn, settings)),
-        ("usage", lambda conn: _usage(conn, settings, usage, notices, taskboard_transport)),
+        ("usage", lambda conn: _usage(conn, settings, usage, notices)),
         ("usage_reassert", usage_limits.reassert_closes),
         (
             "usage_deadlines",
@@ -121,6 +126,10 @@ async def sweep_once(
             raise
         except Exception:
             log.exception("autoclose step %s failed; retrying next poll", name)
+    try:
+        await _post_usage_notices(settings, notices, taskboard_transport)
+    except Exception:
+        log.exception("usage notice tasks not posted; retrying next poll")
 
 
 async def _usage(
@@ -128,10 +137,9 @@ async def _usage(
     settings: Settings,
     usage: UsageSource | None,
     notices: UsageNotices,
-    transport: httpx.AsyncBaseTransport | None,
 ) -> None:
-    """Move usage states from the windows (fetched once per pass), then post the owner's notice
-    task of each level a session moved to, one per weekly window; a failed post stays pending."""
+    """Move usage states from the windows (fetched once per pass) and mark the owner's notice
+    task of each level a session moved to pending, one per weekly window."""
     windows = await usage.current() if usage is not None else None
     transitions = await usage_limits.apply_states(
         conn,
@@ -140,11 +148,19 @@ async def _usage(
         datetime.now(UTC),
         _usage_notice(settings),
     )
-    if windows and usage_limits.WEEKLY in windows:
-        resets_at = windows[usage_limits.WEEKLY].resets_at
-        for t in transitions:
-            if t.level is not None and (t.level, resets_at) not in notices.posted:
-                notices.pending.add((t.level, resets_at))
+    for t in transitions:
+        if t.level is not None:
+            entry = (t.level, usage_texts.window_of(t.resets_at))
+            if entry not in notices.posted:
+                notices.pending.add(entry)
+
+
+async def _post_usage_notices(
+    settings: Settings, notices: UsageNotices, transport: httpx.AsyncBaseTransport | None
+) -> None:
+    """Post each pending owner notice task of a window not yet reset; a failed post stays
+    pending."""
+    notices.prune(datetime.now(UTC))
     if not settings.taskboard_available or not settings.credential_notice_project:
         return
     for level, resets_at in sorted(notices.pending):
@@ -164,11 +180,16 @@ async def _usage(
 
 
 def _usage_notice(settings: Settings) -> usage_limits.Compose:
-    def compose(session: sessions.Session, breach: Breach | None, resets_at: datetime) -> str:
+    def compose(session: usage_limits.Active, breach: Breach | None, resets_at: datetime) -> str:
         if breach is None:
             return usage_texts.lifted_text(resets_at)
         if breach.code == "usage_soft_quota":
-            return usage_texts.soft_text(breach.percent, breach.limit, breach.resets_at)
+            return usage_texts.soft_text(
+                breach.percent,
+                breach.limit,
+                breach.resets_at,
+                can_self_close=not session.session_messaging,
+            )
         return usage_texts.hard_text(
             breach.percent, breach.limit, breach.resets_at, settings.usage_hard_handoff_seconds
         )

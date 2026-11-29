@@ -246,11 +246,11 @@ async def test_lift_cancels_usage_close(pool):
     assert [n for n, _, _ in await _notices(pool, s["id"])] == ["usage_hard", "usage_lifted"]
 
 
-async def test_keep_session_leaves_usage_close(pool):
+async def test_keep_session_refused_at_hard_limit(pool):
     s = await _hard_session(pool)
     async with pool.connection() as conn:
-        kept = await sessions.cancel_close(conn, s["id"])
-    assert kept.close_kind == "usage"
+        with pytest.raises(sessions.UsageHardLimit):
+            await sessions.cancel_close(conn, s["id"])
     assert (await _row(pool, s["id"]))["close_kind"] == "usage"
 
 
@@ -330,24 +330,19 @@ async def _ack_hard(pool, session_id, ago: int) -> None:
     )
 
 
-@pytest.mark.parametrize("self_close", ["after-notice", "before-notice"])
+async def _clear_close(pool, session_id) -> None:
+    await _sql(pool, f"UPDATE sessions SET {sessions.CLEAR_CLOSE} WHERE id = %s", (session_id,))
+
+
 @pytest.mark.parametrize(
     ("notice", "desired"),
-    [("acked-400s-ago", "deleting"), ("unacked-601s-ago", "deleting"), ("unacked", "active")],
+    [("acked-20s-ago", "active"), ("unacked-601s-ago", "deleting"), ("unacked", "active")],
 )
-async def test_hard_close_reasserted_after_keep_session(pool, self_close, notice, desired):
-    s = await insert_session(pool, spec={})
-    if self_close == "before-notice":
-        async with pool.connection() as conn:
-            await sessions.request_close(conn, s["id"], "done")
-    await _pass(pool, FakeUsage(weekly(PERCENT["hard"])))
-    async with pool.connection() as conn:
-        if self_close == "after-notice":
-            await sessions.request_close(conn, s["id"], "handoff written")
-        kept = await sessions.cancel_close(conn, s["id"])
-    assert kept.close_kind is None
-    if notice == "acked-400s-ago":
-        await _ack_hard(pool, s["id"], 400)
+async def test_hard_close_reasserted_once_cleared(pool, notice, desired):
+    s = await _hard_session(pool)
+    await _clear_close(pool, s["id"])
+    if notice == "acked-20s-ago":
+        await _ack_hard(pool, s["id"], 20)
     elif notice == "unacked-601s-ago":
         await _sql(
             pool,
@@ -360,6 +355,17 @@ async def test_hard_close_reasserted_after_keep_session(pool, self_close, notice
     assert row["usage_state"] == "hard" and row["desired"] == desired
     assert row["close_kind"] == "usage"
     assert [n for n, _, _ in await _notices(pool, s["id"])] == ["usage_hard"]
+
+
+async def test_reask_past_ack_deadline_arms_from_now(pool):
+    s = await _hard_session(pool)
+    await _ack_hard(pool, s["id"], 400)
+    await _clear_close(pool, s["id"])
+    await _pass(pool, FakeUsage(weekly(PERCENT["hard"])))
+    row = await _row(pool, s["id"])
+    assert row["desired"] == "active" and row["close_kind"] == "usage"
+    left = row["close_deadline_at"] - datetime.now(UTC)
+    assert timedelta(seconds=290) < left <= timedelta(seconds=300)
 
 
 @pytest.mark.parametrize(("hard_pct", "state"), [(95, "hard"), (97, "ok")], ids=["stale", "raised"])
@@ -394,3 +400,63 @@ async def test_future_ack_arms_from_now(pool):
     await _ack_hard(pool, s["id"], -3600)  # a pod clock an hour fast
     deadline, _, now = await _armed(pool, s["id"])
     assert deadline <= now + timedelta(seconds=300)
+
+
+async def test_move_committed_before_taskboard_post(pool):
+    s = await insert_session(pool, spec=SOFT_SPEC)
+    seen_state: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen_state.append((await _row(pool, s["id"]))["usage_state"])
+        return httpx.Response(201, json={})
+
+    await _pass(
+        pool,
+        FakeUsage(weekly(PERCENT["soft"])),
+        _tb_settings(),
+        transport=httpx.MockTransport(handler),
+    )
+    assert seen_state == ["soft"]
+
+
+async def test_taskboard_key_one_per_window_minute(pool):
+    seen, tr = _taskboard([])
+    notices = autoclose.UsageNotices()
+    for jitter in (3, 41):
+        await insert_session(pool, spec=SOFT_SPEC)
+        usage = FakeUsage(weekly(PERCENT["soft"], RESETS + timedelta(seconds=jitter)))
+        await _pass(pool, usage, _tb_settings(), notices, tr)
+    assert [body["client_key"] for body in seen] == ["usage-soft-20300106T120000Z"]
+
+
+async def test_expired_window_notices_pruned(pool):
+    seen, tr = _taskboard([])
+    past = datetime.now(UTC) - timedelta(minutes=1)
+    notices = autoclose.UsageNotices(pending={("hard", past)}, posted={("soft", past)})
+    await _pass(pool, FakeUsage(weekly(PERCENT["ok"])), _tb_settings(), notices, tr)
+    assert notices.pending == set() and notices.posted == set() and seen == []
+
+
+@pytest.mark.parametrize("superleader", [False, True], ids=["leader", "superleader"])
+async def test_soft_notice_asks_self_close_only_if_able(pool, superleader):
+    s = await insert_session(pool, spec={**SOFT_SPEC, "session_messaging": superleader})
+    await _pass(pool, FakeUsage(weekly(PERCENT["soft"])))
+    [(notice, _, text)] = await _notices(pool, s["id"])
+    assert notice == "usage_soft"
+    assert ("orchestrator_self_close" in text) is not superleader
+
+
+async def test_high_water_reading_kept_across_limit_change(pool):
+    s = await insert_session(pool, spec=SOFT_SPEC)
+    for percent in (85.0, 96.0):
+        await _pass(pool, FakeUsage(weekly(percent)))
+    await _sql(
+        pool,
+        "UPDATE sessions SET spec = jsonb_set(spec, '{usage_quota,seven_day_soft_pct}', '90')"
+        " WHERE id = %s",
+        (s["id"],),
+    )
+    for _ in range(2):
+        await _pass(pool, FakeUsage(weekly(86.0)))  # another replica's stale cache
+    assert (await _row(pool, s["id"]))["usage_state"] == "soft"
+    assert [n for n, _, _ in await _notices(pool, s["id"])] == ["usage_soft"]

@@ -48,6 +48,10 @@ class SessionNotFound(Exception):
     pass
 
 
+class UsageHardLimit(Exception):
+    """Keep session refused: the session is at the weekly hard limit."""
+
+
 class ScaleRefused(Exception):
     """A replica change was refused; `code` is one of session_deleting, not_leader,
     static_session, out_of_range, leader_would_leave (the leader would leave and no ready
@@ -115,9 +119,6 @@ class Session:
     guard_reset_at: datetime | None = None
     # where the session stands against the weekly usage limits: ok, soft or hard
     usage_state: UsageState = "ok"
-    # the weekly reading that last moved usage_state (its percent and window reset)
-    usage_percent: float | None = None
-    usage_resets_at: datetime | None = None
 
     @property
     def projects(self) -> tuple[str, ...]:
@@ -164,8 +165,6 @@ def _from_row(row: dict[str, Any]) -> Session:
         park_notified_at=row["park_notified_at"],
         guard_reset_at=row["guard_reset_at"],
         usage_state=row["usage_state"],
-        usage_percent=row["usage_percent"],
-        usage_resets_at=row["usage_resets_at"],
     )
 
 
@@ -358,11 +357,6 @@ async def list_sessions(
     return await _fetch(
         conn, f"SELECT * FROM sessions{clause} ORDER BY created_at, slug", tuple(params)
     )
-
-
-async def list_active(conn: psycopg.AsyncConnection) -> list[Session]:
-    """Every session not being deleted (`desired` 'active')."""
-    return await _fetch(conn, "SELECT * FROM sessions WHERE desired = 'active' ORDER BY id", ())
 
 
 async def set_labels(
@@ -614,11 +608,13 @@ CLEAR_CLOSE = (
 
 async def cancel_close(conn: psycopg.AsyncConnection, session_id: uuid.UUID) -> Session:
     """Clear a pending close request (the user's "Keep session") and restart the quiet clock;
-    idempotent when none is pending (no write). A usage close is left alone: the session is still
-    at the hard limit, and only the usage sweep lifts it."""
+    idempotent when none is pending (no write). Raises UsageHardLimit for a session at the weekly
+    hard limit (`usage_state` 'hard'), whatever its close: only the usage sweep lifts it."""
     async with conn.transaction():
         existing = await _lock_active(conn, session_id)
-        if existing.close_requested_at is None or existing.close_kind == "usage":
+        if existing.usage_state == "hard":
+            raise UsageHardLimit
+        if existing.close_requested_at is None:
             return existing
         rows = await _fetch(
             conn,

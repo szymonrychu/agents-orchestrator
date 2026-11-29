@@ -21,13 +21,15 @@ def _at(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
 
 
-def soft_text(percent: float, limit: int, resets_at: datetime) -> str:
+def soft_text(percent: float, limit: int, resets_at: datetime, *, can_self_close: bool) -> str:
+    """A session that cannot self-close (a superleader) is not asked to."""
+    close = ", then self-close (orchestrator_self_close)" if can_self_close else ""
     return (
         f"Orchestrator notice (usage soft limit): weekly usage is {percent:g}%, at or above"
         f" this session's soft limit of {limit}% until {_at(resets_at)}. Take no new work:"
         " answer new requests that the usage soft limit is reached, finish the current"
         " assignment, digest pending and incoming work into taskboard tasks or specs with enough"
-        " context to resume, then self-close (orchestrator_self_close)."
+        f" context to resume{close}."
     )
 
 
@@ -47,9 +49,15 @@ def lifted_text(resets_at: datetime) -> str:
     )
 
 
+def window_of(resets_at: datetime) -> datetime:
+    """The weekly window a reading belongs to: its reset to the minute, since readings of one
+    window carry `resets_at` a few seconds apart."""
+    return resets_at.astimezone(UTC).replace(second=0, microsecond=0)
+
+
 def client_key(level: Level, resets_at: datetime) -> str:
     """One owner task per weekly window and level."""
-    return f"usage-{level}-{resets_at.astimezone(UTC):%Y%m%dT%H%M%SZ}"
+    return f"usage-{level}-{window_of(resets_at):%Y%m%dT%H%M%SZ}"
 
 
 def task_title(level: Level, resets_at: datetime) -> str:

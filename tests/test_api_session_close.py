@@ -121,6 +121,21 @@ async def test_cancel_after_flip_409(pool, dsn):
     assert requested_at is not None and reason == "done" and desired == "deleting"
 
 
+@pytest.mark.parametrize("close_kind", ["usage", "self"])
+async def test_cancel_at_usage_hard_limit_409(pool, dsn, close_kind):
+    s = await insert_session(pool)
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE sessions SET usage_state = 'hard', close_requested_at = now(),"
+            " close_kind = %s, close_reason = 'usage_hard' WHERE id = %s",
+            (close_kind, s["id"]),
+        )
+    async with client_for(create_app(make_settings(dsn), pool)) as http:
+        r = await http.delete(f"/api/v1/sessions/{s['id']}/close")
+    assert_error(r, 409, "usage_hard_limit")
+    assert (await close_columns(pool, s["id"]))[1] == "usage_hard"
+
+
 async def test_cancel_not_on_service_or_agent_port(pool, dsn):
     s = await insert_session(pool)
     await request_close(pool, s["id"])

@@ -7,11 +7,13 @@ the enqueue or the wrapper's acceptance), so the handoff window is counted from 
 actually read. A notice that failed or was cancelled, or no ACK within the ack timeout, arms the
 deadline at once. `delivered_at` is the wrapper event time of `prompt_delivered`; the arithmetic
 runs in DB now() and caps the ACK at now(), so a fast pod clock cannot lengthen the window.
+Keep session is refused at the hard limit (`sessions.cancel_close`).
 
 Enforcement is level-triggered: every pass re-asks the usage close of a hard session that has
-none (a self-close cancelled by Keep session, an ask replaced in between), without a second
-notice. Usage only grows inside a window, so within the window of the reading that last moved a
-session, a lower reading (another replica's stale cache) never moves it down.
+none (an ask cleared or replaced in between), without a second notice; an ACK deadline already
+past then arms a full handoff window from now. Usage only grows inside a window, so each session
+stores the highest reading of its window, and a lower reading (another replica's stale cache)
+never moves it down.
 """
 
 from __future__ import annotations
@@ -23,12 +25,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import psycopg
+from psycopg.rows import dict_row
 
 from agents_orchestrator.api import usage_gate
 from agents_orchestrator.db import sessions
 from agents_orchestrator.db.pool import notify
 from agents_orchestrator.db.queue import enqueue_message
-from agents_orchestrator.spec import UsageState
+from agents_orchestrator.spec import UsageQuota, UsageState
 from agents_orchestrator.usage_texts import (
     NOTICE_HARD,
     NOTICE_LIFTED,
@@ -60,10 +63,24 @@ NOTICES: dict[UsageState, StateNotice] = {
 
 
 @dataclass(frozen=True)
+class Active:
+    """What the sweep reads of an active session: its usage state, the reading that last moved it
+    (or the higher one since, in the same window) and its limits."""
+
+    id: uuid.UUID
+    usage_state: UsageState
+    usage_percent: float | None
+    usage_resets_at: datetime | None
+    quota: UsageQuota | None
+    session_messaging: bool
+
+
+@dataclass(frozen=True)
 class Transition:
     session_id: uuid.UUID
     from_state: UsageState
     to_state: UsageState
+    resets_at: datetime  # the weekly window of the reading it was judged on
 
     @property
     def level(self) -> Level | None:
@@ -72,24 +89,63 @@ class Transition:
 
 # The notice text of a transition: the breach it moved to (None: the limits lifted) and the
 # weekly window's reset.
-Compose = Callable[[sessions.Session, usage_gate.Breach | None, datetime], str]
+Compose = Callable[[Active, usage_gate.Breach | None, datetime], str]
+
+_ACTIVE = (
+    "SELECT id, usage_state, usage_percent, usage_resets_at, spec->'usage_quota' AS quota,"
+    " COALESCE((spec->>'session_messaging')::boolean, false) AS session_messaging"
+    " FROM sessions WHERE desired = 'active' ORDER BY id"
+)
+
+
+async def _list_active(conn: psycopg.AsyncConnection) -> list[Active]:
+    async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(_ACTIVE)
+        rows = await cur.fetchall()
+    return [
+        Active(
+            id=row["id"],
+            usage_state=row["usage_state"],
+            usage_percent=row["usage_percent"],
+            usage_resets_at=row["usage_resets_at"],
+            quota=None if row["quota"] is None else UsageQuota.model_validate(row["quota"]),
+            session_messaging=row["session_messaging"],
+        )
+        for row in rows
+    ]
+
+
+def _same_window(session: Active, window: usage_gate.UsageWindow, now: datetime) -> bool:
+    resets_at = session.usage_resets_at
+    return (
+        session.usage_percent is not None
+        and resets_at is not None
+        and resets_at > now
+        and abs(window.resets_at - resets_at) <= SAME_WINDOW
+    )
 
 
 def _reading(
-    session: sessions.Session, window: usage_gate.UsageWindow, now: datetime
+    session: Active, window: usage_gate.UsageWindow, now: datetime
 ) -> usage_gate.UsageWindow:
-    """The weekly reading to judge `session` on: within the unreset window of the reading that
-    last moved it, the higher of the two (a lower one is stale); otherwise the new reading."""
-    percent, resets_at = session.usage_percent, session.usage_resets_at
+    """The weekly reading to judge `session` on: within the unreset window of its stored
+    reading, the higher of the two (a lower one is stale); otherwise the new reading."""
     if (
-        percent is None
-        or resets_at is None
-        or resets_at <= now
-        or abs(window.resets_at - resets_at) > SAME_WINDOW
-        or window.percent >= percent
+        _same_window(session, window, now)
+        and session.usage_percent is not None
+        and session.usage_resets_at is not None
+        and window.percent < session.usage_percent
     ):
-        return window
-    return usage_gate.UsageWindow(percent, resets_at, window.stale)
+        return usage_gate.UsageWindow(session.usage_percent, session.usage_resets_at, window.stale)
+    return window
+
+
+def _higher(session: Active, reading: usage_gate.UsageWindow, now: datetime) -> bool:
+    """Whether `reading` is a new high-water mark to store: a new window, or higher in the same
+    one."""
+    if not _same_window(session, reading, now):
+        return True
+    return session.usage_percent is not None and reading.percent > session.usage_percent
 
 
 async def apply_states(
@@ -100,24 +156,29 @@ async def apply_states(
     compose: Compose,
 ) -> list[Transition]:
     """Move each active session to the usage state of the weekly window against its quota; no
-    weekly window (usage unknown) changes nothing. Per session, in its own transaction, a
-    status-guarded write recording the reading and, only when it won, the notice
+    weekly window (usage unknown) changes nothing. The sessions are read in a transaction of
+    their own, then each session is written in its own transaction, committed before the next:
+    a status-guarded write recording the reading and, only when it won, the notice
     `compose(session, breach, resets_at)`: usage_soft (idle lane), usage_hard (interrupt lane,
     plus the usage close replacing a pending inactivity or autoclose ask; a self-close keeps
     running) or usage_lifted (idle lane). Leaving hard clears the usage close. A session that
-    fails is logged and retried next pass; the others still move."""
+    stays in its state still stores a higher reading (the high-water mark of the window), so a
+    limit change judged on another replica's stale lower reading cannot move it down. A session
+    that fails is logged and retried next pass; the others still move. Nothing is posted
+    here: the caller posts owner notices once the connection is released."""
     window = windows.get(WEEKLY) if windows else None
     if window is None:
         return []
     done: list[Transition] = []
-    for session in await sessions.list_active(conn):
+    for session in await _list_active(conn):
         reading = _reading(session, window, now)
-        quota = session.spec.usage_quota
-        breach = usage_gate.gate({WEEKLY: reading}, quota, default_pct, now)
+        breach = usage_gate.gate({WEEKLY: reading}, session.quota, default_pct, now)
         target = usage_gate.state_of(breach)
-        if target == session.usage_state:
-            continue
         try:
+            if target == session.usage_state:
+                if _higher(session, reading, now):
+                    await _record(conn, session, reading)
+                continue
             won = await _move(
                 conn, session, target, reading, compose(session, breach, reading.resets_at)
             )
@@ -125,13 +186,39 @@ async def apply_states(
             log.exception("usage state of session %s not moved; retrying next poll", session.id)
             continue
         if won:
-            done.append(Transition(session.id, session.usage_state, target))
+            done.append(Transition(session.id, session.usage_state, target, reading.resets_at))
     return done
+
+
+# Guards a stored reading against a lower one written concurrently (another replica's stale
+# cache): only a new window or a higher percent replaces it.
+_HIGHER = (
+    " AND (usage_percent IS NULL OR usage_resets_at IS NULL OR usage_resets_at <= now()"
+    " OR usage_percent < %(percent)s"
+    " OR abs(extract(epoch FROM usage_resets_at - %(resets_at)s)) > %(window)s)"
+)
+
+
+async def _record(
+    conn: psycopg.AsyncConnection, session: Active, reading: usage_gate.UsageWindow
+) -> None:
+    async with conn.transaction():
+        await conn.execute(
+            "UPDATE sessions SET usage_percent = %(percent)s, usage_resets_at = %(resets_at)s"
+            " WHERE id = %(id)s AND usage_state = %(state)s AND desired = 'active'" + _HIGHER,
+            {
+                "percent": reading.percent,
+                "resets_at": reading.resets_at,
+                "window": SAME_WINDOW.total_seconds(),
+                "state": session.usage_state,
+                "id": session.id,
+            },
+        )
 
 
 async def _move(
     conn: psycopg.AsyncConnection,
-    session: sessions.Session,
+    session: Active,
     target: UsageState,
     reading: usage_gate.UsageWindow,
     text: str,
@@ -217,11 +304,14 @@ async def reassert_closes(conn: psycopg.AsyncConnection) -> list[uuid.UUID]:
 # The newest hard notice of each unarmed usage close, and the deadline it gives: its ACK (capped
 # at now()) plus the handoff window when it reached the model (status 'sent': a re-queued row may
 # carry a stale delivered_at), now() when it failed or was cancelled or no ACK came within the
-# ack timeout.
+# ack timeout. An ACK deadline already past (a close re-asked after the window it was ACKed in)
+# arms a full handoff window from now(), never an instant discard.
 _ARM = """
 UPDATE sessions s SET close_deadline_at = CASE
         WHEN m.status = 'sent' AND m.delivered_at IS NOT NULL
-            THEN LEAST(m.delivered_at, now()) + make_interval(secs => %(handoff)s)
+            THEN CASE WHEN m.delivered_at + make_interval(secs => %(handoff)s) > now()
+                      THEN LEAST(m.delivered_at, now()) + make_interval(secs => %(handoff)s)
+                      ELSE now() + make_interval(secs => %(handoff)s) END
         ELSE now() END
 FROM sessions o LEFT JOIN LATERAL (
     SELECT status, delivered_at FROM messages
