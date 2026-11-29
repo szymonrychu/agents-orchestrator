@@ -545,7 +545,7 @@ async def leadership_pass(  # noqa: C901, PLR0912, PLR0915
             " FROM leadership_requests WHERE session_id = %s AND status = 'queued'"
             " ORDER BY id FOR UPDATE",
             (
-                "rollout",
+                handoffs.ROLLOUT_REASON,
                 policy.rollout_max_defer_seconds,
                 handoffs.LIMIT_REASON,
                 policy.limit_background_defer_seconds,

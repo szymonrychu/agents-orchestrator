@@ -146,6 +146,11 @@ RETRYABLE_CLEAR_FAILURES = ("subagents_running", BOOTING, "WrapperUnreachable", 
 # A `409 booting` refusal (the pod is being replaced) does not use up an attempt for this long
 # after the row's first clear; past it, it counts like any other retryable failure.
 CLEAR_BOOTING_GRACE_SECONDS = 1800
+# Within that grace, the uncounted retry waits at least this long after the refused clear, and
+# for the agent's status to leave `booting`.
+CLEAR_BOOTING_BACKOFF_SECONDS = 30
+# Between an earlier stop's undelivered shutdown text and a later stop's, carried together.
+LATER_SHUTDOWN_TEXT = "\n\n--- Later pod-shutdown handoff, written after the one above ---\n\n"
 BEFORE_MOVING = ("pressuring", "submitted")
 # How long the claimed tasks cached for the compaction steering stay current.
 STEERING_REFRESH_SECONDS = 60.0
@@ -268,15 +273,22 @@ JOIN agent_status s ON s.agent_id = a.id
 WHERE a.session_id = %s AND {HOLDS_SESSION} AND s.background_subagents <> '{{}}'::jsonb
 """
 
+# An ex-leader's row that a pod stop closed `cancelled shutdown`: its discussion, or the shutdown
+# row of an earlier stop with a successor (a pod stopped again before its clear). `_DELIVERED`:
+# the successor already holds the handoff (a discussion, or a delivered shutdown text).
+_STOPPED_EX_LEADER = (
+    "h.successor_agent_id IS NOT NULL AND (h.discuss_since IS NOT NULL OR h.trigger = 'shutdown')"
+    " AND h.close_reason = 'shutdown'"
+)
+_DELIVERED = "(h.discuss_since IS NOT NULL OR h.delivered_at IS NOT NULL)"
+
 # An ex-leader that still owes its clear with no shutdown row to carry it: its newest row is a
-# discussion (or an ex-leader shutdown row) that a pod stop closed `cancelled shutdown` within the
-# shutdown window, with a successor, and the stop left no shutdown text (S-114). It is cleared on
-# its next live pod through a shutdown row opened delivered, unless it leads again.
-_UNCLEARED_EX_LEADERS = """
+# delivered `_STOPPED_EX_LEADER` row closed within the shutdown window, and the stop left no
+# shutdown text (S-114). It is cleared on its next live pod, once idle, through a shutdown row
+# opened delivered, unless it leads again.
+_UNCLEARED_EX_LEADERS = f"""
 SELECT h.agent_id, h.successor_agent_id FROM agent_handoffs h
-WHERE h.session_id = %(session)s AND h.close_reason = 'shutdown'
-  AND h.successor_agent_id IS NOT NULL
-  AND (h.discuss_since IS NOT NULL OR (h.trigger = 'shutdown' AND h.delivered_at IS NOT NULL))
+WHERE h.session_id = %(session)s AND {_STOPPED_EX_LEADER} AND {_DELIVERED}
   AND h.closed_at > now() - make_interval(secs => %(window)s)
   AND h.id = (SELECT max(n.id) FROM agent_handoffs n WHERE n.agent_id = h.agent_id)
   AND NOT EXISTS (SELECT 1 FROM session_leaders l
@@ -918,7 +930,7 @@ class _Pass:
         await self.clear_when_idle(row, ["moving"], facts)
 
     async def clear(
-        self, row: handoffs.Handoff, from_phases: list[str], *, count: bool = True
+        self, row: handoffs.Handoff, from_phases: list[str], *, consume_attempt: bool = True
     ) -> None:
         async def start() -> bool:
             command_id = await queue.enqueue_command(self.conn, row.agent_id, "clear")
@@ -928,7 +940,7 @@ class _Pass:
                 from_phases,
                 command_id,
                 seen_submit=self.seen_submit(row),
-                count=count,
+                consume_attempt=consume_attempt,
             )
 
         if await self.guarded(start):
@@ -986,32 +998,47 @@ class _Pass:
         retryable = error in RETRYABLE_CLEAR_ERRORS or any(
             code in error for code in RETRYABLE_CLEAR_FAILURES
         )
-        free = BOOTING in error and await self.booting_grace(row)
-        if retryable and (free or row.clear_attempts < MAX_CLEAR_ATTEMPTS):
+        booting = await self.booting_grace(row) if BOOTING in error else None
+        booting_free = bool(booting and booting["young"])
+        if retryable and (booting_free or row.clear_attempts < MAX_CLEAR_ATTEMPTS):
             if await self.leads_again(row):
                 await self.cancel(row, "leader_again")  # its retry would wipe the lead's context
                 return
             gate_clear = row.trigger == "shutdown" or self.gate(row).clear
             # sent only to a live pod: one still booting or stopping would refuse it again
             ready = facts["live"] and not facts["stopping"]
-            if ready and not facts["background_busy"] and gate_clear:
-                await self.clear(row, ["clearing"], count=not free)
+            # an uncounted retry also waits for the wrapper to boot and for its backoff
+            due = not booting_free or (booting is not None and booting["due"])
+            if ready and due and not facts["background_busy"] and gate_clear:
+                await self.clear(row, ["clearing"], consume_attempt=not booting_free)
             return
         log.info("handoff %s: clear of agent %s failed (%s)", row.id, row.agent_id, error)
         if not _hive_order(row):
             await self.send_return(row, cleared=False)  # the solo agent still gets its handoff
         await self.cancel(row, "clear_failed", messages=False)
 
-    async def booting_grace(self, row: handoffs.Handoff) -> bool:
-        """The row's first clear is younger than CLEAR_BOOTING_GRACE_SECONDS: a `409 booting`
-        refusal does not use up an attempt yet (the deadline keeps it from retrying forever)."""
-        got = await _one(
+    async def booting_grace(self, row: handoffs.Handoff) -> dict | None:
+        """`young`: the row's first clear is younger than CLEAR_BOOTING_GRACE_SECONDS, so a
+        `409 booting` refusal does not use up an attempt yet (the deadline keeps it from
+        retrying forever). `due`: the uncounted retry may go now, the agent's status no longer
+        `booting` and the refused clear older than CLEAR_BOOTING_BACKOFF_SECONDS."""
+        return await _one(
             self.conn,
-            "SELECT coalesce(min(created_at) > now() - make_interval(secs => %s), false) AS young"
-            " FROM commands WHERE agent_id = %s AND kind = 'clear' AND created_at >= %s",
-            (CLEAR_BOOTING_GRACE_SECONDS, row.agent_id, row.created_at),
+            "SELECT coalesce((SELECT min(k.created_at) > now() - make_interval(secs => %(grace)s)"
+            "  FROM commands k WHERE k.agent_id = %(agent)s AND k.kind = 'clear'"
+            "  AND k.created_at >= %(since)s), false) AS young,"
+            " NOT EXISTS (SELECT 1 FROM agent_status s"
+            "  WHERE s.agent_id = %(agent)s AND s.state = 'booting')"
+            " AND coalesce((SELECT k.created_at <= now() - make_interval(secs => %(backoff)s)"
+            "  FROM commands k WHERE k.id = %(command)s), true) AS due",
+            {
+                "grace": CLEAR_BOOTING_GRACE_SECONDS,
+                "agent": row.agent_id,
+                "since": row.created_at,
+                "backoff": CLEAR_BOOTING_BACKOFF_SECONDS,
+                "command": row.clear_command_id,
+            },
         )
-        return bool(got and got["young"])
 
     async def leads_again(self, row: handoffs.Handoff) -> bool:
         """An ex-leader's discussion row whose agent leads again (a user pick, a leader_lost
@@ -1088,25 +1115,26 @@ class _Pass:
         (`shutdown_handed`). An ex-leader whose discussion this stop cancelled still owes its
         clear: its row opens with that successor recorded and delivered (the successor already
         holds the real handoff), so its next pod is only cleared (S-114); when the earlier stop's
-        text has not reached that successor yet, the new row carries that text undelivered."""
+        text has not reached that successor yet, the new row carries it undelivered, with this
+        stop's text appended after LATER_SHUTDOWN_TEXT."""
         row = await handoffs.open_row(self.conn, agent_id)
         if row is not None:
             await self.cancel(row, "shutdown", messages=row.phase != "returning")
         earlier = await self._discussed_successor(agent_id, stopping_since)
-        successor, delivered_at = None, None
+        successor, delivered_at, carried = None, None, text
         if earlier is not None:
             successor = earlier["successor_agent_id"]
             if earlier["delivered"]:
                 delivered_at = await self._now()
             else:
-                text = earlier["handoff_text"]
+                carried = f"{earlier['handoff_text']}{LATER_SHUTDOWN_TEXT}{text}"
         new = await handoffs.insert(
             self.conn,
             self.session["id"],
             agent_id,
             "shutdown",
             "handed",
-            handoff_text=text,
+            handoff_text=carried,
             successor_agent_id=successor,
             delivered_at=delivered_at,
         )
@@ -1131,11 +1159,9 @@ class _Pass:
         text) and the earlier `handoff_text`."""
         return await _one(
             self.conn,
-            "SELECT successor_agent_id, handoff_text,"
-            " discuss_since IS NOT NULL OR delivered_at IS NOT NULL AS delivered"
-            " FROM agent_handoffs WHERE agent_id = %s AND successor_agent_id IS NOT NULL"
-            " AND (discuss_since IS NOT NULL OR trigger = 'shutdown')"
-            " AND close_reason = 'shutdown' AND closed_at >= %s ORDER BY id DESC LIMIT 1",
+            f"SELECT h.successor_agent_id, h.handoff_text, {_DELIVERED} AS delivered"
+            f" FROM agent_handoffs h WHERE h.agent_id = %s AND {_STOPPED_EX_LEADER}"
+            " AND h.closed_at >= %s ORDER BY h.id DESC LIMIT 1",
             (agent_id, stopping_since),
         )
 
@@ -1154,11 +1180,14 @@ class _Pass:
 
     async def uncleared_ex_leader(self, agent_id: uuid.UUID, successor: uuid.UUID) -> None:
         """An ex-leader whose discussion a pod stop cancelled, with no shutdown text to open a
-        shutdown row (`_UNCLEARED_EX_LEADERS`): once its next pod is live, a shutdown row opens
-        with the successor recorded and delivered, and `shutdown_handed` clears it."""
+        shutdown row (`_UNCLEARED_EX_LEADERS`): once its next pod is live and the agent idle (it
+        may work as a member meanwhile), a shutdown row opens with the successor recorded and
+        delivered, and `shutdown_handed` clears it."""
         facts = await self.facts(agent_id)
         if not self.active or not facts["live"] or facts["stopping"]:
             return
+        if not facts["idle"]:
+            return  # `_FACTS` idle; no inventory is read for an agent without a row
         new = await handoffs.insert(
             self.conn,
             self.session["id"],

@@ -1818,6 +1818,8 @@ async def test_clear_failing_for_a_restart_or_transport_is_retried_until_cleared
             type="command_failed",
             data={"record": {"id": "w-1", "name": "clear", "error": error}},
         )
+    if handoff.BOOTING in error:
+        await _past_booting_backoff(env, a["id"])
     assert await env.step(c["id"]) == [f"clear_retry:{a['id']}"]
     retry = (await env.commands(a["id"]))[-1]
     await env.finish_command(retry["id"], "done", {"response": {"id": "w-2"}})
@@ -1977,19 +1979,33 @@ async def test_stale_map_entry_holds_the_limit_move_only_until_the_next_resync(e
     assert (await env.row(a["id"])).phase == "discussing"
 
 
+async def _past_booting_backoff(env, agent_id) -> None:
+    """Let CLEAR_BOOTING_BACKOFF_SECONDS pass (not the grace) for the agent's clear commands
+    and handoff rows."""
+    for table in ("commands", "agent_handoffs"):
+        await env.run(
+            f"UPDATE {table} SET created_at = created_at - make_interval(secs => %s)"
+            " WHERE agent_id = %s",
+            (handoff.CLEAR_BOOTING_BACKOFF_SECONDS + 1, agent_id),
+        )
+
+
 async def test_booting_refusal_waits_for_the_pod_and_uses_no_attempt_until_its_deadline(env):
     # S-114 review: a pod being replaced refuses the clear with 409 booting; the retry goes
-    # only to the live pod and does not count, until the row's first clear is older than
-    # CLEAR_BOOTING_GRACE_SECONDS
+    # only to the live pod, past its backoff, and does not count, until the row's first clear
+    # is older than CLEAR_BOOTING_GRACE_SECONDS
     c, a, b, cmd = await _clearing_ex_leader(env)
     booting = {"error": "WrapperError: 409 booting: the agent is starting"}
     await env.finish_command(cmd["id"], "failed", booting)
     await env.run("UPDATE agents SET ready = false WHERE id = %s", (a["id"],))
+    await _past_booting_backoff(env, a["id"])
     assert await env.step(c["id"]) == []
     await env.run("UPDATE agents SET ready = true WHERE id = %s", (a["id"],))
     for _ in range(handoff.MAX_CLEAR_ATTEMPTS + 1):
         assert await env.step(c["id"]) == [f"clear_retry:{a['id']}"]
         await env.finish_command((await env.commands(a["id"]))[-1]["id"], "failed", booting)
+        assert await env.step(c["id"]) == []  # within the backoff
+        await _past_booting_backoff(env, a["id"])
     assert (await env.row(a["id"])).clear_attempts == 1
     await env.run(
         "UPDATE commands SET created_at = now() - make_interval(secs => %s) WHERE agent_id = %s",
@@ -1997,6 +2013,43 @@ async def test_booting_refusal_waits_for_the_pod_and_uses_no_attempt_until_its_d
     )
     assert await env.step(c["id"]) == [f"clear_retry:{a['id']}"]
     assert (await env.row(a["id"])).clear_attempts == 2
+
+
+async def test_ready_pod_still_booting_gets_no_new_clear_each_pass(env):
+    # S-114 review r3 M2: pod readiness is not the wrapper's boot; while the agent's status
+    # still reads `booting`, the uncounted retry is not sent, however long past its backoff
+    c, a, b, cmd = await _clearing_ex_leader(env)
+    booting = {"error": "WrapperError: 409 booting: the agent is starting"}
+    await env.finish_command(cmd["id"], "failed", booting)
+    await env.run("UPDATE agent_status SET state = 'booting' WHERE agent_id = %s", (a["id"],))
+    await _past_booting_backoff(env, a["id"])
+    for _ in range(3):
+        assert await env.step(c["id"]) == []
+    assert len(await env.commands(a["id"])) == 1
+    await env.run("UPDATE agent_status SET state = 'idle' WHERE agent_id = %s", (a["id"],))
+    assert await env.step(c["id"]) == [f"clear_retry:{a['id']}"]
+    assert len(await env.commands(a["id"])) == 2
+    assert (await env.row(a["id"])).clear_attempts == 1
+
+
+async def test_uncleared_ex_leader_busy_as_a_member_is_cleared_only_once_idle(env):
+    # S-114 review r3 M3: the ex-leader's next pod already works member turns; no clear lands
+    # on that work, it waits for the agent to be idle
+    c, (a, b) = await env.hive(n=2)
+    assert await env.step(c["id"]) == [f"pressuring:{a['id']}"]
+    assert await env.submit(a)
+    assert await env.step(c["id"]) == [f"moving:{a['id']}"]
+    assert (await env.lpass(c["id"])).agent_id == b["id"]
+    await _shutdown(env, c["id"], a["id"], None, "failed")
+    assert await env.step(c["id"]) == [f"cancelled:{a['id']}:shutdown"]
+    await _next_pod(env, a["id"])
+    await env.busy(a["id"])
+    for _ in range(2):
+        assert await env.step(c["id"]) == []
+    assert await env.commands(a["id"]) == []
+    await env.idle_for(a["id"], 1)
+    assert await env.step(c["id"]) == [f"clearing:{a['id']}"]
+    assert len(await env.commands(a["id"])) == 1
 
 
 async def test_ex_leader_stopped_without_a_shutdown_text_is_cleared_on_its_next_pod(env):
@@ -2045,7 +2098,8 @@ async def test_leader_stopped_twice_still_delivers_its_first_text_to_the_success
     assert await _deliver(env) == [c["id"]]
     (notice,) = await env.messages(a1["id"], "handover")
     assert notice["text"].startswith(
-        f"Handoff from {a0['pod_name']} (written by it):\nfirst stop text\n\n"
+        f"Handoff from {a0['pod_name']} (written by it):\nfirst stop text"
+        f"{handoff.LATER_SHUTDOWN_TEXT}second stop text\n\n"
     )
     await _next_pod(env, a0["id"])
     assert await env.step(c["id"]) == [f"clearing:{a0['id']}"]

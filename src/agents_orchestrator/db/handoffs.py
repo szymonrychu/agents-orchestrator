@@ -370,11 +370,11 @@ async def start_clear(
     command_id: int,
     *,
     seen_submit: datetime | None = None,
-    count: bool = True,
+    consume_attempt: bool = True,
 ) -> bool:
     """Move a row to `clearing` for the clear command `command_id`, counting the attempt in the
-    same guarded UPDATE (`clear_attempts + 1`, unless not `count`); True when a row changed.
-    `seen_submit` as in `advance`."""
+    same guarded UPDATE (`clear_attempts + 1`, unless not `consume_attempt`); True when a row
+    changed. `seen_submit` as in `advance`."""
     if not set(from_phases) <= set(OPEN_PHASES):
         raise ValueError("start_clear moves from open phases only")
     cur = await conn.execute(
@@ -384,7 +384,7 @@ async def start_clear(
         " RETURNING leadership_request_id",
         (
             command_id,
-            int(count),
+            int(consume_attempt),
             row_id,
             list(from_phases),
             *([seen_submit] if seen_submit else []),
@@ -547,9 +547,11 @@ async def set_limits_start(
 _PRE_DISCUSSION = ("pressuring", "submitted", "moving", "handed")
 # Reasons of the forced handover requests (the reconciler's rollout, the pressure handoff's
 # limit): no leader's judgment, so no handoff text from them and they never expire.
-FORCED_REASONS = ("rollout", "limit")
+# The reason of the reconciler's rollout handover requests.
+ROLLOUT_REASON = "rollout"
 # The reason of the handoff pass's own handover request (one per `moving` row).
 LIMIT_REASON = "limit"
+FORCED_REASONS = (ROLLOUT_REASON, LIMIT_REASON)
 
 
 async def _close_leader_again(conn: psycopg.AsyncConnection, agent_id: uuid.UUID) -> None:

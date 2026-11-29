@@ -279,6 +279,22 @@ def test_render_members_and_requests():
     assert "pending [1]" in text
 
 
+def test_render_background_stamps_formatted_alike():
+    """A wrapper ISO stamp and a Postgres `now()::text` stamp print the same way."""
+    member = ls.MemberState(
+        "hive-0",
+        False,
+        "busy",
+        None,
+        None,
+        None,
+        {"iso": "2026-11-09T10:00:00.5Z", "pg": "2026-11-09 10:05:00.123456+00"},
+        None,
+    )
+    text = ls.render_state(_state(members=[member]))
+    assert "iso since 2026-11-09 10:00:00, pg since 2026-11-09 10:05:00" in text
+
+
 def test_decision_question_capped_at_500():
     long = OpenDecision("T-1", "1", "q" * 900)
     text = ls.render_state(_state(decisions=[long]))
