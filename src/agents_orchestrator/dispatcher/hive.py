@@ -129,8 +129,8 @@ class HiveState:
     pressure_session: dict[uuid.UUID, str] = field(default_factory=dict)
     # per agent: the wrapper session that answered 404 or 409 pressure_disabled (logged once)
     pressure_off: dict[uuid.UUID, str] = field(default_factory=dict)
-    # per agent: the policy hash last refused with a permanent 4xx (warned once per body)
-    pressure_warned: dict[uuid.UUID, str] = field(default_factory=dict)
+    # per agent: (wrapper session, policy hash) last refused with a permanent body 4xx (warned once)
+    pressure_warned: dict[uuid.UUID, tuple[str, str]] = field(default_factory=dict)
     pressure_tick: float | None = None
     # per session: its claimed tasks and todo as the handoff pass last read them (written by
     # the pass, read by the policy build; the push loop never asks the taskboard)
@@ -816,13 +816,23 @@ def _off(state: HiveState, target: _PressureTarget, exc: WrapperError) -> bool:
     return True
 
 
-def _log_refusal(state: HiveState, target: _PressureTarget, exc: WrapperError) -> None:
-    """A permanent 4xx refusal is a warning once per agent and policy body (it repeats every tick
-    until the body changes); any other wrapper error stays at info."""
-    if not 400 <= exc.status < 500 or exc.code == "stale_version":
+# Statuses that say the policy body itself is refused for good (unlike 401/403/408/429, which
+# can clear without the body changing).
+PERMANENT_REFUSALS = frozenset({400, 413, 422})
+
+
+def _log_refusal(
+    state: HiveState, target: _PressureTarget, exc: WrapperError, *, put: bool = True
+) -> None:
+    """A permanent body refusal of the PUT is a warning once per agent, wrapper session and policy
+    body (it repeats every tick until one changes); any other wrapper error, and any failure of
+    a GET, stays at info."""
+    if not put:
+        log.info("pressure policy for agent %s not read: %s", target.agent_id, exc)
+    elif exc.status not in PERMANENT_REFUSALS or exc.code == "stale_version":
         log.info("pressure policy for agent %s not pushed: %s", target.agent_id, exc)
-    elif state.pressure_warned.get(target.agent_id) != target.hash:
-        state.pressure_warned[target.agent_id] = target.hash
+    elif state.pressure_warned.get(target.agent_id) != (target.wrapper_session_id, target.hash):
+        state.pressure_warned[target.agent_id] = (target.wrapper_session_id, target.hash)
         log.warning(
             "pressure policy for agent %s refused (policy %s): %s %s: %s",
             target.agent_id, target.hash, exc.status, exc.code, exc.message,
@@ -847,6 +857,7 @@ async def _push_policy(  # noqa: C901
     if last is not None and last[0] == target.hash and now - last[2] < PRESSURE_CHECK_SECONDS:
         return False
     client = client_factory(target.session_id, target.url)
+    putting = False
     try:
         async with asyncio.timeout(PUSH_TIMEOUT_SECONDS * 3):
             reported = (await client.get_pressure(wsid)).version
@@ -855,16 +866,18 @@ async def _push_policy(  # noqa: C901
                 return False
             for attempt in (1, 2):
                 version = max(reported or 0, last_version) + 1
+                putting = True
                 try:
                     await client.put_pressure(wsid, {**target.body, "version": version})
                     break
                 except WrapperError as exc:
                     if exc.code != "stale_version" or attempt == 2:
                         raise
+                    putting = False
                     reported = (await client.get_pressure(wsid)).version
     except WrapperError as exc:
         if not _off(state, target, exc):
-            _log_refusal(state, target, exc)
+            _log_refusal(state, target, exc, put=putting)
         return False
     except (WrapperUnreachable, TimeoutError) as exc:
         log.info("pressure policy for agent %s not pushed: %s", agent_id, type(exc).__name__)
