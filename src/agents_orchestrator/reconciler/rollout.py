@@ -62,6 +62,7 @@ from psycopg_pool import AsyncConnectionPool
 from agents_orchestrator.db import agents as agents_repo
 from agents_orchestrator.db import leadership
 from agents_orchestrator.db.eligibility import BACKGROUND_BUSY, DEAD, ELIGIBLE
+from agents_orchestrator.db.handoffs import ROLLOUT_REASON
 from agents_orchestrator.db.sessions import Session
 from agents_orchestrator.k8s.kube import KubeApi, Obj, is_owned, pod_ready
 from agents_orchestrator.k8s.labels import object_names, prefix, session_labels
@@ -70,7 +71,6 @@ from agents_orchestrator.settings import Settings
 log = logging.getLogger(__name__)
 
 REVISION_LABEL = "controller-revision-hash"
-ROLLOUT_REASON = "rollout"
 # A revived member gets this long to come back before the leader counts as the only live one
 # (a module constant by design, D14).
 REVIVE_GRACE_SECONDS = 300

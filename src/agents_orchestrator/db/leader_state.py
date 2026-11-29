@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
@@ -251,7 +251,10 @@ def _stamp(since: str) -> str:
     """A background map stamp (an ISO wrapper stamp or a Postgres `now()::text`) as `_when`
     prints it; the raw text when it does not parse."""
     try:
-        return _when(datetime.fromisoformat(since))
+        parsed = datetime.fromisoformat(since)
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(UTC)
+        return _when(parsed)
     except ValueError:
         return _esc(since)
 
