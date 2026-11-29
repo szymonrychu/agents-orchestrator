@@ -329,6 +329,28 @@ async def test_flip_notifies_each_unanswered_sender_once(pool):
         ]
 
 
+async def test_request_delete_notifies_unanswered_senders_once(pool):
+    """A user discard queues the same one-per-sender notice as the idle flip, and only on the
+    flip from active: a repeat discard adds none; a room post is not answered."""
+    s = await insert_session(pool)
+    asker = await insert_session(pool)
+    async with pool.connection() as conn:
+        for post in (None, None, 7):
+            await conn.execute(
+                "INSERT INTO messages (session_id, text, status, sender_session_id, sender_slug,"
+                " project_post_id) VALUES (%s, 'task', 'sent', %s, %s, %s)",
+                (s["id"], asker["id"], asker["slug"], post),
+            )
+        await sessions.request_delete(conn, s["id"])
+        await sessions.request_delete(conn, s["id"], force=True)
+        cur = await conn.execute(
+            "SELECT session_id, text, notice FROM messages WHERE sender_session_id IS NULL"
+        )
+        rows = await cur.fetchall()
+    assert [(r[0], r[2]) for r in rows] == [(asker["id"], "session_closed")]
+    assert rows[0][1].startswith(f"{s['slug']} closed without answering your message(s) ")
+
+
 async def test_requested_close_waits_for_grace(pool):
     s, _ = await _idle_session(pool, spec={})
     await _self_request(pool, s["id"])  # close_requested_at = now: the grace restarts the clock

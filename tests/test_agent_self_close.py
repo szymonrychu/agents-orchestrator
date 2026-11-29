@@ -115,6 +115,23 @@ async def test_unhandled_inbound_refused_409_until_handled(pool, dsn):
     assert r.status_code == 202, r.text
 
 
+async def test_room_post_and_deleting_sender_do_not_block_close(pool, dsn):
+    """A project room fan-out row is a broadcast nobody must answer, and a message whose sender is
+    being discarded cannot be answered with `handled` (a send to it is refused 409)."""
+    c, _, _ = await hive(pool)
+    poster = await insert_session(pool)
+    gone = await insert_session(pool, desired="deleting")
+    async with pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO messages (session_id, text, status, sender_session_id, sender_slug,"
+            " project_post_id) VALUES (%s, 'news', 'sent', %s, %s, 1)",
+            (c["id"], poster["id"], poster["slug"]),
+        )
+    await inbound(pool, c["id"], gone)
+    r = await post_close(pool, dsn, c["id"], {"reason": "done"})
+    assert r.status_code == 202, r.text
+
+
 async def test_repeat_keeps_first_request(pool, dsn):
     c, _, _ = await hive(pool)
     first = await post_close(pool, dsn, c["id"], {"reason": "done"})

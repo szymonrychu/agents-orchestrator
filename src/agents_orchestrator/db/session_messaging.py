@@ -126,10 +126,17 @@ class Unhandled:
 async def unhandled_inbound(
     conn: psycopg.AsyncConnection, session_id: uuid.UUID
 ) -> list[Unhandled]:
-    """The unhandled incoming session messages of `session_id`, oldest first."""
+    """The unhandled incoming session messages of `session_id`, oldest first.
+
+    Project room fan-out rows are left out (a broadcast nobody is expected to answer), and so are
+    messages whose sender session is gone or being discarded: a session send to it is refused, so
+    its `handled` mark could never be sent and the session could never close."""
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
-            f"SELECT id, sender_slug, sender_session_id {UNHANDLED} ORDER BY id", (session_id,)
+            f"SELECT id, sender_slug, sender_session_id {UNHANDLED} AND project_post_id IS NULL"
+            " AND sender_session_id IN (SELECT id FROM sessions WHERE desired = 'active')"
+            " ORDER BY id",
+            (session_id,),
         )
         rows = await cur.fetchall()
     return [Unhandled(r["id"], r["sender_slug"] or "", r["sender_session_id"]) for r in rows]
@@ -155,9 +162,12 @@ async def notify_unanswered(
         by_sender.setdefault(m.from_session, []).append(m.id)
     for sender, ids in by_sender.items():
         listed = ", ".join(map(str, ids))
-        await notify_closed(
-            conn, sender, f"{slug} closed without answering your message(s) {listed}"
-        )
+        try:
+            await notify_closed(
+                conn, sender, f"{slug} closed without answering your message(s) {listed}"
+            )
+        except Exception:
+            log.exception("session_closed notice to %s about %s failed", sender, slug)
 
 
 async def turn_requesters(

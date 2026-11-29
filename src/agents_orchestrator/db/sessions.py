@@ -485,8 +485,15 @@ async def request_delete(
 ) -> Session:
     """Flip the session to deleting (a no-op when it already is). `force` also stamps
     `discard_forced_at` (kept once set), on an active session and on one already deleting, so
-    the reconciler abandons the owed pre-discard hooks instead of retrying them."""
+    the reconciler abandons the owed pre-discard hooks instead of retrying them.
+    The flip from active also queues one `session_closed` notice per sender session of the
+    unhandled inbound session messages, after the commit (decision 1027), so it fires once."""
+    unanswered: list[session_messaging.Unhandled] = []
     async with conn.transaction():
+        cur = await conn.execute(
+            "SELECT desired FROM sessions WHERE id = %s FOR UPDATE", (session_id,)
+        )
+        was = await cur.fetchone()
         if force:
             rows = await _fetch(
                 conn,
@@ -505,7 +512,11 @@ async def request_delete(
             )
         if rows:
             await _notify(conn, session_id)
-            return rows[0]
+            if was is not None and was[0] == "active":
+                unanswered = await session_messaging.unhandled_inbound(conn, session_id)
+    if rows:
+        await session_messaging.notify_unanswered(conn, rows[0].slug, unanswered)
+        return rows[0]
     existing = await get(conn, session_id)
     if existing is None:
         raise SessionNotFound(str(session_id))
