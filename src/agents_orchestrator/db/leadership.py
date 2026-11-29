@@ -172,11 +172,13 @@ class LeaderChange:
 class PassPolicy:
     """The settings the pass reads: the pods' default compaction point (for a spec without
     `auto_compact_pct`), the deadlines of queued handovers (the rollout deferral cap for the
-    reconciler's `rollout` request, the max wait for any other) and the handover levels a
+    reconciler's `rollout` request, the limit cap for the context-pressure `limit` one, the max
+    wait for any other) and the handover levels a
     successor's headroom is judged by (`successor_has_room`). Defaults equal the Settings'."""
 
     default_auto_compact_pct: int = 95
     rollout_max_defer_seconds: int = 14400
+    limit_background_defer_seconds: int = 600
     handover_max_wait_seconds: int = 1800
     strong_margin_pct: int = 10
     strong_headroom_tokens: int = 60000
@@ -190,6 +192,7 @@ class PassPolicy:
         return cls(
             default_auto_compact_pct=settings.default_auto_compact_pct,
             rollout_max_defer_seconds=settings.rollout_max_defer_seconds,
+            limit_background_defer_seconds=settings.limit_background_defer_seconds,
             handover_max_wait_seconds=settings.handover_max_wait_seconds,
             strong_margin_pct=settings.handover_strong_margin_pct,
             strong_headroom_tokens=settings.handover_strong_headroom_tokens,
@@ -466,11 +469,9 @@ async def _judge(  # noqa: PLR0911
 
 def _waits_for_boundary(req: dict, leader: dict | None) -> bool:
     """A `handover` from the current leader at the current epoch waits for the leader's turn to
-    end. `rollout` and voluntary ones also wait for its background subagents (the projected
-    map) until past their deadline (`overdue`: the deferral cap for `rollout`, the max wait for
-    a voluntary one). A `limit` one waits for the turn only: the handoff pass already judged
-    live subagents through the wrapper's /inflight, abandon list included, before queueing it,
-    and the map may hold stale entries (S-114). A `user` request never waits."""
+    end, and for its background subagents (the projected map) until past its deadline
+    (`overdue`: the deferral cap for `rollout`, the short limit cap for `limit`, the max wait for
+    a voluntary one). A `user` request never waits."""
     if not (
         req["kind"] == "handover"
         and leader is not None
@@ -480,8 +481,6 @@ def _waits_for_boundary(req: dict, leader: dict | None) -> bool:
         return False
     if not leader["at_boundary"]:
         return True
-    if req["reason"] == handoffs.LIMIT_REASON:
-        return False
     return bool(leader["background_busy"]) and not req["overdue"]
 
 
@@ -541,13 +540,15 @@ async def leadership_pass(  # noqa: C901, PLR0912, PLR0915
         for req in await _all(
             conn,
             "SELECT id, kind, from_agent_id, to_agent_id, reason, epoch,"
-            " created_at < now() - make_interval(secs => CASE WHEN reason = ANY(%s)"
-            "  THEN %s ELSE %s END) AS overdue"
+            " created_at < now() - make_interval(secs => CASE reason WHEN %s THEN %s"
+            "  WHEN %s THEN %s ELSE %s END) AS overdue"
             " FROM leadership_requests WHERE session_id = %s AND status = 'queued'"
             " ORDER BY id FOR UPDATE",
             (
-                list(handoffs.FORCED_REASONS),
+                "rollout",
                 policy.rollout_max_defer_seconds,
+                handoffs.LIMIT_REASON,
+                policy.limit_background_defer_seconds,
                 policy.handover_max_wait_seconds,
                 session_id,
             ),

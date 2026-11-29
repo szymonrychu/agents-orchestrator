@@ -289,6 +289,10 @@ class Settings(BaseSettings):
     #: leader since its forced request was queued). The cap must exceed the window.
     rollout_handover_seconds: int = Field(default=1800, ge=0, le=86400)
     rollout_max_defer_seconds: int = Field(default=14400, ge=600, le=86400)
+    #: The background-work cap of the context-pressure `limit` handover: queued longer than
+    #: this, the leader's background subagents stop holding it (its turn always does). Short,
+    #: since every handoff pass resyncs the map from the wrapper's live inventory (decision 1025).
+    limit_background_defer_seconds: int = Field(default=600, ge=60, le=86400)
     #: The deadline of every other `handover` request: queued longer than this, background
     #: work stops holding it, and one the leader's turn still holds is rejected `expired`.
     handover_max_wait_seconds: int = Field(default=1800, ge=60, le=86400)

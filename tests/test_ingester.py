@@ -1269,11 +1269,13 @@ async def test_subagent_started_projects_background(harness, pool, listener) -> 
     await h.stored_through(h.last_fake_seq())
     mark = len(listener.on("status"))
 
+    before = await db_now(pool)
     h.emit_at("subagent_started", T1, {"agent_id": "sa1", "agent_type": "general-purpose"})
     await h.stored_through(h.last_fake_seq())
     stored = await background(pool, h.agent_id)
     assert list(stored) == ["sa1"]
-    assert datetime.fromisoformat(stored["sa1"]) == datetime.fromisoformat(T1)
+    # S-114 review: stamped with the database clock at ingest, never the wrapper's event time
+    assert before <= datetime.fromisoformat(stored["sa1"]) <= await db_now(pool)
     assert len(listener.on("status")) > mark
     assert listener.on(LEADERSHIP_CHANNEL) == []
 
@@ -1332,7 +1334,7 @@ async def test_state_change_without_restart_keeps_background(harness, pool) -> N
 async def test_attach_with_zero_outstanding_clears(harness, pool) -> None:
     h = await harness()
     async with pool.connection() as conn:
-        await status.set_background(conn, h.agent_id, "stale", T1)
+        await status.set_background(conn, h.agent_id, "stale", running=True)
     assert set(await background(pool, h.agent_id)) == {"stale"}
     h.fake.set_outstanding_subagents(0)
     await h.start()
@@ -1347,7 +1349,7 @@ async def test_attach_with_zero_outstanding_clears(harness, pool) -> None:
 async def test_attach_with_outstanding_keeps_map(harness, pool) -> None:
     h = await harness()
     async with pool.connection() as conn:
-        await status.set_background(conn, h.agent_id, "sa1", T1)
+        await status.set_background(conn, h.agent_id, "sa1", running=True)
     h.fake.set_outstanding_subagents(1)
     await h.start()
     await h.stored_through(h.last_fake_seq())

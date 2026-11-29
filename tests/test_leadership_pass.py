@@ -1075,7 +1075,7 @@ async def test_limit_request_never_expires(pool):
     # a limit request exists only for its `moving` row (row-116 class)
     row_id = await open_pressure_row(pool, c["id"], a0["id"], "moving")
     rid = await own_request(pool, row_id, c["id"], a0["id"], None, 3)
-    await age_request(pool, rid, 1800 + 60)  # past the voluntary deadline, inside the cap
+    await age_request(pool, rid, 1800 + 60)  # past the voluntary deadline and the limit cap
     assert await lpass(pool, c["id"]) is None
     await age_request(pool, rid, 14400 + 60)
     assert await lpass(pool, c["id"]) is None
@@ -1089,10 +1089,10 @@ async def test_limit_request_never_expires(pool):
 
 
 @pytest.mark.parametrize(("reason", "moves"), [("limit", True), ("rollout", False)])
-async def test_background_map_holds_rollout_but_not_limit(pool, reason, moves):
-    # S-114 RC1: the handoff pass already judged live subagents through the wrapper's
-    # /inflight before a limit request exists, so a leftover background_subagents entry no
-    # longer holds an idle leader's limit move; a rollout request still waits for it
+async def test_limit_request_waits_for_background_only_up_to_its_short_cap(pool, reason, moves):
+    # S-114 RC1 with decision 1025: the map is resynced from the wrapper's /inflight, so an
+    # idle leader's live subagent holds its limit move again, but only for
+    # limit_background_defer_seconds (600); a rollout request keeps its own 4 h cap
     c, (a0, a1, _) = await hive(pool)
     await set_leader(pool, c["id"], a0["id"], epoch=3)
     await status(pool, a0["id"], "idle", 10, bg=True)
@@ -1101,6 +1101,8 @@ async def test_background_map_holds_rollout_but_not_limit(pool, reason, moves):
         rid = await own_request(pool, row_id, c["id"], a0["id"], a1["id"], 3)
     else:
         rid = await request(pool, c["id"], "handover", a0["id"], a1["id"], "rollout", 3)
+    assert await lpass(pool, c["id"]) is None
+    await age_request(pool, rid, 600 + 60)
     change = await lpass(pool, c["id"])
     assert (change is not None and change.agent_id == a1["id"]) is moves
     got = await rows(pool, "SELECT status FROM leadership_requests WHERE id = %s", (rid,))

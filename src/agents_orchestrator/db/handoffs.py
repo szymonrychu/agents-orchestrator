@@ -144,14 +144,17 @@ async def insert(
     phase: str,
     *,
     handoff_text: str | None = None,
+    successor_agent_id: uuid.UUID | None = None,
+    delivered_at: datetime | None = None,
 ) -> Handoff:
     """Open a row in any phase (the shutdown and voluntary-move paths); raises UniqueViolation
     while the agent already has an open one. Context pressure opens through `open_pressure`."""
     row = await _fetch(
         conn,
-        "INSERT INTO agent_handoffs (session_id, agent_id, trigger, phase, handoff_text)"
-        f" VALUES (%s, %s, %s, %s, %s) RETURNING {_COLUMNS}",
-        (session_id, agent_id, trigger, phase, handoff_text),
+        "INSERT INTO agent_handoffs (session_id, agent_id, trigger, phase, handoff_text,"
+        " successor_agent_id, delivered_at)"
+        f" VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING {_COLUMNS}",
+        (session_id, agent_id, trigger, phase, handoff_text, successor_agent_id, delivered_at),
     )
     assert row is not None
     return row
@@ -367,18 +370,25 @@ async def start_clear(
     command_id: int,
     *,
     seen_submit: datetime | None = None,
+    count: bool = True,
 ) -> bool:
     """Move a row to `clearing` for the clear command `command_id`, counting the attempt in the
-    same guarded UPDATE (`clear_attempts + 1`); True when a row changed. `seen_submit` as in
-    `advance`."""
+    same guarded UPDATE (`clear_attempts + 1`, unless not `count`); True when a row changed.
+    `seen_submit` as in `advance`."""
     if not set(from_phases) <= set(OPEN_PHASES):
         raise ValueError("start_clear moves from open phases only")
     cur = await conn.execute(
         "UPDATE agent_handoffs SET phase = 'clearing', clear_command_id = %s,"
-        " clear_attempts = clear_attempts + 1, progress_at = now()"
+        " clear_attempts = clear_attempts + %s, progress_at = now()"
         f" WHERE id = %s AND phase = ANY(%s){_SUBMIT_GUARD if seen_submit else ''}"
         " RETURNING leadership_request_id",
-        (command_id, row_id, list(from_phases), *([seen_submit] if seen_submit else [])),
+        (
+            command_id,
+            int(count),
+            row_id,
+            list(from_phases),
+            *([seen_submit] if seen_submit else []),
+        ),
     )
     return await _left_moving(conn, cur, "clearing")
 
