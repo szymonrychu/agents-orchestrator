@@ -816,6 +816,7 @@ Notice = Literal[
     "usage_soft",
     "usage_hard",
     "usage_lifted",
+    "session_closed",
 ]
 
 

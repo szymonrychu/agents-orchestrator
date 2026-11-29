@@ -57,7 +57,7 @@ from agents_orchestrator.api.project_post_core import (
 from agents_orchestrator.api.session_core import session_send_core
 from agents_orchestrator.db import agents as agents_repo
 from agents_orchestrator.db import envelope_outbox as outbox
-from agents_orchestrator.db import leadership, queue
+from agents_orchestrator.db import leadership, queue, session_messaging
 from agents_orchestrator.db import sessions as sessions_repo
 from agents_orchestrator.db.pool import listen
 from agents_orchestrator.settings import Settings
@@ -373,7 +373,10 @@ async def _tell_if_late(conn: Any, row: dict[str, Any], status: str, code: str) 
 
 
 async def tell_row(conn: Any, row: dict[str, Any], status: str, code: str) -> None:
-    """Queue a notice frame for the row to the sending agent, whatever the turn state."""
+    """Queue a notice frame for the row to the sending agent, whatever the turn state. When the
+    sending session is closing, a refused session envelope tells the session it was addressed to
+    with one `session_closed` notice instead (decision 1027); any other envelope or status tells
+    nobody."""
     own = await sessions_repo.get(conn, row["session_id"])
     if own is None:
         return
@@ -386,7 +389,29 @@ async def tell_row(conn: Any, row: dict[str, Any], status: str, code: str) -> No
             lane="regular",
         )
     except queue.SessionBeingDeleted:
-        log.info("envelope relay: session %s is closing; %s not told", row["session_id"], status)
+        target = await _session_target(conn, row)
+        log.info(
+            "envelope relay: session %s is closing; %s %s told to %s",
+            row["session_id"],
+            row["kind"],
+            status,
+            target or "nobody",
+        )
+        if target is None or status != "refused":
+            return
+        text = f"{own.slug} closed before its message was delivered ({status}: {code})"
+        try:
+            await session_messaging.notify_closed(conn, target, text)
+        except Exception:
+            log.exception("session_closed notice to %s about %s failed", target, own.slug)
+
+
+async def _session_target(conn: Any, row: dict[str, Any]) -> uuid.UUID | None:
+    """The session a session envelope was addressed to; None for any other kind."""
+    if row["kind"] != "session" or not row["target"]:
+        return None
+    target = await sessions_repo.get_by_slug(conn, row["target"])
+    return None if target is None else target.id
 
 
 def _seconds(values: list[str]) -> float | None:

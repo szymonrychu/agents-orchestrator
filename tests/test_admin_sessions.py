@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets as stdlib_secrets
 import uuid
 
@@ -410,3 +411,58 @@ async def test_admin_create_start_prompt_override_on_privileged_preset(
         assert_error(r, 403, "privileged_target")
     else:
         assert r.status_code == 201, r.text
+
+
+async def discard_with_locked_asker(app, pool, discarder, ip, victim_slug, victim_id, asker):
+    """DELETE the victim through the admin port while the asker's row is locked; the target is
+    already deleting for everyone else (the flip committed) and the notice waits for the lock."""
+    async with pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO messages (session_id, text, status, sender_session_id, sender_slug)"
+            " VALUES (%s, 'task', 'sent', %s, %s)",
+            (victim_id, asker.id, asker.slug),
+        )
+    async with pool.connection() as locker:
+        await locker.execute("BEGIN")
+        await locker.execute("SELECT 1 FROM sessions WHERE id = %s FOR UPDATE", (asker.id,))
+        async with client_for(app, ip) as http:
+            call = asyncio.create_task(
+                http.delete(f"{S}/{victim_slug}", headers=headers(discarder.id))
+            )
+            try:
+                for _ in range(100):
+                    if (await row(pool, victim_slug))["desired"] == "deleting":
+                        break
+                    await asyncio.sleep(0.05)
+                assert (await row(pool, victim_slug))["desired"] == "deleting"
+                assert not call.done()
+            finally:
+                await locker.execute("COMMIT")
+            r = await asyncio.wait_for(call, 10)
+    assert r.status_code == 202, r.text
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT session_id, notice FROM messages WHERE sender_session_id IS NULL"
+        )
+        assert await cur.fetchall() == [(asker.id, "session_closed")]
+
+
+async def test_leader_discard_commits_before_telling_the_unanswered_sender(app, pool):
+    """The `session_closed` notice is queued strictly after the discard's transaction commits:
+    while the sender's row is locked (it is flipping itself), the target is already deleting for
+    everyone else and the notice waits; it lands once the lock is gone."""
+    seats = await two_project_fixture(pool)
+    a1, victim, asker = seats["A1"], seats["A2"], seats["B1"]
+    await discard_with_locked_asker(app, pool, a1, a1.ip, victim.slug, victim.id, asker)
+
+
+async def test_superleader_discard_commits_before_telling_the_unanswered_sender(
+    app, pool, boss, call
+):
+    """Same for the superleader route, whose flip runs on a connection that already read."""
+    preset = (await call("POST", P, json={"name": "lk", "spec": {}})).json()
+    made = (await call("POST", S, json={"slug": "lk-one", "preset_id": preset["id"]})).json()
+    asker = await alone(pool, "lk-asker")
+    await discard_with_locked_asker(
+        app, pool, boss, boss.leader_ip, "lk-one", uuid.UUID(made["id"]), asker
+    )

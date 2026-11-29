@@ -62,9 +62,9 @@ def test_slug_rules():
 async def test_delete_marks_deleting(pool):
     async with pool.connection() as conn:
         c = await sessions.create(conn, "alpha", SessionSpec())
-        d = await sessions.request_delete(conn, c.id)
+        d, _ = await sessions.request_delete(conn, c.id)
         assert (d.desired, d.generation) == ("deleting", 2)
-        again = await sessions.request_delete(conn, c.id)
+        again, _ = await sessions.request_delete(conn, c.id)
         assert (again.desired, again.generation) == ("deleting", 2)
         listed = await sessions.list_sessions(conn)
         assert [x.slug for x in listed] == ["alpha"]

@@ -128,6 +128,9 @@ class CloseRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    #: Ids of the session's own incoming session messages to mark handled before the check: the
+    #: escape when the reply cannot be sent (a lasting send refusal).
+    handled: list[int] = Field(default_factory=list, max_length=50)
 
 
 class CloseRequested(BaseModel):
@@ -331,6 +334,27 @@ async def scale(
     )
 
 
+def _unhandled_error(pending: list[session_messaging.Unhandled], passed: list[int]) -> ApiError:
+    by_sender: dict[uuid.UUID, tuple[str, list[str]]] = {}
+    for m in pending:
+        by_sender.setdefault(m.from_session, (m.from_slug, []))[1].append(str(m.id))
+    sends = " and ".join(
+        f'<session-send to="{slug}" handled="{",".join(ids)}">' for slug, ids in by_sender.values()
+    )
+    listed = ", ".join(f"{m.id} from {m.from_slug}" for m in pending)
+    # A refusal records nothing, so the ids just passed as `handled` are to be passed again.
+    every = ",".join(str(i) for i in dict.fromkeys([*passed, *(m.id for m in pending)]))
+    return ApiError(
+        409,
+        "unhandled_messages",
+        f"unanswered session messages: {listed}. Send the result with {sends} (or the"
+        " session_send tool's handled), then call self_close again; if the envelope is already"
+        " in this response, just call self_close again; if the reply cannot be sent, call"
+        f" self_close with handled=[{every}].",
+        extra={"messages": [{"id": m.id, "from": m.from_slug} for m in pending]},
+    )
+
+
 @router.post(
     "/close",
     status_code=202,
@@ -339,8 +363,12 @@ async def scale(
 )
 async def close(agent: Caller, body: CloseRequest, pool: Pool, settings: Cfg) -> CloseRequested:
     """Checks in order: leader (403 `not_leader`), not a superleader session (422 `own_session`),
-    not being discarded (409 `session_deleting`). The sweeper discards the session once it is idle
-    for `ORCH_CLOSE_GRACE_SECONDS`; a repeat call keeps the first request."""
+    `handled` names only the session's own incoming session messages (422 `invalid_request`;
+    they are marked handled first), no unhandled incoming session message it received
+    (409 `unhandled_messages`, the error lists them in `messages` as `{id, from}`), not being
+    discarded (409 `session_deleting`). The sweeper
+    discards the session `ORCH_CLOSE_GRACE_SECONDS` after the request; a repeat call keeps the
+    first request."""
     async with pool.connection() as conn:
         session = await _session(conn, agent)
         if not await _leads(conn, agent, session):
@@ -351,6 +379,16 @@ async def close(agent: Caller, body: CloseRequest, pool: Pool, settings: Cfg) ->
                 "own_session",
                 "a superleader session cannot close itself; the user discards it",
             )
+        if foreign := await session_messaging.not_inbound(conn, agent.session_id, body.handled):
+            raise ApiError(
+                422,
+                "invalid_request",
+                "handled names messages that are not incoming session messages of this session:"
+                f" {', '.join(map(str, foreign))}",
+            )
+        await session_messaging.mark_handled(conn, agent.session_id, body.handled)
+        if pending := await session_messaging.unhandled_inbound(conn, agent.session_id):
+            raise _unhandled_error(pending, body.handled)
         try:
             out = await sessions_repo.request_close(conn, agent.session_id, body.reason)
         except q.SessionBeingDeleted:

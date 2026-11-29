@@ -8,10 +8,16 @@ from typing import Any
 
 import httpx
 from factories import insert_agent, insert_session, insert_turn, set_agent_status
+from psycopg.rows import dict_row
 
 from agents_orchestrator.db import envelope_outbox as outbox
 from agents_orchestrator.db.envelope_outbox import Row
-from agents_orchestrator.envelope_outbox.worker import MAX_ATTEMPTS, NOTICE, EnvelopeRelay
+from agents_orchestrator.envelope_outbox.worker import (
+    MAX_ATTEMPTS,
+    NOTICE,
+    EnvelopeRelay,
+    tell_row,
+)
 from agents_orchestrator.settings import Settings
 
 MASTER_KEY = "k" * 40
@@ -492,6 +498,61 @@ async def test_late_hop_limit_refusal_sends_a_notice_frame(pool, dsn):
                 "regular",
             )
         ]
+
+
+async def test_late_refusal_of_a_closing_session_notifies_only_the_session_target(pool, dsn):
+    """The closing session cannot be told. Its refused session envelope tells the session it was
+    addressed to, once; the frame's sender and a refused chat envelope tell nobody."""
+    s = await insert_session(pool, desired="deleting")
+    a = await insert_agent(pool, s["id"])
+    requester = await insert_session(pool)
+    target = await insert_session(pool)
+    await insert_turn(pool, a["id"], turn_id="t1", status="completed")
+    async with pool.connection() as conn:
+        await conn.execute("UPDATE turns SET completed_at = now() WHERE turn_id = 't1'")
+        await conn.execute(
+            "INSERT INTO messages (session_id, text, status, turn_id, sender_session_id, hop)"
+            " VALUES (%s, 'in', 'sent', 't1', %s, %s)",
+            (s["id"], requester["id"], _plain_settings("x").session_message_max_hops),
+        )
+    await _insert(
+        pool,
+        _row(s, a, 1, kind="session", target=target["slug"], turn_id="t1"),
+        _row(s, a, 2, turn_id="t1"),
+    )
+    err = {"error": {"code": "room_not_allowed", "message": "no"}}
+    assert await _worker(pool, dsn, Upstream(httpx.Response(403, json=err))).drain()
+    assert [r[1:3] for r in await _rows(pool)] == [
+        ("refused", "hop_limit"),
+        ("refused", "room_not_allowed"),
+    ]
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT session_id, text, notice FROM messages WHERE sender_session_id IS NULL"
+        )
+        assert await cur.fetchall() == [
+            (
+                target["id"],
+                f"{s['slug']} closed before its message was delivered (refused: hop_limit)",
+                "session_closed",
+            )
+        ]
+
+
+async def test_unknown_outcome_of_a_closing_session_notifies_nobody(pool, dsn):
+    """Only a refusal is certain not to have been delivered; a failed (unknown outcome) session
+    envelope of a closing session tells its target nothing."""
+    s = await insert_session(pool, desired="deleting")
+    a = await insert_agent(pool, s["id"])
+    target = await insert_session(pool)
+    await _insert(pool, _row(s, a, 1, kind="session", target=target["slug"], turn_id="t1"))
+    async with pool.connection() as conn:
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute("SELECT * FROM envelope_outbox")
+            row = await cur.fetchone()
+        await tell_row(conn, row, "failed", "unknown_outcome")
+        cur = await conn.execute("SELECT count(*) FROM messages WHERE sender_session_id IS NULL")
+        assert (await cur.fetchone())[0] == 0
 
 
 async def test_stale_row_of_an_ended_turn_sends_a_failed_notice(pool, dsn):

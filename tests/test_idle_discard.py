@@ -6,6 +6,7 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 
+import psycopg
 import pytest
 from factories import (
     insert_agent,
@@ -14,6 +15,7 @@ from factories import (
     insert_turn,
     set_agent_status,
 )
+from test_api_sessions import client_for, make_settings
 
 from agents_orchestrator.api import autoclose
 from agents_orchestrator.api.app import create_app
@@ -294,6 +296,103 @@ async def test_requested_close_flips_after_grace(pool, caplog):
     assert await _desired(pool, s["id"]) == "deleting"
     [line] = [m for m in caplog.messages if m.startswith("session close: ")][-1:]
     assert line.startswith(f"session close: {s['id']} close_kind=self step=discard reason=")
+
+
+async def test_flip_notifies_each_unanswered_sender_once(pool):
+    """Decision 1027: a discard with unhandled inbound session messages queues one notice per
+    sender session; a handled message's sender gets none."""
+    s, _ = await _idle_session(pool, spec={})
+    asker = await insert_session(pool)
+    answered = await insert_session(pool)
+    ids = []
+    async with pool.connection() as conn:
+        for sender in (asker, asker, answered):
+            cur = await conn.execute(
+                "INSERT INTO messages (session_id, text, status, sender_session_id, sender_slug)"
+                " VALUES (%s, 'task', 'sent', %s, %s) RETURNING id",
+                (s["id"], sender["id"], sender["slug"]),
+            )
+            ids.append((await cur.fetchone())[0])
+        await conn.execute("UPDATE messages SET handled_at = now() WHERE id = %s", (ids[2],))
+    await _self_request(pool, s["id"])
+    await _age_close(pool, s["id"], 40)
+    assert await _run(pool) == [s["id"]]
+    assert await _run(pool) == []
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT session_id, text, notice FROM messages WHERE sender_session_id IS NULL"
+        )
+        assert await cur.fetchall() == [
+            (
+                asker["id"],
+                f"{s['slug']} closed without answering your message(s) {ids[0]}, {ids[1]}",
+                "session_closed",
+            )
+        ]
+
+
+async def test_user_discard_notifies_unanswered_senders_once(pool, dsn):
+    """A user discard queues the same one-per-sender notice as the idle flip, and only on the
+    flip from active: a repeat (forced) discard adds none; a room post is not answered."""
+    s = await insert_session(pool)
+    asker = await insert_session(pool)
+    async with pool.connection() as conn:
+        for post in (None, None, 7):
+            await conn.execute(
+                "INSERT INTO messages (session_id, text, status, sender_session_id, sender_slug,"
+                " project_post_id) VALUES (%s, 'task', 'sent', %s, %s, %s)",
+                (s["id"], asker["id"], asker["slug"], post),
+            )
+    async with client_for(create_app(make_settings(dsn), pool)) as http:
+        assert (await http.delete(f"/api/v1/sessions/{s['id']}")).status_code == 202
+        r = await http.delete(f"/api/v1/sessions/{s['id']}", params={"force": "true"})
+        assert r.status_code == 202, r.text
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT session_id, text, notice FROM messages WHERE sender_session_id IS NULL"
+        )
+        rows = await cur.fetchall()
+    assert [(r[0], r[2]) for r in rows] == [(asker["id"], "session_closed")]
+    assert rows[0][1].startswith(f"{s['slug']} closed without answering your message(s) ")
+
+
+async def test_a_later_failing_flip_keeps_an_earlier_flips_notice(pool):
+    """Each flipped session tells its unanswered senders right after its own commit, so a sweep
+    that fails on a later candidate keeps the notices of the flips it already committed."""
+    pairs = []
+    for _ in range(2):
+        s, _ = await _idle_session(pool, spec={})
+        asker = await insert_session(pool)
+        async with pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO messages (session_id, text, status, sender_session_id)"
+                " VALUES (%s, 'task', 'sent', %s)",
+                (s["id"], asker["id"]),
+            )
+        await _self_request(pool, s["id"])
+        await _age_close(pool, s["id"], 40)
+        pairs.append((s["id"], asker["id"]))
+    async with pool.connection() as conn:
+        # whichever candidate flips second fails
+        await conn.execute(
+            "CREATE FUNCTION fail_second_flip() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN"
+            " IF EXISTS (SELECT 1 FROM sessions WHERE desired = 'deleting') THEN"
+            " RAISE EXCEPTION 'second flip'; END IF; RETURN NEW; END $$"
+        )
+        await conn.execute(
+            "CREATE TRIGGER fail_second_flip BEFORE UPDATE OF desired ON sessions FOR EACH ROW"
+            " WHEN (OLD.desired = 'active' AND NEW.desired = 'deleting')"
+            " EXECUTE FUNCTION fail_second_flip()"
+        )
+    with pytest.raises(psycopg.errors.RaiseException):
+        await _run(pool)
+    [flipped] = [sid for sid, _ in pairs if await _desired(pool, sid) == "deleting"]
+    asker = dict(pairs)[flipped]
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT session_id, notice FROM messages WHERE sender_session_id IS NULL"
+        )
+        assert await cur.fetchall() == [(asker, "session_closed")]
 
 
 async def test_requested_close_waits_for_grace(pool):
