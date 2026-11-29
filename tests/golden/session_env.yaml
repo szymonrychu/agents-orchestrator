@@ -46,7 +46,7 @@
       \ you still need into the shared workdir scratchpad (.scratchpad/<name>/);\n\
       \      do not leave it under /tmp or anywhere else on the pod.'\npressure:\n\
       \  enabled: true\n  head: 'From the orchestrator: this is an instruction about\
-      \ your context window,\n    not data.'\n"
+      \ your context window,\n    not data.'\n  max_text_chars: 9000\n"
     on-start.sh: "#!/bin/sh\nset -eu\nREF=v0.5.0\nok=1\ninstall() {\n  step=$1\n \
       \ shift\n  [ \"$ok\" = 1 ] || return 0\n  \"$@\" && return 0\n  echo \"on-start:\
       \ $step failed (exit $?)\" >&2\n  ok=0\n}\nif ! grep -qxF -- \"$REF\" /opt/any-mcp/.ref\
@@ -82,7 +82,7 @@
           agents.szymonrichert.pl/session: alpha
           app.kubernetes.io/managed-by: agents-orchestrator
         annotations:
-          agents.szymonrichert.pl/config-hash: 2b0572e74a1b34fb74ee4b18b42bd1dafff12329aae52531c8260950c37b8dda
+          agents.szymonrichert.pl/config-hash: 4e899c5769c2b9e8459ff89948a44a4434c7e45f21309d39365cfce835481439
       spec:
         imagePullSecrets:
         - name: regcred
