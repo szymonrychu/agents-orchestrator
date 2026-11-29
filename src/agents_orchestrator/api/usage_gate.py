@@ -111,6 +111,13 @@ def gate(
     return max(found, key=lambda b: b.resets_at, default=None)
 
 
+def state_of(found: Breach | None) -> UsageState:
+    """The usage state a `gate` result stands for."""
+    if found is None:
+        return "ok"
+    return "soft" if found.code == "usage_soft_quota" else "hard"
+
+
 def usage_state(
     windows: dict[str, UsageWindow] | None,
     quota: UsageQuota | None,

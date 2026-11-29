@@ -861,8 +861,9 @@ async def cancel_session_close(
     pool: Pool,
     settings: Cfg,
 ) -> schemas.SessionView:
-    """Cancel a pending self-close request; 200 even when none is pending, 409 once the
-    session is flipped to deleting."""
+    """Cancel a pending close request (Keep session); 200 even when none is pending, 409
+    `session_deleting` once the session is flipped to deleting, 409 `usage_hard_limit` while the
+    session is at the weekly usage hard limit (its usage close is not cancellable)."""
     async with pool.connection() as conn:
         try:
             session = await repo.cancel_close(conn, session_id)
@@ -871,6 +872,12 @@ async def cancel_session_close(
         except repo.SessionBeingDeleted:
             raise ApiError(
                 409, "session_deleting", "the session is already being discarded"
+            ) from None
+        except repo.UsageHardLimit:
+            raise ApiError(
+                409,
+                "usage_hard_limit",
+                "the session is at the weekly usage hard limit and cannot be kept",
             ) from None
         return await one_view(conn, session, settings)
 

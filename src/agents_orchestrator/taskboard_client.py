@@ -212,11 +212,12 @@ async def post_notice(
     title: str,
     body: str,
     *,
+    label: str = NOTICE_LABEL,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> bool:
-    """Create one credential notice task in `credential_notice_project`; `client_key` makes a
-    retry a no-op on the taskboard. True on 200 or 201, never raises; logs carry the status or the
-    exception type only."""
+    """Create one owner notice task (credential expiry, weekly usage limit) labelled `label` in
+    `credential_notice_project`; `client_key` makes a retry a no-op on the taskboard. True on 200
+    or 201, never raises; logs carry the status or the exception type only."""
     project = settings.credential_notice_project
     url = settings.taskboard_url.rstrip("/") + UPSTREAM_PREFIX + "/tasks"
     headers = {
@@ -230,7 +231,7 @@ async def post_notice(
         "body": body,
         "kind": "task",
         "project": project,
-        "labels": [NOTICE_LABEL],
+        "labels": [label],
         "client_key": client_key,
     }
     try:

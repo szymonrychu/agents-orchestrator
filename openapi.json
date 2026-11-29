@@ -3594,7 +3594,10 @@
                   "autoclose",
                   "runaway_parked",
                   "handoff_nudge",
-                  "handoff_escalation"
+                  "handoff_escalation",
+                  "usage_soft",
+                  "usage_hard",
+                  "usage_lifted"
                 ],
                 "type": "string"
               },
@@ -7118,7 +7121,8 @@
                 "enum": [
                   "self",
                   "inactivity",
-                  "autoclose"
+                  "autoclose",
+                  "usage"
                 ],
                 "type": "string"
               },
@@ -23465,7 +23469,7 @@
     },
     "/api/v1/sessions/{session_id}/close": {
       "delete": {
-        "description": "Cancel a pending self-close request; 200 even when none is pending, 409 once the\nsession is flipped to deleting.",
+        "description": "Cancel a pending close request (Keep session); 200 even when none is pending, 409\n`session_deleting` once the session is flipped to deleting, 409 `usage_hard_limit` while the\nsession is at the weekly usage hard limit (its usage close is not cancellable).",
         "operationId": "cancel_session_close_api_v1_sessions__session_id__close_delete",
         "parameters": [
           {
