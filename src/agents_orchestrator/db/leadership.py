@@ -299,7 +299,10 @@ async def hive_sessions(conn: psycopg.AsyncConnection) -> list[dict]:
     )
 
 
-async def _leader(conn: psycopg.AsyncConnection, session_id: uuid.UUID) -> dict | None:
+async def _leader(
+    conn: psycopg.AsyncConnection, session_id: uuid.UUID, *, lock: bool = True
+) -> dict | None:
+    """The session's leader with its boundary facts; `lock` takes its row FOR UPDATE (the pass)."""
     return await _one(
         conn,
         "SELECT l.agent_id, l.epoch, l.unready_since,"
@@ -317,7 +320,7 @@ async def _leader(conn: psycopg.AsyncConnection, session_id: uuid.UUID) -> dict 
         " FROM session_leaders l JOIN agents a ON a.id = l.agent_id"
         " JOIN sessions c ON c.id = l.session_id"
         " LEFT JOIN agent_status s ON s.agent_id = l.agent_id"
-        " WHERE l.session_id = %s FOR UPDATE OF l",
+        " WHERE l.session_id = %s" + (" FOR UPDATE OF l" if lock else ""),
         (LEADER_GRACE_SECONDS, session_id),
     )
 
@@ -507,8 +510,6 @@ def _request_params(policy: PassPolicy, key: Any) -> dict[str, Any]:
 
 # hold_reason: the next pass would apply the request (or it is gone or applied).
 NO_HOLD = "none"
-# hold_reason values held by the leader itself (its turn, its background subagents).
-LEADER_HOLDS = ("not_at_boundary", "background_busy")
 
 
 async def hold_reason(
@@ -517,15 +518,14 @@ async def hold_reason(
     """Why the leadership pass has not applied the request, judged as the pass judges it:
     `not_at_boundary` (the leader's turn), `background_busy` (its background subagents, within
     the request's cap), `rejected:<reason>` (decided so, or the next pass would), NO_HOLD when
-    the next pass would apply it (or it is gone or applied). Writes nothing, but locks the
-    session's `session_leaders` row (`_leader`, FOR UPDATE) as the pass does, until the caller's
-    transaction ends."""
+    the next pass would apply it (or it is gone or applied). Reads only, without locks: a pass
+    running meanwhile may change the answer, so a caller acting on it recomputes it there."""
     req = await _one(conn, _REQUESTS + "id = %(key)s", _request_params(policy, request_id))
     if req is None or req["status"] == "applied":
         return NO_HOLD
     if req["status"] == "rejected":
         return f"rejected:{req['reject_reason']}"
-    leader = await _leader(conn, req["session_id"])
+    leader = await _leader(conn, req["session_id"], lock=False)
     if leader is not None and _waits_for_boundary(req, leader):
         if _expired(req):
             return "rejected:expired"

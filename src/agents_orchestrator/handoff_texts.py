@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
+from agents_orchestrator.db.leadership import NO_HOLD
 from agents_orchestrator.wrapper.models import blocking_items
 
 Profile = Literal["work", "chat"]
@@ -161,8 +162,11 @@ def stuck_title(slug: str, pod: str) -> str:
 
 def stuck_text(slug: str, pod: str, phase: str, since: str, hold: str | None) -> str:
     """The human-facing report of an open handoff row that makes no progress; `hold`: why its
-    move waits (a `moving` row)."""
-    held = f" Its move is held: {hold}." if hold else ""
+    move waits (a `moving` row; NO_HOLD: nothing holds it, the pass is woken to retry)."""
+    if hold == NO_HOLD:
+        held = " Nothing holds its move; the leadership pass was woken to retry it."
+    else:
+        held = f" Its move is held: {hold}." if hold else ""
     return (
         f"The context handoff of agent {pod} of session {slug} is stuck in phase {phase}: "
         f"no progress since {since}.{held} Nothing was cleared or moved; it needs a person to "
@@ -171,24 +175,31 @@ def stuck_text(slug: str, pod: str, phase: str, since: str, hold: str | None) ->
 
 
 def stuck_nudge_text(hold: str) -> str:
-    """Sent once to the agent whose accepted handoff has not moved the lead for a while."""
+    """Appended to the pressure texts of an agent whose accepted handoff has not moved the lead
+    for a while, held by something it ends by finishing its turn: the move itself, or for a
+    rejected request (`rejected:<reason>`) the clear the solo order waits to run."""
+    if hold.startswith("rejected:"):
+        return (
+            f"Your handoff did not move the lead ({hold}). Finish your current turn and any "
+            "background subagents so your context can be cleared."
+        )
     return (
         f"Your accepted handoff has not moved the lead yet (held: {hold}). Finish your current "
-        "turn and any background subagents now, then report where you stand, so the move can go "
-        "ahead."
+        "turn and any background subagents so the move can go ahead."
     )
 
 
-def resume_lead_text(reason: str, handoff: Mapping[str, Any]) -> str:
+def resume_lead_text(reason: str, handoff: Mapping[str, Any], *, chat: bool) -> str:
     """Sent to a leader whose accepted handoff closed without moving the lead (S-114 RC3). After
     a clear (`cleared`) its context is empty, so it leads with the resume list as `return_text`
-    does; after a compaction the handoff is quoted for reference."""
+    does (`chat`: a chat-profile agent, as `resume_text`); after a compaction the handoff is
+    quoted for reference."""
     head = f"Your handoff did not move the lead ({reason}). You still lead"
     if reason == "cleared":
         nxt = handoff.get("next") or []
         return (
             f"{head} and your context was cleared. "
-            + resume_text([], str(nxt[0]) if nxt else None)
+            + resume_text([], str(nxt[0]) if nxt else None, chat=chat)
             + "\n\n"
             + render_handoff(handoff)
         )

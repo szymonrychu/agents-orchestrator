@@ -975,6 +975,8 @@ async def test_moving_row_closed_by_a_context_reset_tells_a_leader_it_still_lead
     assert msg["lane"] == "regular"
     assert msg["text"].startswith(f"Your handoff did not move the lead ({reset}). {head}")
     assert "Doing: wiring the cooperative handoff into the dispatcher" in msg["text"]
+    async with env.pool.connection() as conn:  # the resume is its return: no reinject after
+        assert a0["id"] not in await handoffs.unapplied_compacted(conn)
 
 
 async def test_compacting_alone_does_not_close(env):

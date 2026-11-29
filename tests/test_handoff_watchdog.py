@@ -18,7 +18,7 @@ from test_handoff_pass import KEY
 
 from agents_orchestrator import handoff_texts
 from agents_orchestrator.db import chat_activity, handoffs, leadership
-from agents_orchestrator.dispatcher import handoff
+from agents_orchestrator.dispatcher import handoff, hive
 from agents_orchestrator.settings import Settings
 
 TB_TOKEN = "tb-test-token"
@@ -138,7 +138,14 @@ async def _stuck_limit_move(pool, *, turn: bool):
     progress; the leader in a turn or idle, the peer idle with room."""
     session = await insert_session(pool, spec={"replicas": 2, "max_replicas": 2})
     lead, peer = [
-        await insert_agent(pool, session["id"], ordinal=i, ready=True, wrapper_session_id=f"s{i}")
+        await insert_agent(
+            pool,
+            session["id"],
+            ordinal=i,
+            ready=True,
+            wrapper_session_id=f"s{i}",
+            url=f"http://agent-{i}",
+        )
         for i in range(2)
     ]
     for a in (lead, peer):
@@ -158,34 +165,48 @@ async def _stuck_limit_move(pool, *, turn: bool):
     return session, lead, row
 
 
-async def _nudges(pool, agent_id) -> list[str]:
+async def _messages(pool, agent_id) -> list[str]:
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "SELECT text FROM messages WHERE target_agent_id = %s AND lane = 'regular' ORDER BY id",
-            (agent_id,),
+            "SELECT text FROM messages WHERE target_agent_id = %s ORDER BY id", (agent_id,)
         )
         return [t for (t,) in await cur.fetchall()]
 
 
-async def test_stuck_moving_row_in_a_turn_nudges_its_agent_once(pool, settings, tb, caplog):
-    # decision 1026: the watchdog names why the move is held and nudges the holding agent once
+async def _steering(pool, settings, agent_id) -> str:
+    """The level-2 text of the pressure policy the next push puts to the agent's wrapper."""
+    async with pool.connection() as conn:
+        targets = await hive._pressure_targets(conn, settings, hive.HiveState())
+    (body,) = [t.body for t in targets if t.agent_id == agent_id]
+    return body["texts"]["l2"]["full"]
+
+
+async def _run_listening(pool, settings, tb, *, during=None) -> tuple[list[str], list[str]]:
+    """One watchdog call, with the `leadership_requested` NOTIFYs it sent."""
+    listener = await psycopg.AsyncConnection.connect(settings.database_url, autocommit=True)
+    try:
+        await listener.execute(f"LISTEN {leadership.CHANNEL}")
+        out = await _run(pool, settings, tb)
+        heard = [n.payload async for n in listener.notifies(timeout=1.0)]
+    finally:
+        await listener.close()
+    return out, heard
+
+
+@pytest.mark.parametrize(
+    ("rejected", "hold", "wording"),
+    [
+        (None, "not_at_boundary", "so the move can go ahead"),
+        ("no_headroom", "rejected:no_headroom", "so your context can be cleared"),
+    ],
+)
+async def test_stuck_moving_row_held_by_its_turn_steers_it_once(
+    pool, settings, tb, caplog, rejected, hold, wording
+):
+    # decision 1026: the watchdog names why the move (or, for a rejected request, the solo
+    # clear) waits and steers the holding agent's running turn through its pressure policy:
+    # no message is queued, no NOTIFY sent, nothing on the next call
     _, lead, row = await _stuck_limit_move(pool, turn=True)
-    with caplog.at_level(logging.WARNING, logger="agents_orchestrator.dispatcher.handoff"):
-        assert await _run(pool, settings, tb) == [f"stuck:{row.id}"]
-        assert await _run(pool, settings, tb) == []
-    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("handoff_")]
-    assert line.endswith("hold=not_at_boundary")
-    (task,) = tb.created
-    assert "not_at_boundary" in task["body"]
-    (nudge,) = await _nudges(pool, lead["id"])
-    assert "not_at_boundary" in nudge and "finish your current turn" in nudge.lower()
-
-
-@pytest.mark.parametrize("rejected", [None, "no_headroom"])
-async def test_stuck_moving_row_not_held_by_its_agent_reruns_the_pass(pool, settings, tb, rejected):
-    # a request the next pass would apply, or one it rejected (then the handoff pass falls back
-    # to the solo clear), is a missed wake: NOTIFY, never a nudge to finish a turn
-    session, lead, row = await _stuck_limit_move(pool, turn=False)
     if rejected:
         async with pool.connection() as conn:
             await conn.execute(
@@ -193,21 +214,56 @@ async def test_stuck_moving_row_not_held_by_its_agent_reruns_the_pass(pool, sett
                 " WHERE id = (SELECT leadership_request_id FROM agent_handoffs WHERE id = %s)",
                 (rejected, row.id),
             )
-    listener = await psycopg.AsyncConnection.connect(settings.database_url, autocommit=True)
-    try:
-        await listener.execute(f"LISTEN {leadership.CHANNEL}")
-        assert await _run(pool, settings, tb) == [f"stuck:{row.id}"]
-        heard = [n.payload async for n in listener.notifies(timeout=1.0)]
-    finally:
-        await listener.close()
+    before = await _steering(pool, settings, lead["id"])
+    assert hold not in before
+    with caplog.at_level(logging.WARNING, logger="agents_orchestrator.dispatcher.handoff"):
+        assert await _run_listening(pool, settings, tb) == ([f"stuck:{row.id}"], [])
+        assert await _run(pool, settings, tb) == []
+    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("handoff_")]
+    assert line.endswith(f"hold={hold}")
+    (task,) = tb.created
+    assert hold in task["body"]
+    steering = await _steering(pool, settings, lead["id"])
+    assert steering == before + " " + handoff_texts.stuck_nudge_text(hold)
+    assert hold in steering and wording in steering
+    assert await _messages(pool, lead["id"]) == []
+
+
+async def test_stuck_moving_row_whose_request_would_apply_reruns_the_pass(pool, settings, tb):
+    # a request the next pass would apply is a missed wake: NOTIFY, never a nudge
+    session, lead, row = await _stuck_limit_move(pool, turn=False)
+    out, heard = await _run_listening(pool, settings, tb)
+    assert out == [f"stuck:{row.id}"]
     assert heard == [json.dumps({"session_id": str(session["id"])})]
-    assert await _nudges(pool, lead["id"]) == []
+    (task,) = tb.created
+    assert "woken to retry" in task["body"] and "held: none" not in task["body"]
+    assert handoff_texts.stuck_nudge_text("none") not in await _steering(pool, settings, lead["id"])
+    assert handoffs.STUCK_HOLD not in ((await _row(pool, lead["id"])).inflight or {})
+    assert await _messages(pool, lead["id"]) == []
+
+
+async def test_stuck_move_acts_on_the_hold_as_of_the_act(pool, settings, tb, monkeypatch):
+    # the hold is judged again where the watchdog acts: a turn that ended while the notice was
+    # posted is no hold any more, so the pass is woken and the agent is not steered
+    session, lead, row = await _stuck_limit_move(pool, turn=True)
+    post = handoff._post_user_notice
+
+    async def post_then_idle(*args, **kwargs):
+        key = await post(*args, **kwargs)
+        await set_agent_status(pool, lead["id"], state="idle", current_turn_id=None)
+        return key
+
+    monkeypatch.setattr(handoff, "_post_user_notice", post_then_idle)
+    out, heard = await _run_listening(pool, settings, tb)
+    assert out == [f"stuck:{row.id}"]
+    assert heard == [json.dumps({"session_id": str(session["id"])})]
+    assert handoffs.STUCK_HOLD not in ((await _row(pool, lead["id"])).inflight or {})
 
 
 @pytest.mark.parametrize("lands", ["before_the_act", "after_the_nudge"])
 async def test_stuck_nudge_never_outlives_the_move(pool, settings, tb, monkeypatch, lands):
     # I1: the move lands after the hold was computed, either before the watchdog acts (it then
-    # queues nothing) or after the nudge was queued (the move cancels it)
+    # records nothing) or after the nudge was recorded (leaving `moving` drops it)
     session, lead, row = await _stuck_limit_move(pool, turn=True)
 
     async def move() -> None:
@@ -226,16 +282,12 @@ async def test_stuck_nudge_never_outlives_the_move(pool, settings, tb, monkeypat
         monkeypatch.setattr(handoff, "_post_user_notice", post_then_move)
     assert await _run(pool, settings, tb) == [f"stuck:{row.id}"]
     if lands == "after_the_nudge":
-        assert len(await _nudges(pool, lead["id"])) == 1
+        assert (await _row(pool, lead["id"])).inflight == {handoffs.STUCK_HOLD: "not_at_boundary"}
         await move()
-    assert (await _row(pool, lead["id"])).phase == "discussing"
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT count(*) FROM messages WHERE target_agent_id = %s AND lane = 'regular'"
-            " AND status = 'queued'",
-            (lead["id"],),
-        )
-        assert (await cur.fetchone())[0] == 0
+    got = await _row(pool, lead["id"])
+    assert got.phase == "discussing"
+    assert handoffs.STUCK_HOLD not in (got.inflight or {})
+    assert await _messages(pool, lead["id"]) == []
 
 
 def test_stuck_text_has_no_time_words():
