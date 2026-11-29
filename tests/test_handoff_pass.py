@@ -938,10 +938,20 @@ async def test_compaction_closes_pressuring_and_submitted_compacted(env):
     assert await env.step(c2["id"]) == [f"pressuring:{a2['id']}"]
 
 
+@pytest.mark.parametrize(
+    ("reset", "closed", "head"),
+    [
+        ("compacted", "done", "You still lead; continue from it."),
+        ("cleared", "cancelled", "You still lead and your context was cleared. Resume now: "),
+    ],
+)
 @pytest.mark.parametrize("moved", [False, True])
-async def test_moving_row_closed_by_compaction_tells_a_leader_it_still_leads(env, moved):
+async def test_moving_row_closed_by_a_context_reset_tells_a_leader_it_still_leads(
+    env, moved, reset, closed, head
+):
     # S-114 RC3: the limit move never happened, so the leader that waits to be replaced is told
-    # once to carry on; an agent that no longer leads gets nothing
+    # once to carry on (after a clear with the resume list, its context being empty); an agent
+    # that no longer leads gets nothing
     c, (a0, a1, a2) = await env.hive()
     await env.step(c["id"])
     assert await env.submit(a0)
@@ -951,8 +961,11 @@ async def test_moving_row_closed_by_compaction_tells_a_leader_it_still_leads(env
             "UPDATE session_leaders SET agent_id = %s, epoch = epoch + 1 WHERE session_id = %s",
             (a1["id"], c["id"]),
         )
-    await insert_event(env.pool, c["id"], a0["id"], type="compacted", data={"trigger": "auto"})
-    assert await env.step(c["id"]) == [f"done:{a0['id']}:compacted"]
+    if reset == "compacted":
+        await insert_event(env.pool, c["id"], a0["id"], type="compacted", data={"trigger": "auto"})
+    else:
+        await env.cleared(c["id"], a0["id"])
+    assert await env.step(c["id"]) == [f"{closed}:{a0['id']}:{reset}"]
     await env.step(c["id"])
     got = await env.messages(a0["id"], "handoff_return")
     if moved:
@@ -960,9 +973,7 @@ async def test_moving_row_closed_by_compaction_tells_a_leader_it_still_leads(env
         return
     (msg,) = got
     assert msg["lane"] == "regular"
-    assert msg["text"].startswith(
-        "Your handoff did not move the lead (compacted). You still lead; continue from it."
-    )
+    assert msg["text"].startswith(f"Your handoff did not move the lead ({reset}). {head}")
     assert "Doing: wiring the cooperative handoff into the dispatcher" in msg["text"]
 
 
