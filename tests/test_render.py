@@ -8,6 +8,7 @@ import os
 import stat
 import subprocess
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from claude_code_wrapper.config import load_config
 from claude_code_wrapper.pressure import PressurePolicy
 
 from agents_orchestrator import handoff_texts, pressure_levels, pressure_policy
+from agents_orchestrator.api.schemas import HANDOFF_ITEM_MAX_CHARS
 from agents_orchestrator.db.handoffs import Handoff
 from agents_orchestrator.db.sessions import Session
 from agents_orchestrator.k8s import labels, on_start, render
@@ -1197,6 +1199,44 @@ def test_rendered_pressure_limit_admits_the_longest_policy_the_orchestrator_buil
     assert longest > 4000  # the wrapper default would refuse it
     assert longest == handoff_texts.STEERING_MAX_CHARS  # the maximal row hits the cap
     assert longest <= _guard_cfg()["pressure"]["max_text_chars"]
+
+
+def test_rendered_pressure_limit_admits_returning_resume_and_suffixed_level_texts():
+    """The resume text of a returning row at the item cap and every level text with the
+    window_unknown, waiting_on and resubmit suffixes also fit the rendered limit."""
+    now = datetime.now(UTC)
+    row = Handoff(
+        id=1, session_id=uuid.uuid4(), agent_id=uuid.uuid4(), trigger="limit", phase="returning",
+        level=3, profile="chat", handoff={"next": ["n" * HANDOFF_ITEM_MAX_CHARS]},
+        handoff_text="h", rejects=0, reject_reasons=[], gate_blocks=0, submitted_at=None,
+        escalated_at=None, nudged_level=0, l2_tokens_at=None, submit_tokens=None,
+        progress_at=now, inflight=None,
+        stuck_reported_at=None, leadership_request_id=None, successor_agent_id=None,
+        delivered_at=None, discuss_since=None, clear_command_id=None, clear_attempts=0,
+        cleared_at=None, return_message_id=None, created_at=now, closed_at=None,
+        close_reason=None,
+    )  # fmt: skip
+    limit = _guard_cfg()["pressure"]["max_text_chars"]
+    resume = handoff_texts.resume_text(
+        ["T-" + "1" * 50] * 20,
+        row.handoff["next"][0],
+        scratch_paths=["/p" * 100] * 20,
+    )
+    waiting = {"waiting_on": ["w" * 200] * 20}
+    cases = (  # (phase, inflight, extras): returning resume, blocked suffix, resubmit suffix
+        ("returning", waiting, pressure_policy.PolicyExtras(True, resume)),
+        ("submitted", waiting, pressure_policy.PolicyExtras()),
+        ("submitted", {}, pressure_policy.PolicyExtras(resubmit=True)),
+    )
+    for phase, inflight, extras in cases:
+        for window in (None, 20_000):
+            r = replace(row, phase=phase, inflight=inflight)
+            lv = pressure_levels.levels({}, window, make_settings())
+            body = pressure_policy.build(
+                lv, window, True, "chat", r, hive=True, version=1, extras=extras
+            )
+            assert PressurePolicy.model_validate(body).max_text_len() <= limit
+            assert len(body["resume_text"]) <= handoff_texts.STEERING_MAX_CHARS
 
 
 # The section 4 role column a pod starts in: a hive pod starts as a member, a solo pod leads.
