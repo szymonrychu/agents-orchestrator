@@ -1198,6 +1198,32 @@ async def test_rollout_move_closes_a_row_it_did_not_cause(pool, phase):
     assert await commands_of(pool, a0["id"]) == []
 
 
+@pytest.mark.parametrize("move", ["user", "rollout", "scale_down", "leader_lost"])
+async def test_any_move_carries_a_moving_row_to_discussing(pool, move):
+    # S-114 (decision 716 amended): a `moving` row already holds an accepted, gate-clear
+    # submit, so any move to another agent carries out that handoff with the new leader
+    c, (a0, a1, a2) = await hive(pool)
+    await set_leader(pool, c["id"], a2["id"], epoch=3)
+    row_id = await open_pressure_row(pool, c["id"], a2["id"], "moving")
+    if move == "user":
+        await request(pool, c["id"], "user", None, a0["id"], "user", None)
+    elif move == "rollout":
+        await request(pool, c["id"], "handover", a2["id"], a0["id"], "rollout", 3)
+    elif move == "scale_down":
+        await shrink(pool, c["id"], 2)  # a2 leaves
+    else:
+        await run(pool, "UPDATE agents SET gone_at = now() WHERE id = %s", (a2["id"],))
+    change = await lpass(pool, c["id"])
+    assert change is not None and change.agent_id != a2["id"]
+    (row,) = await handoff_rows(pool, a2["id"])
+    assert (row["id"], row["phase"], row["successor_agent_id"]) == (
+        row_id,
+        "discussing",
+        change.agent_id,
+    )
+    assert row["close_reason"] is None
+
+
 async def test_forced_and_user_moves_do_not_reset(pool):
     c, (a0, a1, a2) = await hive(pool)
     await set_leader(pool, c["id"], a0["id"], epoch=3)

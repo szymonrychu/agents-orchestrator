@@ -8,6 +8,7 @@ Submits are written the way `api/agent.handoff_submit` writes them (the route ha
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import uuid
@@ -417,8 +418,8 @@ async def test_submitted_clear_solo_waits_for_idle_then_clears(env):
     await env.idle_for(a["id"], 1)
     env.inflight(a, subagents=1, subagent_ids=["x"])
     await env.run(
-        "UPDATE agent_status SET background_subagents = jsonb_build_object('x', now()::text)"
-        " WHERE agent_id = %s",
+        "UPDATE agent_status SET background_subagents ="
+        " jsonb_build_object('x', (now() - interval '5 minutes')::text) WHERE agent_id = %s",
         (a["id"],),
     )
     assert await env.step(c["id"]) == []  # an abandoned background subagent still runs
@@ -1023,8 +1024,8 @@ async def test_clear_refused_subagents_running_is_retried(env):
     )
     env.inflight(a, subagents=1, subagent_ids=["x"])
     await env.run(
-        "UPDATE agent_status SET background_subagents = jsonb_build_object('x', now()::text)"
-        " WHERE agent_id = %s",
+        "UPDATE agent_status SET background_subagents ="
+        " jsonb_build_object('x', (now() - interval '5 minutes')::text) WHERE agent_id = %s",
         (a["id"],),
     )
     assert await env.step(c["id"]) == []  # waits for the background work
@@ -1847,29 +1848,76 @@ async def test_discussing_ex_leader_whose_pod_stops_is_cleared_on_its_next_pod(e
     assert not any("ex-leader shutdown" in m["text"] for m in await env.messages(b["id"]))
 
 
+async def test_ex_leader_stopped_twice_before_its_clear_is_cleared_on_its_live_pod(env):
+    # S-114 review M1: the second stop cancels the first shutdown row (successor recorded and
+    # delivered); the ex-leader still owes its clear on the pod that finally comes up
+    c, (a, b) = await env.hive(n=2)
+    assert await env.step(c["id"]) == [f"pressuring:{a['id']}"]
+    assert await env.submit(a)
+    assert await env.step(c["id"]) == [f"moving:{a['id']}"]
+    assert (await env.lpass(c["id"])).agent_id == b["id"]
+    await env.run("UPDATE session_leaders SET since = now() - interval '1 hour'")
+    await _shutdown(env, c["id"], a["id"], "first stop text")
+    assert await env.step(c["id"]) == [
+        f"cancelled:{a['id']}:shutdown",
+        f"shutdown_handed:{a['id']}",
+    ]
+    await _shutdown(env, c["id"], a["id"], "second stop text")
+    assert await env.step(c["id"]) == [
+        f"cancelled:{a['id']}:shutdown",
+        f"shutdown_handed:{a['id']}",
+    ]
+    row = await env.row(a["id"])
+    assert (row.trigger, row.successor_agent_id) == ("shutdown", b["id"])
+    assert row.delivered_at is not None
+    await _next_pod(env, a["id"])
+    assert await env.step(c["id"]) == [f"clearing:{a['id']}"]
+    (cmd,) = await env.commands(a["id"])
+    await env.finish_command(cmd["id"], "done", {"response": {"id": "c1"}})
+    await env.cleared(c["id"], a["id"])
+    assert await env.step(c["id"]) == [f"done:{a['id']}"]
+    last = await env.last_row(a["id"])
+    assert (last["phase"], last["close_reason"]) == ("done", "cleared")
+
+
 @pytest.mark.parametrize(
     ("inventory", "kept"),
-    [("live", {"live"}), ("unreachable", {"live", "stale"})],
+    [("live", {"live", "fresh"}), ("unreachable", {"live", "stale", "fresh"})],
 )
 async def test_background_map_resynced_from_the_inflight_inventory(env, inventory, kept):
-    # decision 1025: a gated row's inventory drops map entries the wrapper no longer runs; no
-    # inventory (an unreachable wrapper) leaves the map untouched
+    # decision 1025: a gated row's inventory drops old map entries the wrapper no longer runs
+    # and announces it (status view, leadership pass); an entry started around or after the
+    # read (not in the inventory yet) is kept, and no inventory leaves the map untouched
     c, a = await env.solo()
     await env.step(c["id"])
     env.inflight(a, subagents=1, subagent_ids=["live"])
     assert not await env.submit(a)
     await env.run(
-        "UPDATE agent_status SET background_subagents ="
-        " jsonb_build_object('live', now()::text, 'stale', now()::text) WHERE agent_id = %s",
+        "UPDATE agent_status SET background_subagents = jsonb_build_object("
+        " 'live', (now() - interval '1 hour')::text,"
+        " 'stale', (now() - interval '1 hour')::text, 'fresh', now()::text)"
+        " WHERE agent_id = %s",
         (a["id"],),
     )
     if inventory == "unreachable":
         await env.run("UPDATE agents SET url = 'http://127.0.0.1:1' WHERE id = %s", (a["id"],))
-    await env.step(c["id"])
+    listener = await psycopg.AsyncConnection.connect(env.dsn, autocommit=True)
+    try:
+        await listener.execute(f"LISTEN {leadership.CHANNEL}")
+        await listener.execute("LISTEN status")
+        await env.step(c["id"])
+        heard = {(n.channel, n.payload) async for n in listener.notifies(timeout=1.0)}
+    finally:
+        await listener.close()
     (got,) = await env.rows(
         "SELECT background_subagents FROM agent_status WHERE agent_id = %s", (a["id"],)
     )
     assert set(got["background_subagents"]) == kept
+    pruned = {
+        (leadership.CHANNEL, json.dumps({"session_id": str(c["id"])})),
+        ("status", json.dumps({"session_id": str(c["id"]), "agent_id": str(a["id"])})),
+    }
+    assert (pruned <= heard) is (inventory == "live")
 
 
 def _interleave(monkeypatch, between) -> None:

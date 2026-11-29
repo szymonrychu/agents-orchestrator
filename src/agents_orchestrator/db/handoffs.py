@@ -595,12 +595,9 @@ async def on_leader_moved(
     row = await open_row(conn, previous)
     if row is not None and row.trigger == "shutdown":
         return
-    # decision 716 as amended by S-114: a `moving` row (accepted, gate-clear submit) or the
-    # leader's own voluntary handover leads to a discussion and a clear; any other move leaves
-    # an earlier row's context alone
-    moving = row is not None and row.phase == "moving"
+    in_moving = row is not None and row.phase == "moving"
     voluntary = req["kind"] == "handover" and req["reason"] not in FORCED_REASONS
-    if not (moving or voluntary):
+    if not (in_moving or voluntary):
         closed = (
             row is not None
             and row.phase in _PRE_DISCUSSION

@@ -119,6 +119,7 @@ from agents_orchestrator.db.eligibility import (
     HOLDS_SESSION,
     background_busy,
 )
+from agents_orchestrator.db.pool import notify
 from agents_orchestrator.db.queue import _CLAIM_LOCK_NAMESPACE, StoredAttachment
 from agents_orchestrator.db.sessions import quiet_clock_sql
 from agents_orchestrator.dispatcher import hive
@@ -944,7 +945,7 @@ class _Pass:
             await self.drop_lost_clear(row.clear_command_id)
         # a pod being replaced (409 booting) or the wrapper's own command timeout: try again
         retryable = error in ("clear_timeout", "timeout") or any(
-            code in error for code in ("subagents_running", "booting")
+            code in error for code in ("subagents_running", "409 booting")
         )
         if retryable and row.clear_attempts < MAX_CLEAR_ATTEMPTS:
             if await self.leads_again(row):
@@ -1067,12 +1068,15 @@ class _Pass:
     async def _discussed_successor(
         self, agent_id: uuid.UUID, stopping_since: Any
     ) -> uuid.UUID | None:
-        """The successor of the agent's ex-leader row (`discuss_since` set) that this stop
-        closed `cancelled shutdown`, if any."""
+        """The successor of the agent's ex-leader row that this stop closed `cancelled
+        shutdown`, if any: its discussion (`discuss_since` set), or the shutdown row of an
+        earlier stop whose successor already took the handoff (a pod stopped again before its
+        clear)."""
         got = await _one(
             self.conn,
             "SELECT successor_agent_id FROM agent_handoffs WHERE agent_id = %s"
-            " AND trigger <> 'shutdown' AND discuss_since IS NOT NULL"
+            " AND (discuss_since IS NOT NULL OR (trigger = 'shutdown'"
+            "  AND successor_agent_id IS NOT NULL AND delivered_at IS NOT NULL))"
             " AND close_reason = 'shutdown' AND closed_at >= %s ORDER BY id DESC LIMIT 1",
             (agent_id, stopping_since),
         )
@@ -1080,7 +1084,9 @@ class _Pass:
 
     async def _shutdown_role(self, agent_id: uuid.UUID, stopping_since: Any) -> str:
         """`solo` (a non-hive session), `leader` (it leads, or it led until a move made within
-        the pod grace before its stopping mark: leader_lost or scale_down) or `member`."""
+        the pod grace before its stopping mark: leader_lost or scale_down) or `member`. The
+        fourth role, `ex-leader` (a stop cancelled its discussion, `_discussed_successor`), is
+        decided before this is asked."""
         got = await _one(
             self.conn,
             f"SELECT {leadership.SOLO} AS solo,"
@@ -1232,13 +1238,21 @@ async def _inventories(
 
 
 async def _resync_background(
-    conn: psycopg.AsyncConnection, inventories: dict[uuid.UUID, Inflight | None]
+    conn: psycopg.AsyncConnection,
+    session_id: uuid.UUID,
+    inventories: dict[uuid.UUID, Inflight | None],
+    read_at: datetime,
 ) -> None:
     """Decision 1025: every inventory that arrived drops the agent's projected background
-    subagents the wrapper no longer runs; a missing one (None) leaves the map alone."""
+    subagents the wrapper no longer runs (read at `read_at`); a missing one (None) leaves the
+    map alone. A pruned map is announced as the ingester does on a subagent stop: the status
+    view, and a leader that was only waiting on its subagents can now be moved."""
     for agent_id, got in inventories.items():
-        if got is not None:
-            await status.prune_background(conn, agent_id, got.subagent_ids)
+        if got is not None and await status.prune_background(
+            conn, agent_id, got.subagent_ids, read_at
+        ):
+            await status.notify_status(conn, session_id, agent_id)
+            await notify(conn, leadership.CHANNEL, {"session_id": str(session_id)})
 
 
 async def handoff_pass(
@@ -1256,6 +1270,7 @@ async def handoff_pass(
     the session's claim lock, an in-flight inventory did not arrive in time (the session is
     skipped this pass) or nothing changed. `fetch` reads the wrapper's in-flight inventory;
     without it every gate reads as blocked."""
+    read_at = datetime.now(UTC)
     try:
         inflight, nudge_inflight = await _inventories(conn, session_id, fetch)
     except TimeoutError:
@@ -1272,7 +1287,7 @@ async def handoff_pass(
         session = await _one(conn, "SELECT id, desired FROM sessions WHERE id = %s", (session_id,))
         if session is None:
             return []
-        await _resync_background(conn, {**nudge_inflight, **inflight})
+        await _resync_background(conn, session_id, {**nudge_inflight, **inflight}, read_at)
         run = _Pass(
             conn, session, policy, settings, inflight, nudge_inflight, taskboard, chat, steering
         )
