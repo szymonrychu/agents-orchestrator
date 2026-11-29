@@ -617,7 +617,11 @@ def assert_deployment_texts(config: dict[str, Any]) -> None:
     """The rendered wrapper config carries the orchestrator's deployment texts (default image)."""
     notes = {"enabled": True, "frame_line": handoff_texts.NOTES_FRAME_LINE}
     assert config["notes"] == notes, config
-    assert config["pressure"] == {"enabled": True, "head": handoff_texts.PRESSURE_HEAD}, config
+    assert config["pressure"] == {
+        "enabled": True,
+        "head": handoff_texts.PRESSURE_HEAD,
+        "max_text_chars": handoff_texts.STEERING_MAX_CHARS,
+    }, config
     marker = config["sessions"]["trailing_marker_pattern"]
     assert marker == handoff_texts.RUN_MARKER_PATTERN, config
 

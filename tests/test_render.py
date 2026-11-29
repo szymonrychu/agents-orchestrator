@@ -14,8 +14,10 @@ from pathlib import Path
 import pytest
 import yaml
 from claude_code_wrapper.config import load_config
+from claude_code_wrapper.pressure import PressurePolicy
 
-from agents_orchestrator import handoff_texts
+from agents_orchestrator import handoff_texts, pressure_levels, pressure_policy
+from agents_orchestrator.db.handoffs import Handoff
 from agents_orchestrator.db.sessions import Session
 from agents_orchestrator.k8s import labels, on_start, render
 from agents_orchestrator.settings import Settings
@@ -1158,10 +1160,43 @@ def test_ask_prompt_routes_permissions_to_approvals():
 
 
 def test_render_pressure_only_for_default_image():
-    pressure = {"enabled": True, "head": handoff_texts.PRESSURE_HEAD}
+    pressure = {
+        "enabled": True,
+        "head": handoff_texts.PRESSURE_HEAD,
+        "max_text_chars": handoff_texts.STEERING_MAX_CHARS,
+    }
     assert _guard_cfg()["pressure"] == pressure
     assert _guard_cfg(image=IMAGE)["pressure"] == pressure
     assert "pressure" not in _guard_cfg(image="harbor.example/containers/ccw:0.14.0")
+
+
+def test_rendered_pressure_limit_admits_the_longest_policy_the_orchestrator_builds():
+    """The wrapper refuses a policy with any text over its `pressure.max_text_chars`: the limit
+    rendered into the pod must admit a policy built from a row at the caps."""
+    now = datetime.now(UTC)
+    row = Handoff(
+        id=1, session_id=uuid.uuid4(), agent_id=uuid.uuid4(), trigger="limit", phase="submitted",
+        level=3, profile="chat", handoff=None, handoff_text="h" * 20_000, rejects=0,
+        reject_reasons=[], gate_blocks=0, submitted_at=None, escalated_at=None,
+        nudged_level=0, l2_tokens_at=None, submit_tokens=None, progress_at=now,
+        inflight={"background_tasks": [{"id": "b", "description": "d" * 20_000}]},
+        stuck_reported_at=None, leadership_request_id=None,
+        successor_agent_id=None, delivered_at=None, discuss_since=None, clear_command_id=None,
+        clear_attempts=0, cleared_at=None, return_message_id=None, created_at=now, closed_at=None,
+        close_reason=None,
+    )  # fmt: skip
+    extras = pressure_policy.PolicyExtras(
+        compact_instructions=handoff_texts.compact_instructions(
+            row, ["T-1"], "chat", todo=["x" * 20_000]
+        ),
+        reinject_text=handoff_texts.reinject_text(row, ["T-1"], ["x" * 20_000], "chat"),
+    )
+    lv = pressure_levels.levels({}, 20_000, make_settings())
+    body = pressure_policy.build(lv, None, True, "chat", row, hive=True, version=1, extras=extras)
+    longest = PressurePolicy.model_validate(body).max_text_len()
+    assert longest > 4000  # the wrapper default would refuse it
+    assert longest == handoff_texts.STEERING_MAX_CHARS  # the maximal row hits the cap
+    assert longest <= _guard_cfg()["pressure"]["max_text_chars"]
 
 
 # The section 4 role column a pod starts in: a hive pod starts as a member, a solo pod leads.

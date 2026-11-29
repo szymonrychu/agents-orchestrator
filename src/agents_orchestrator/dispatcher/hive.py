@@ -129,6 +129,8 @@ class HiveState:
     pressure_session: dict[uuid.UUID, str] = field(default_factory=dict)
     # per agent: the wrapper session that answered 404 or 409 pressure_disabled (logged once)
     pressure_off: dict[uuid.UUID, str] = field(default_factory=dict)
+    # per agent: the policy hash last refused with a permanent 4xx (warned once per body)
+    pressure_warned: dict[uuid.UUID, str] = field(default_factory=dict)
     pressure_tick: float | None = None
     # per session: its claimed tasks and todo as the handoff pass last read them (written by
     # the pass, read by the policy build; the push loop never asks the taskboard)
@@ -814,6 +816,19 @@ def _off(state: HiveState, target: _PressureTarget, exc: WrapperError) -> bool:
     return True
 
 
+def _log_refusal(state: HiveState, target: _PressureTarget, exc: WrapperError) -> None:
+    """A permanent 4xx refusal is a warning once per agent and policy body (it repeats every tick
+    until the body changes); any other wrapper error stays at info."""
+    if not 400 <= exc.status < 500 or exc.code == "stale_version":
+        log.info("pressure policy for agent %s not pushed: %s", target.agent_id, exc)
+    elif state.pressure_warned.get(target.agent_id) != target.hash:
+        state.pressure_warned[target.agent_id] = target.hash
+        log.warning(
+            "pressure policy for agent %s refused (policy %s): %s %s: %s",
+            target.agent_id, target.hash, exc.status, exc.code, exc.message,
+        )  # fmt: skip
+
+
 async def _push_policy(  # noqa: C901
     target: _PressureTarget,
     state: HiveState,
@@ -849,7 +864,7 @@ async def _push_policy(  # noqa: C901
                     reported = (await client.get_pressure(wsid)).version
     except WrapperError as exc:
         if not _off(state, target, exc):
-            log.info("pressure policy for agent %s not pushed: %s", agent_id, exc)
+            _log_refusal(state, target, exc)
         return False
     except (WrapperUnreachable, TimeoutError) as exc:
         log.info("pressure policy for agent %s not pushed: %s", agent_id, type(exc).__name__)
@@ -859,6 +874,7 @@ async def _push_policy(  # noqa: C901
         state.reminded[agent_id] = target.reminder_row
     state.pressure_session[agent_id] = wsid
     state.pressure_off.pop(agent_id, None)
+    state.pressure_warned.pop(agent_id, None)
     return True
 
 
@@ -871,6 +887,7 @@ async def _drop_policy(
     wsid = state.pressure_session.pop(agent_id, None)
     state.pressure_pushed.pop(agent_id, None)
     state.pressure_off.pop(agent_id, None)
+    state.pressure_warned.pop(agent_id, None)
     async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             "SELECT session_id, url, wrapper_session_id FROM agents"
@@ -906,6 +923,8 @@ async def _push_pressure(
     wanted = {t.agent_id for t in targets}
     for agent_id in [a for a in state.pressure_pushed if a not in wanted]:
         await _drop_policy(agent_id, state, pool, client_factory)
+    for agent_id in [a for a in state.pressure_warned if a not in wanted]:
+        del state.pressure_warned[agent_id]
     taken = await asyncio.gather(*(_push_policy(t, state, client_factory, now) for t in targets))
     return sum(taken)
 
