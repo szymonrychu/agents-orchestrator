@@ -306,14 +306,17 @@ async def mark_nudged(conn: psycopg.AsyncConnection, row_id: int, level: int) ->
     return cur.rowcount == 1
 
 
-async def mark_stuck_reported(conn: psycopg.AsyncConnection, row_id: int) -> bool:
-    """Stamp the stuck report once (leaves `progress_at` alone: a report is no progress)."""
+async def mark_stuck_reported(conn: psycopg.AsyncConnection, row_id: int) -> str | None:
+    """Stamp the stuck report once (leaves `progress_at` alone: a report is no progress); the
+    row's phase as of the stamp (the row stays locked until the transaction ends), None when it
+    was closed or reported already."""
     cur = await conn.execute(
         "UPDATE agent_handoffs SET stuck_reported_at = now()"
-        " WHERE id = %s AND stuck_reported_at IS NULL AND phase = ANY(%s)",
+        " WHERE id = %s AND stuck_reported_at IS NULL AND phase = ANY(%s) RETURNING phase",
         (row_id, list(OPEN_PHASES)),
     )
-    return cur.rowcount == 1
+    row = await cur.fetchone()
+    return None if row is None else row[0]
 
 
 async def advance(
@@ -523,6 +526,19 @@ async def queued_messages(
         return [r[0] for r in await cur.fetchall()]
 
 
+async def _cancel_stuck_nudges(conn: psycopg.AsyncConnection, row_id: int) -> None:
+    """Cancel the watchdog's queued nudges of a `moving` row (decision 1026): a regular-lane
+    `handoff_escalation` aimed at the row's agent, which asks it to let a move go ahead."""
+    cur = await conn.execute(
+        "SELECT m.id FROM messages m, agent_handoffs h WHERE h.id = %s AND m.status = 'queued'"
+        " AND m.target_agent_id = h.agent_id AND m.notice = 'handoff_escalation'"
+        " AND m.created_at >= h.created_at",
+        (row_id,),
+    )
+    for (message_id,) in await cur.fetchall():
+        await queue.cancel_message(conn, message_id)
+
+
 async def limits_start(conn: psycopg.AsyncConnection, agent_id: uuid.UUID) -> int | None:
     cur = await conn.execute(
         "SELECT start_context_tokens FROM agent_limits WHERE agent_id = %s", (agent_id,)
@@ -637,6 +653,8 @@ async def on_leader_moved(
         return
     if row.phase not in _PRE_DISCUSSION:
         return
+    if row.phase == "moving":
+        await _cancel_stuck_nudges(conn, row.id)  # the move it asked for has happened
     await advance(
         conn,
         row.id,

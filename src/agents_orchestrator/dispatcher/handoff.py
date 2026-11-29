@@ -1565,21 +1565,18 @@ async def _post_user_notice(
 async def _hold(
     conn: psycopg.AsyncConnection, row: handoffs.Handoff, policy: leadership.PassPolicy
 ) -> str | None:
-    """Why a `moving` row's leadership request is held (`none`: the next pass would apply it);
-    None for any other row."""
+    """Why a `moving` row's leadership request is held (`leadership.hold_reason`); None for any
+    other row."""
     if row.phase != "moving" or row.leadership_request_id is None:
         return None
-    return await leadership.hold_reason(conn, row.leadership_request_id, policy) or "none"
+    return await leadership.hold_reason(conn, row.leadership_request_id, policy)
 
 
-async def _act_on_hold(
-    conn: psycopg.AsyncConnection, row: handoffs.Handoff, hold: str | None
-) -> None:
-    """Decision 1026, once per stuck `moving` row: a request the next pass would apply re-runs
-    the leadership pass; a held one nudges the holding agent, naming why."""
-    if hold == "none":
-        await notify(conn, leadership.CHANNEL, {"session_id": str(row.session_id)})
-    elif hold is not None:
+async def _act_on_hold(conn: psycopg.AsyncConnection, row: handoffs.Handoff, hold: str) -> None:
+    """Decision 1026, once per stuck `moving` row: a move held by the agent itself (its turn or
+    background subagents) nudges it, naming why; any other (the next pass would apply it, or
+    reject it and fall back to the solo clear) re-runs the leadership pass."""
+    if hold in leadership.LEADER_HOLDS:
         await queue.enqueue_message(
             conn,
             row.session_id,
@@ -1588,6 +1585,8 @@ async def _act_on_hold(
             lane="regular",
             notice="handoff_escalation",
         )
+    else:
+        await notify(conn, leadership.CHANNEL, {"session_id": str(row.session_id)})
 
 
 async def watchdog(
@@ -1600,9 +1599,10 @@ async def watchdog(
     `handoff_stuck_seconds` (a `discussing` row: since `discuss_since`) gets one WARNING log
     `handoff_stuck row=<id> session=<slug> phase=<phase> since=<ts>` and one taskboard notice to
     the user. A `moving` row (decision 1026) also names why its leadership request is held
-    (`hold=`, `leadership.hold_reason`; `none` when the next pass would apply it) and acts once:
-    a held move nudges the agent (a regular-lane `handoff_escalation` message, cancelled with
-    the row), one that would apply re-runs the leadership pass (NOTIFY). Nothing is cleared,
+    (`hold=`, `leadership.hold_reason`; `none` when the next pass would apply it) and acts once,
+    only while the row is still `moving` as it is stamped: a move held by the agent's turn or
+    background subagents nudges it (a regular-lane `handoff_escalation` message, cancelled with
+    the row or by the move), any other re-runs the leadership pass (NOTIFY). Nothing is cleared,
     moved, closed or touched but the row's `stuck_reported_at` (which is no progress). Without
     a taskboard the log line alone is the report; a failed post is retried on the next call and
     logs nothing yet. Returns `stuck:<row id>` entries."""
@@ -1643,9 +1643,11 @@ async def watchdog(
                 log.debug("handoff %s: stuck notice not posted; retrying", row.id)
                 continue
         async with conn.transaction():
-            if not await handoffs.mark_stuck_reported(conn, row.id):
+            phase = await handoffs.mark_stuck_reported(conn, row.id)
+            if phase is None:
                 continue  # closed or reported meanwhile
-            await _act_on_hold(conn, row, hold)
+            if hold is not None and phase == "moving":  # not if the move landed meanwhile
+                await _act_on_hold(conn, row, hold)
         log.warning(
             "handoff_stuck row=%s session=%s phase=%s since=%s%s",
             row.id,

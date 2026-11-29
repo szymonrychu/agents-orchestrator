@@ -505,27 +505,33 @@ def _request_params(policy: PassPolicy, key: Any) -> dict[str, Any]:
     }
 
 
+# hold_reason: the next pass would apply the request (or it is gone or applied).
+NO_HOLD = "none"
+# hold_reason values held by the leader itself (its turn, its background subagents).
+LEADER_HOLDS = ("not_at_boundary", "background_busy")
+
+
 async def hold_reason(
     conn: psycopg.AsyncConnection, request_id: int, policy: PassPolicy = DEFAULT_POLICY
-) -> str | None:
+) -> str:
     """Why the leadership pass has not applied the request, judged as the pass judges it:
     `not_at_boundary` (the leader's turn), `background_busy` (its background subagents, within
-    the request's cap), `rejected:<reason>` (decided so, or the next pass would); None when the
-    next pass would apply it (or it is gone or applied). Reads only; the leader row is locked
-    as the pass locks it."""
+    the request's cap), `rejected:<reason>` (decided so, or the next pass would), NO_HOLD when
+    the next pass would apply it (or it is gone or applied). Writes nothing, but locks the
+    session's `session_leaders` row (`_leader`, FOR UPDATE) as the pass does, until the caller's
+    transaction ends."""
     req = await _one(conn, _REQUESTS + "id = %(key)s", _request_params(policy, request_id))
     if req is None or req["status"] == "applied":
-        return None
+        return NO_HOLD
     if req["status"] == "rejected":
         return f"rejected:{req['reject_reason']}"
     leader = await _leader(conn, req["session_id"])
-    if _waits_for_boundary(req, leader):
+    if leader is not None and _waits_for_boundary(req, leader):
         if _expired(req):
             return "rejected:expired"
-        assert leader is not None
         return "background_busy" if leader["at_boundary"] else "not_at_boundary"
     reject, _, _ = await _judge(conn, req["session_id"], req, leader, policy)
-    return None if reject is None else f"rejected:{reject}"
+    return NO_HOLD if reject is None else f"rejected:{reject}"
 
 
 def _expired(req: dict) -> bool:

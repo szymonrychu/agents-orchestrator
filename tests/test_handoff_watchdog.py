@@ -181,8 +181,18 @@ async def test_stuck_moving_row_in_a_turn_nudges_its_agent_once(pool, settings, 
     assert "not_at_boundary" in nudge and "finish your current turn" in nudge.lower()
 
 
-async def test_stuck_moving_row_whose_request_would_apply_reruns_the_pass(pool, settings, tb):
+@pytest.mark.parametrize("rejected", [None, "no_headroom"])
+async def test_stuck_moving_row_not_held_by_its_agent_reruns_the_pass(pool, settings, tb, rejected):
+    # a request the next pass would apply, or one it rejected (then the handoff pass falls back
+    # to the solo clear), is a missed wake: NOTIFY, never a nudge to finish a turn
     session, lead, row = await _stuck_limit_move(pool, turn=False)
+    if rejected:
+        async with pool.connection() as conn:
+            await conn.execute(
+                "UPDATE leadership_requests SET status = 'rejected', reject_reason = %s"
+                " WHERE id = (SELECT leadership_request_id FROM agent_handoffs WHERE id = %s)",
+                (rejected, row.id),
+            )
     listener = await psycopg.AsyncConnection.connect(settings.database_url, autocommit=True)
     try:
         await listener.execute(f"LISTEN {leadership.CHANNEL}")
@@ -194,8 +204,42 @@ async def test_stuck_moving_row_whose_request_would_apply_reruns_the_pass(pool, 
     assert await _nudges(pool, lead["id"]) == []
 
 
+@pytest.mark.parametrize("lands", ["before_the_act", "after_the_nudge"])
+async def test_stuck_nudge_never_outlives_the_move(pool, settings, tb, monkeypatch, lands):
+    # I1: the move lands after the hold was computed, either before the watchdog acts (it then
+    # queues nothing) or after the nudge was queued (the move cancels it)
+    session, lead, row = await _stuck_limit_move(pool, turn=True)
+
+    async def move() -> None:
+        await set_agent_status(pool, lead["id"], state="idle")
+        async with pool.connection() as conn:
+            await leadership.leadership_pass(conn, session["id"])
+
+    if lands == "before_the_act":
+        post = handoff._post_user_notice
+
+        async def post_then_move(*args, **kwargs):
+            key = await post(*args, **kwargs)
+            await move()
+            return key
+
+        monkeypatch.setattr(handoff, "_post_user_notice", post_then_move)
+    assert await _run(pool, settings, tb) == [f"stuck:{row.id}"]
+    if lands == "after_the_nudge":
+        assert len(await _nudges(pool, lead["id"])) == 1
+        await move()
+    assert (await _row(pool, lead["id"])).phase == "discussing"
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT count(*) FROM messages WHERE target_agent_id = %s AND lane = 'regular'"
+            " AND status = 'queued'",
+            (lead["id"],),
+        )
+        assert (await cur.fetchone())[0] == 0
+
+
 def test_stuck_text_has_no_time_words():
-    text = handoff_texts.stuck_text("s", "agent-s-0", "moving", "2026-11-16T10:00:00+00:00")
+    text = handoff_texts.stuck_text("s", "agent-s-0", "moving", "2026-11-16T10:00:00+00:00", None)
     assert "agent-s-0" in text and "nothing was cleared or moved" in text.lower()
     assert not re.search(r"minute|deadline|second", text, re.I)
     assert text.isascii() and handoff_texts.stuck_title("s", "agent-s-0").isascii()

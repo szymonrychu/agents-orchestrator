@@ -159,7 +159,7 @@ def stuck_title(slug: str, pod: str) -> str:
     return f"Context handoff of agent {pod} of session {slug} is stuck"
 
 
-def stuck_text(slug: str, pod: str, phase: str, since: str, hold: str | None = None) -> str:
+def stuck_text(slug: str, pod: str, phase: str, since: str, hold: str | None) -> str:
     """The human-facing report of an open handoff row that makes no progress; `hold`: why its
     move waits (a `moving` row)."""
     held = f" Its move is held: {hold}." if hold else ""
@@ -180,11 +180,19 @@ def stuck_nudge_text(hold: str) -> str:
 
 
 def resume_lead_text(reason: str, handoff: Mapping[str, Any]) -> str:
-    """Sent to a leader whose accepted handoff closed without moving the lead (S-114 RC3)."""
-    return (
-        f"Your handoff did not move the lead ({reason}). You still lead; continue from it.\n\n"
-        "Your handoff, for reference:\n\n" + render_handoff(handoff)
-    )
+    """Sent to a leader whose accepted handoff closed without moving the lead (S-114 RC3). After
+    a clear (`cleared`) its context is empty, so it leads with the resume list as `return_text`
+    does; after a compaction the handoff is quoted for reference."""
+    head = f"Your handoff did not move the lead ({reason}). You still lead"
+    if reason == "cleared":
+        nxt = handoff.get("next") or []
+        return (
+            f"{head} and your context was cleared. "
+            + resume_text([], str(nxt[0]) if nxt else None)
+            + "\n\n"
+            + render_handoff(handoff)
+        )
+    return f"{head}; continue from it.\n\nYour handoff, for reference:\n\n{render_handoff(handoff)}"
 
 
 def waiting_on_text() -> str:
