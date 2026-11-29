@@ -181,9 +181,11 @@ class WrapperClient:
         timeout: float | None = None,
         attachments: Sequence[StoredAttachment] = (),
     ) -> SubmitOutcome:
-        """`message_id` makes a interrupt send idempotent: the wrapper answers a repeat with
-        the turn the first send started. `timeout` overrides the send timeout (interrupt).
-        `attachments` become files under `.attachments/<message_id>/` in the agent workdir."""
+        """`message_id` is sent on every lane as the delivery-ACK key (the wrapper's
+        prompt_delivered names it) and makes an interrupt send idempotent: the wrapper answers
+        a repeat with the turn the first send started. `timeout` overrides the send timeout
+        (interrupt). `attachments` become files under `.attachments/<message_id>/` in the agent
+        workdir."""
         body: dict[str, Any] = {"text": text, "lane": lane}
         if metadata is not None:
             body["metadata"] = metadata

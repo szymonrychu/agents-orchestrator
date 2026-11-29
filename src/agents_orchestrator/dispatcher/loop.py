@@ -392,7 +392,7 @@ class Dispatcher:
                 metadata["orch_sender_session"] = claim.sender_slug
             # The stable id names the attachment dir and comes back in the wrapper's
             # prompt_delivered event (the delivery ACK).
-            message_id = f"orch-{claim.message_id}"
+            message_id = queue.orch_message_id(claim.message_id)
             attachments = claim.attachments
             if attachments:
                 # The wrapper writes the files under .attachments/<message_id>/; a re-send

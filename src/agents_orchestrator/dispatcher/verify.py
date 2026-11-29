@@ -29,6 +29,7 @@ import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from psycopg_pool import AsyncConnectionPool
@@ -60,6 +61,7 @@ class Answer(enum.Enum):
 class Lookup:
     answer: Answer
     turn_id: str | None = None
+    started_at: datetime | None = None
 
 
 async def session_max_attempts(conn: Any, session_id: uuid.UUID) -> int:
@@ -75,7 +77,7 @@ def _carries(record: TurnRecord, message_id: int) -> bool:
 
 def _found(record: TurnRecord) -> Lookup:
     answer = Answer.PENDING if record.state == "pending" else Answer.STARTED
-    return Lookup(answer, record.turn_id)
+    return Lookup(answer, record.turn_id, record.started_at)
 
 
 class Verifier:
@@ -103,13 +105,23 @@ class Verifier:
 
     async def _verify(self, msg: queue.Verifying) -> int:
         s = self.settings
+        if msg.delivered_at is not None:
+            # the wrapper ACKed it (prompt_delivered): it reached the model, though no turn may
+            # carry its id (a text typed into a running turn); never re-sent
+            async with self.pool.connection() as conn:
+                won = await queue.resolve_delivered(conn, msg.message_id)
+            if won:
+                log.info("message %s was delivered: sent", msg.message_id)
+            return int(won)
         found = await self._lookup(msg)
         async with self.pool.connection() as conn:
             if found.answer is Answer.PENDING:
                 log.info("message %s: turn %s still pending", msg.message_id, found.turn_id)
             elif found.answer is Answer.STARTED:
                 assert found.turn_id is not None
-                won = await queue.resolve_started(conn, msg.message_id, found.turn_id)
+                won = await queue.resolve_started(
+                    conn, msg.message_id, found.turn_id, found.started_at
+                )
                 if won:
                     log.info("message %s started as turn %s", msg.message_id, found.turn_id)
                 return int(won)

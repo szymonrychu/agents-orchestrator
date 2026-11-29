@@ -299,6 +299,7 @@ class FakeWrapper:
         self.turn_metadata: list[dict[str, Any]] = []
         self.turn_lanes: list[str] = []
         self.queued_messages: list[str] = []
+        self.queued_message_ids: list[str] = []  # the message_id of every text typed into a turn
         self.busy_refuses_idle = False  # knob: answer 409 busy to an idle send on a running turn
         self.turn_message_ids: list[str | None] = []  # the message_id of every POST /turns
         # the `attachments` of every POST /turns that reached the workdir (None when absent)
@@ -437,6 +438,19 @@ class FakeWrapper:
         for q in list(ses.subscribers):
             q.put_nowait(env)
         return env
+
+    def deliver_queued(self, message_id: str, session_id: str | None = None) -> dict[str, Any]:
+        """The model took a text typed into the running turn: `prompt_delivered`, as wrapper
+        0.24.1 emits it for a delivery within that turn."""
+        assert message_id in self.queued_message_ids, f"{message_id} was never typed in"
+        ses = self._session(session_id)
+        data = {
+            "message_id": message_id,
+            "lane": "idle",
+            "turn_id": ses.current_turn_id,
+            "new_turn": False,
+        }
+        return self.emit("prompt_delivered", data, ses.session_id)
 
     def _set_state(self, ses: _Session, state: str) -> None:
         ses.state = state
@@ -670,7 +684,8 @@ class FakeWrapper:
         self._status_after = code
 
     def reset_connection_after_receive(self, enabled: bool = True) -> None:
-        """Record the turn, then drop the connection without answering."""
+        """Record the turn (or the text typed into a running turn), then drop the connection
+        without answering."""
         self._reset_after = enabled
 
     def reset_connection_before_receive(self, enabled: bool = True) -> None:
@@ -881,12 +896,16 @@ class FakeWrapper:
             if ses.state == "busy" and lane == "idle" and ses.current_turn_id:
                 # wrapper 0.24.1: the text is typed into the running turn, no new turn starts
                 self.queued_messages.append(text)
+                queued_id = body.get("message_id") or self._new_id("msg-")
+                self.queued_message_ids.append(queued_id)
+                if self._reset_after:
+                    self._abort(request)
                 return {
                     "turn_id": ses.current_turn_id,
                     "state": "running",
                     "lane": lane,
                     "queued": True,
-                    "message_id": body.get("message_id") or self._new_id("msg-"),
+                    "message_id": queued_id,
                 }
             message_id = body.get("message_id")
             self.turn_message_ids.append(message_id)

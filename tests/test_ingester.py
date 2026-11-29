@@ -1929,3 +1929,152 @@ async def test_prompt_delivered_foreign_id_changes_nothing(harness, pool, foreig
 
     assert await delivered_at(pool, mine["id"]) is None
     assert await delivered_at(pool, theirs["id"]) is None
+
+
+@pytest.mark.parametrize("new_turn", [True, False])
+async def test_prompt_delivered_follows_the_turn_that_took_the_text(
+    harness, pool, new_turn
+) -> None:
+    """Claude ran the typed-in text as a turn of its own (new_turn): the message belongs to that
+    turn, so its idle notice and hop count follow it."""
+    h = await harness()
+    await h.start()
+    await h.stored_through(h.last_fake_seq())
+    m = await insert_message(
+        pool, h.session_id, status="sent", agent_id=h.agent_id, turn_id="turn-running"
+    )
+    turn_id = "turn-new" if new_turn else "turn-running"
+    h.emit_at(
+        "prompt_delivered",
+        T1,
+        {"message_id": f"orch-{m['id']}", "lane": "idle", "turn_id": turn_id, "new_turn": new_turn},
+    )
+    await h.stored_through(h.last_fake_seq())
+    row = (await fetch(pool, "SELECT turn_id FROM messages WHERE id = %s", (m["id"],)))[0]
+    assert row["turn_id"] == turn_id
+
+
+class _AckRig:
+    """Dispatcher, fake wrapper and ingester together (the delivery ACK end to end): agent A
+    runs a turn, so an idle-lane text targeted at it is typed into that turn (202 queued), and
+    agent B is a second agent of the session on its own wrapper session."""
+
+    def __init__(self, h: Harness, pool: Any, dsn: str) -> None:
+        self.h, self.pool = h, pool
+        self.settings = Settings(
+            database_url=dsn,
+            master_key=MASTER_KEY,
+            wrapper_send_timeout_seconds=0.5,
+            ambiguous_settle_seconds=1.0,
+            ambiguous_deadline_seconds=2.0,
+        )
+        from agents_orchestrator.dispatcher import Dispatcher
+
+        self.dispatcher = Dispatcher(pool, self.settings)
+
+        async def no_verify() -> int:
+            return 0
+
+        self.dispatcher.verify_pending = no_verify  # the verifier runs only where a test says
+        self.running = ""
+        self.other = ""
+
+    async def setup(self) -> _AckRig:
+        h = self.h
+        self.other = (await h.client.create_session("a1", "w")).wrapper_session_id
+        await insert_agent(
+            self.pool, h.session_id, url=h.fake.base_url, wrapper_session_id=self.other, ready=True
+        )
+        await h.start()
+        self.running = (await h.client.submit_turn(h.wrapper_session_id, "work")).turn_id
+        await h.stored_through(h.last_fake_seq())
+        return self
+
+    async def message(self, text: str) -> int:
+        m = await insert_message(
+            self.pool, self.h.session_id, text=text, target_agent_id=self.h.agent_id
+        )
+        return m["id"]
+
+    async def row(self, mid: int) -> dict[str, Any]:
+        return (await fetch(self.pool, "SELECT * FROM messages WHERE id = %s", (mid,)))[0]
+
+    async def send(self, mid: int) -> None:
+        """One dispatcher pass: the text is typed into A's running turn, not ACKed yet."""
+        await self.dispatcher.drain()
+        r = await self.row(mid)
+        assert (r["status"], r["turn_id"], r["delivered_at"]) == ("sent", self.running, None)
+
+    async def ack(self, mid: int, session: str | None = None) -> datetime:
+        """The wrapper's prompt_delivered for `mid` (default on A), once ingested."""
+        env = self.h.fake.deliver_queued(f"orch-{mid}", session or self.h.wrapper_session_id)
+
+        async def projected() -> bool:
+            got = await fetch(
+                self.pool,
+                "SELECT 1 FROM agent_status s JOIN agents a ON a.id = s.agent_id"
+                " WHERE a.wrapper_session_id = %s AND s.last_seq >= %s",
+                (env["session_id"], env["seq"]),
+            )
+            return bool(got)
+
+        await wait_until(projected)
+        return datetime.fromisoformat(env["ts"])
+
+
+@pytest_asyncio.fixture
+async def ack_rig(harness, pool, dsn) -> AsyncIterator[_AckRig]:
+    rig = await _AckRig(await harness(), pool, dsn).setup()
+    try:
+        yield rig
+    finally:
+        await rig.dispatcher.aclose()
+
+
+async def test_queued_send_is_acked_by_its_own_agent(ack_rig) -> None:
+    mid = await ack_rig.message("one")
+    await ack_rig.send(mid)
+    ack_rig.h.fake.queued_message_ids.append(f"orch-{mid}")  # as if B had it typed in too
+    await ack_rig.ack(mid, ack_rig.other)  # a late event of another agent (or pod)
+    assert (await ack_rig.row(mid))["delivered_at"] is None
+    acked_at = await ack_rig.ack(mid)
+    assert (await ack_rig.row(mid))["delivered_at"] == acked_at
+
+
+async def test_acked_ambiguous_send_is_sent_once(ack_rig, pool) -> None:
+    """An ambiguous send the wrapper ACKed is carried by no turn's metadata (it was typed into
+    the running turn), yet it reached the model: sent, never sent a second time."""
+    mid = await ack_rig.message("two")
+    ack_rig.h.fake.reset_connection_after_receive()
+    await ack_rig.dispatcher.drain()
+    ack_rig.h.fake.reset_connection_after_receive(False)
+    assert (await ack_rig.row(mid))["status"] == "verifying"
+    acked_at = await ack_rig.ack(mid)
+    async with pool.connection() as conn:  # past the settle window
+        await conn.execute(
+            "UPDATE messages SET ambiguous_at = now() - interval '1.5 seconds' WHERE id = %s",
+            (mid,),
+        )
+    from agents_orchestrator.dispatcher.verify import Verifier
+
+    assert await Verifier(pool, ack_rig.settings, WrapperClient).verify_once() == 1
+    await ack_rig.dispatcher.drain()
+    r = await ack_rig.row(mid)
+    assert (r["status"], r["attempts"], r["delivered_at"]) == ("sent", 0, acked_at)
+    assert ack_rig.h.fake.queued_messages.count("two") == 1
+
+
+async def test_retried_message_waits_for_its_own_ack(ack_rig, pool) -> None:
+    mid = await ack_rig.message("three")
+    await ack_rig.send(mid)
+    first_ack = await ack_rig.ack(mid)
+    async with pool.connection() as conn:  # the turn was lost; the user retries the message
+        await conn.execute(
+            "UPDATE messages SET status = 'failed', error = 'lost' WHERE id = %s", (mid,)
+        )
+        assert await queue.retry_message(conn, mid) is True
+    await ack_rig.send(mid)
+    assert ack_rig.h.fake.queued_messages.count("three") == 2
+    retried_at = await ack_rig.ack(mid)
+    assert retried_at > first_ack
+    assert (await ack_rig.row(mid))["delivered_at"] == retried_at
