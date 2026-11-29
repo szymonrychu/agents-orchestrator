@@ -7691,6 +7691,36 @@
         "title": "TerminalView",
         "type": "object"
       },
+      "ToolHygiene": {
+        "additionalProperties": false,
+        "properties": {
+          "deny_wait": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deny Wait"
+          },
+          "read_max_bytes": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Max Bytes"
+          }
+        },
+        "title": "ToolHygiene",
+        "type": "object"
+      },
       "TurnView": {
         "properties": {
           "completed_at": {
@@ -9208,6 +9238,16 @@
               }
             ],
             "title": "System Append"
+          },
+          "tool_hygiene": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ToolHygiene"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "turn_max_seconds": {
             "anyOf": [

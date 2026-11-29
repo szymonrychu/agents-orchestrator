@@ -32,7 +32,7 @@ from agents_orchestrator.k8s.labels import (
 )
 from agents_orchestrator.k8s.on_start import READ_ONLY_TOOLS, render_on_start, start_role_tools
 from agents_orchestrator.pressure_levels import compact_pct
-from agents_orchestrator.settings import Settings
+from agents_orchestrator.settings import LEADER_IDLE_COMPACT_MAX, Settings
 from agents_orchestrator.spec import (
     KUBE_TIERS,
     WORKDIR_ROOT,
@@ -465,7 +465,13 @@ def _apply_wrapper(cfg: dict[str, Any], wrapper: WrapperSettings, session: Sessi
     if "system_append" in user:
         cfg["prompts"]["system_append"] += "\n\n" + user["system_append"]
     sessions = cfg["sessions"]
-    for key in ("auto_compact", "turn_stall_seconds", "max_restarts", "restart_continue_prompt"):
+    for key in (
+        "auto_compact",
+        "tool_hygiene",
+        "turn_stall_seconds",
+        "max_restarts",
+        "restart_continue_prompt",
+    ):
         if key in user:
             sessions[key] = user[key]
     if "agent_commands" in user:
@@ -679,9 +685,43 @@ def _ccw_config(session: Session, settings: Settings) -> dict[str, Any]:  # noqa
             "token": "${" + AGENT_USAGE_TOKEN_ENV + "}",
             "agent": "${POD_NAME}",
         }
-    if spec.wrapper:
-        _apply_wrapper(cfg, spec.wrapper, session)
+    _apply_settings_and_wrapper(cfg, session, settings)
     return cfg
+
+
+def _apply_settings_and_wrapper(cfg: dict[str, Any], session: Session, settings: Settings) -> None:
+    """Orchestrator-wide knobs, then the preset's `spec.wrapper`, then the leader idle alignment."""
+    _apply_cache_and_hygiene(cfg, session.spec, settings)
+    if session.spec.wrapper:
+        _apply_wrapper(cfg, session.spec.wrapper, session)
+    if session.spec.hive or session.spec.session_messaging:
+        _align_leader_idle_compact(cfg, settings)
+
+
+def _apply_cache_and_hygiene(cfg: dict[str, Any], spec: Any, settings: Settings) -> None:
+    """Leader cache TTL, tool search and the tool_hygiene block (a non-default only)."""
+    env = cfg["claude"]["env"]
+    if settings.prompt_cache_ttl_leader and (spec.hive or spec.session_messaging):
+        env["claude_code_prompt_cache_ttl"] = settings.prompt_cache_ttl_leader
+    if settings.enable_tool_search is not None:
+        env["enable_tool_search"] = "true" if settings.enable_tool_search else "false"
+    hygiene = {
+        "deny_wait": settings.tool_hygiene_deny_wait,
+        "read_max_bytes": settings.tool_hygiene_read_max_bytes,
+    }
+    if hygiene != {"deny_wait": True, "read_max_bytes": 8000} and runs_default_image(
+        spec, settings
+    ):
+        cfg["sessions"]["tool_hygiene"] = hygiene
+
+
+def _align_leader_idle_compact(cfg: dict[str, Any], settings: Settings) -> None:
+    """Idle compaction fires inside the 1h cache window: default when unset, clamped to the cap."""
+    compact = cfg["sessions"].setdefault("auto_compact", {})
+    idle = compact.get("idle_seconds")
+    if idle is None:
+        idle = settings.leader_idle_compact_seconds
+    compact["idle_seconds"] = min(idle, LEADER_IDLE_COMPACT_MAX)
 
 
 VolumeAttachments = Sequence[tuple[VolumeAttachment, Volume]]
