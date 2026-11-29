@@ -494,6 +494,36 @@ async def test_late_hop_limit_refusal_sends_a_notice_frame(pool, dsn):
         ]
 
 
+async def test_late_refusal_of_a_closing_session_notifies_the_requester(pool, dsn):
+    """The closing session cannot be told; the sender of the frame its turn answered is."""
+    s = await insert_session(pool, desired="deleting")
+    a = await insert_agent(pool, s["id"])
+    requester = await insert_session(pool)
+    target = await insert_session(pool)
+    await insert_turn(pool, a["id"], turn_id="t1", status="completed")
+    async with pool.connection() as conn:
+        await conn.execute("UPDATE turns SET completed_at = now() WHERE turn_id = 't1'")
+        await conn.execute(
+            "INSERT INTO messages (session_id, text, status, turn_id, sender_session_id, hop)"
+            " VALUES (%s, 'in', 'sent', 't1', %s, %s)",
+            (s["id"], requester["id"], _plain_settings("x").session_message_max_hops),
+        )
+    await _insert(pool, _row(s, a, 1, kind="session", target=target["slug"], turn_id="t1"))
+    assert await (await _hive_worker(pool, dsn)).drain()
+    assert (await _rows(pool))[0][1:3] == ("refused", "hop_limit")
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT session_id, text, notice FROM messages WHERE sender_session_id IS NULL"
+        )
+        assert await cur.fetchall() == [
+            (
+                requester["id"],
+                f"{s['slug']} closed before its message was delivered (refused: hop_limit)",
+                "session_closed",
+            )
+        ]
+
+
 async def test_stale_row_of_an_ended_turn_sends_a_failed_notice(pool, dsn):
     s, a = await _seed(pool)
     await insert_turn(pool, a["id"], turn_id="t1", status="completed")

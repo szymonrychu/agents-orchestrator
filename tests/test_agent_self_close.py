@@ -21,6 +21,7 @@ from test_api_agent import (
 from test_api_sessions import assert_error
 
 from agents_orchestrator.api.app import create_app
+from agents_orchestrator.db import session_messaging
 from agents_orchestrator.db import sessions as sessions_repo
 
 
@@ -82,6 +83,36 @@ async def test_deleting_session_refused_409(pool, dsn):
     r = await post_close(pool, dsn, c["id"], {"reason": "done"})
     assert_error(r, 409, "session_deleting")
     assert (await close_columns(pool, c["id"]))[:2] == (None, None)
+
+
+async def inbound(pool, session_id, sender) -> int:
+    """An unhandled session message from `sender` to the session."""
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "INSERT INTO messages (session_id, text, status, sender_session_id, sender_slug)"
+            " VALUES (%s, 'task', 'sent', %s, %s) RETURNING id",
+            (session_id, sender["id"], sender["slug"]),
+        )
+        return (await cur.fetchone())[0]
+
+
+async def test_unhandled_inbound_refused_409_until_handled(pool, dsn):
+    c, _, _ = await hive(pool)
+    asker = await insert_session(pool)
+    ids = [await inbound(pool, c["id"], asker) for _ in range(2)]
+    r = await post_close(pool, dsn, c["id"], {"reason": "done"})
+    assert r.status_code == 409, r.text
+    error = r.json()["error"]
+    assert error["code"] == "unhandled_messages"
+    assert error["messages"] == [{"id": i, "from": asker["slug"]} for i in ids]
+    handled = ",".join(map(str, ids))
+    assert f'<session-send to="{asker["slug"]}" handled="{handled}">' in error["message"]
+    assert "call self_close again" in error["message"]
+    assert (await close_columns(pool, c["id"]))[:2] == (None, None)
+    async with pool.connection() as conn:
+        await session_messaging.mark_handled(conn, c["id"], ids)
+    r = await post_close(pool, dsn, c["id"], {"reason": "done"})
+    assert r.status_code == 202, r.text
 
 
 async def test_repeat_keeps_first_request(pool, dsn):

@@ -13,7 +13,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from agents_orchestrator.db import leadership
+from agents_orchestrator.db import leadership, session_messaging
 from agents_orchestrator.db.eligibility import ELIGIBLE, background_busy
 from agents_orchestrator.db.pool import notify
 from agents_orchestrator.db.projects import DEFAULT, UnknownProject
@@ -1138,7 +1138,10 @@ async def discard_idle(conn: psycopg.AsyncConnection, close_grace_seconds: int) 
     usage close is forceful too, once its armed `close_deadline_at` passed; unarmed, it never
     flips.
     Locked and re-checked per candidate (`_sweep_each`): a message or a `cancel_close` committed
-    first fails the re-check, and a message arriving after the flip is refused."""
+    first fails the re-check, and a message arriving after the flip is refused.
+    The flip reads the unhandled inbound session messages; after the commit each of their sender
+    sessions gets one `session_closed` notice (decision 1027), outside the row lock so two
+    sessions flipping toward each other cannot deadlock."""
     asked = (
         f"{_IDLE_PREDICATE} AND (s.close_deadline_at IS NULL OR s.close_deadline_at <= now())"
         f" AND (s.close_kind IS DISTINCT FROM 'inactivity' OR NOT ({_INACTIVITY_CLOSE_CANCELLED}))"
@@ -1152,17 +1155,25 @@ async def discard_idle(conn: psycopg.AsyncConnection, close_grace_seconds: int) 
         f" AND ({asked})))"
     )
 
+    unanswered: list[tuple[str, list[session_messaging.Unhandled]]] = []
+
     async def flip(session_id: uuid.UUID, row: dict[str, Any]) -> str:
         await conn.execute(_FLIP, (session_id,))
         log_close(
             session_id, close_kind=row["close_kind"], reason=row["close_reason"], step="discard"
         )
+        unanswered.append(
+            (row["slug"], await session_messaging.unhandled_inbound(conn, session_id))
+        )
         return ""
 
     params = {"grace": close_grace_seconds}
-    return await _sweep_each(
-        conn, "sessions s", predicate, params, "s.close_kind, s.close_reason", flip
+    flipped = await _sweep_each(
+        conn, "sessions s", predicate, params, "s.close_kind, s.close_reason, s.slug", flip
     )
+    for slug, pending in unanswered:
+        await session_messaging.notify_unanswered(conn, slug, pending)
+    return flipped
 
 
 async def set_init_scripts(

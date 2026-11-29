@@ -296,6 +296,39 @@ async def test_requested_close_flips_after_grace(pool, caplog):
     assert line.startswith(f"session close: {s['id']} close_kind=self step=discard reason=")
 
 
+async def test_flip_notifies_each_unanswered_sender_once(pool):
+    """Decision 1027: a discard with unhandled inbound session messages queues one notice per
+    sender session; a handled message's sender gets none."""
+    s, _ = await _idle_session(pool, spec={})
+    asker = await insert_session(pool)
+    answered = await insert_session(pool)
+    ids = []
+    async with pool.connection() as conn:
+        for sender in (asker, asker, answered):
+            cur = await conn.execute(
+                "INSERT INTO messages (session_id, text, status, sender_session_id, sender_slug)"
+                " VALUES (%s, 'task', 'sent', %s, %s) RETURNING id",
+                (s["id"], sender["id"], sender["slug"]),
+            )
+            ids.append((await cur.fetchone())[0])
+        await conn.execute("UPDATE messages SET handled_at = now() WHERE id = %s", (ids[2],))
+    await _self_request(pool, s["id"])
+    await _age_close(pool, s["id"], 40)
+    assert await _run(pool) == [s["id"]]
+    assert await _run(pool) == []
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT session_id, text, notice FROM messages WHERE sender_session_id IS NULL"
+        )
+        assert await cur.fetchall() == [
+            (
+                asker["id"],
+                f"{s['slug']} closed without answering your message(s) {ids[0]}, {ids[1]}",
+                "session_closed",
+            )
+        ]
+
+
 async def test_requested_close_waits_for_grace(pool):
     s, _ = await _idle_session(pool, spec={})
     await _self_request(pool, s["id"])  # close_requested_at = now: the grace restarts the clock

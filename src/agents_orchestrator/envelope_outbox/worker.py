@@ -57,7 +57,7 @@ from agents_orchestrator.api.project_post_core import (
 from agents_orchestrator.api.session_core import session_send_core
 from agents_orchestrator.db import agents as agents_repo
 from agents_orchestrator.db import envelope_outbox as outbox
-from agents_orchestrator.db import leadership, queue
+from agents_orchestrator.db import leadership, queue, session_messaging
 from agents_orchestrator.db import sessions as sessions_repo
 from agents_orchestrator.db.pool import listen
 from agents_orchestrator.settings import Settings
@@ -373,7 +373,9 @@ async def _tell_if_late(conn: Any, row: dict[str, Any], status: str, code: str) 
 
 
 async def tell_row(conn: Any, row: dict[str, Any], status: str, code: str) -> None:
-    """Queue a notice frame for the row to the sending agent, whatever the turn state."""
+    """Queue a notice frame for the row to the sending agent, whatever the turn state. When the
+    sending session is closing, the sessions whose messages the row's turn answered get a
+    `session_closed` notice instead (decision 1027)."""
     own = await sessions_repo.get(conn, row["session_id"])
     if own is None:
         return
@@ -386,7 +388,18 @@ async def tell_row(conn: Any, row: dict[str, Any], status: str, code: str) -> No
             lane="regular",
         )
     except queue.SessionBeingDeleted:
-        log.info("envelope relay: session %s is closing; %s not told", row["session_id"], status)
+        requesters = await session_messaging.turn_requesters(
+            conn, row["session_id"], row["turn_id"]
+        )
+        log.info(
+            "envelope relay: session %s is closing; %s told to %d requester(s)",
+            row["session_id"],
+            status,
+            len(requesters),
+        )
+        text = f"{own.slug} closed before its message was delivered ({status}: {code})"
+        for requester in requesters:
+            await session_messaging.notify_closed(conn, requester, text)
 
 
 def _seconds(values: list[str]) -> float | None:

@@ -331,6 +331,24 @@ async def scale(
     )
 
 
+def _unhandled_error(pending: list[session_messaging.Unhandled]) -> ApiError:
+    by_sender: dict[str, list[str]] = {}
+    for m in pending:
+        by_sender.setdefault(m.from_slug, []).append(str(m.id))
+    sends = " and ".join(
+        f'<session-send to="{slug}" handled="{",".join(ids)}">' for slug, ids in by_sender.items()
+    )
+    listed = ", ".join(f"{m.id} from {m.from_slug}" for m in pending)
+    return ApiError(
+        409,
+        "unhandled_messages",
+        f"unanswered session messages: {listed}. Send the result with {sends} (or the"
+        " session_send tool's handled), then call self_close again; if the envelope is already"
+        " in this response, just call self_close again.",
+        extra={"messages": [{"id": m.id, "from": m.from_slug} for m in pending]},
+    )
+
+
 @router.post(
     "/close",
     status_code=202,
@@ -339,8 +357,10 @@ async def scale(
 )
 async def close(agent: Caller, body: CloseRequest, pool: Pool, settings: Cfg) -> CloseRequested:
     """Checks in order: leader (403 `not_leader`), not a superleader session (422 `own_session`),
-    not being discarded (409 `session_deleting`). The sweeper discards the session once it is idle
-    for `ORCH_CLOSE_GRACE_SECONDS`; a repeat call keeps the first request."""
+    no unhandled incoming session message (409 `unhandled_messages`, the error lists them in
+    `messages` as `{id, from}`), not being discarded (409 `session_deleting`). The sweeper
+    discards the session `ORCH_CLOSE_GRACE_SECONDS` after the request; a repeat call keeps the
+    first request."""
     async with pool.connection() as conn:
         session = await _session(conn, agent)
         if not await _leads(conn, agent, session):
@@ -351,6 +371,8 @@ async def close(agent: Caller, body: CloseRequest, pool: Pool, settings: Cfg) ->
                 "own_session",
                 "a superleader session cannot close itself; the user discards it",
             )
+        if pending := await session_messaging.unhandled_inbound(conn, agent.session_id):
+            raise _unhandled_error(pending)
         try:
             out = await sessions_repo.request_close(conn, agent.session_id, body.reason)
         except q.SessionBeingDeleted:

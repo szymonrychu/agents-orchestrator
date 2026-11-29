@@ -1,17 +1,30 @@
-"""Relay marks on session messages: the chat relay's notice rows and the recent-send lookup.
+"""Relay marks on session messages: the chat relay's notice rows, the recent-send lookup and the
+unhandled inbound messages a closing session leaves unanswered.
 
 Kept apart from `db/queue.py`; the queue transitions stay there.
 """
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 import psycopg
+from psycopg.rows import dict_row
 
 from agents_orchestrator.db import queue
+
+log = logging.getLogger(__name__)
+
+NOTICE_SESSION_CLOSED = "session_closed"
+
+# Incoming session messages (not notices) the leader has not marked handled yet.
+UNHANDLED = (
+    "FROM messages WHERE session_id = %s AND sender_session_id IS NOT NULL AND channel = 'session'"
+    " AND notice IS NULL AND handled_at IS NULL AND status <> 'cancelled'"
+)
 
 
 @dataclass(frozen=True)
@@ -101,3 +114,62 @@ async def mark_handled(
             (session_id, list(ids)),
         )
         return sorted(row[0] for row in await cur.fetchall())
+
+
+@dataclass(frozen=True)
+class Unhandled:
+    id: int
+    from_slug: str
+    from_session: uuid.UUID
+
+
+async def unhandled_inbound(
+    conn: psycopg.AsyncConnection, session_id: uuid.UUID
+) -> list[Unhandled]:
+    """The unhandled incoming session messages of `session_id`, oldest first."""
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            f"SELECT id, sender_slug, sender_session_id {UNHANDLED} ORDER BY id", (session_id,)
+        )
+        rows = await cur.fetchall()
+    return [Unhandled(r["id"], r["sender_slug"] or "", r["sender_session_id"]) for r in rows]
+
+
+async def notify_closed(conn: psycopg.AsyncConnection, requester: uuid.UUID, text: str) -> None:
+    """Queue a `session_closed` notice to `requester`; a requester closing itself is skipped."""
+    try:
+        await queue.enqueue_message(
+            conn, requester, text, lane="regular", notice=NOTICE_SESSION_CLOSED
+        )
+    except queue.SessionBeingDeleted:
+        log.info("session_closed notice: requester %s is closing; not told", requester)
+
+
+async def notify_unanswered(
+    conn: psycopg.AsyncConnection, slug: str, pending: Sequence[Unhandled]
+) -> None:
+    """Decision 1027: one notice per sender session of the messages `slug` closed without
+    answering."""
+    by_sender: dict[uuid.UUID, list[int]] = {}
+    for m in pending:
+        by_sender.setdefault(m.from_session, []).append(m.id)
+    for sender, ids in by_sender.items():
+        listed = ", ".join(map(str, ids))
+        await notify_closed(
+            conn, sender, f"{slug} closed without answering your message(s) {listed}"
+        )
+
+
+async def turn_requesters(
+    conn: psycopg.AsyncConnection, session_id: uuid.UUID, turn_id: str | None
+) -> list[uuid.UUID]:
+    """The sessions whose messages the turn `turn_id` of `session_id` was answering."""
+    if turn_id is None:
+        return []
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT DISTINCT sender_session_id FROM messages WHERE session_id = %s AND turn_id = %s"
+            " AND sender_session_id IS NOT NULL AND channel = 'session'",
+            (session_id, turn_id),
+        )
+        return [row[0] for row in await cur.fetchall()]
