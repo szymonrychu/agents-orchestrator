@@ -1,7 +1,8 @@
 """SQL of the three queue tables: messages, commands and checks (D2, D4, D23, D24).
 
 Every status change is a guarded UPDATE (`WHERE status = <expected>`) and reports whether it
-won. Every time comparison and every timestamp write uses the database clock (`now()`, D23).
+won. Every time comparison and every timestamp write uses the database clock (`now()`, D23),
+except delivered_at: the wrapper's own time of the ACK, or the start of the turn found.
 
 Transactions: each function runs in `conn.transaction()`. On an idle connection that is its own
 transaction, committed on return; inside a caller's open transaction it is a savepoint and the
@@ -11,6 +12,7 @@ caller controls the commit.
 from __future__ import annotations
 
 import contextlib
+import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -30,6 +32,7 @@ from agents_orchestrator.db.eligibility import (
     NOTICE_PENDING,
 )
 from agents_orchestrator.db.pool import notify as pg_notify
+from agents_orchestrator.db.status import Timestamp
 
 COMMAND_KINDS = frozenset({"interrupt", "compact", "restart", "rebootstrap", "clear"})
 COMMAND_FINAL = frozenset({"done", "failed", "cancelled"})
@@ -87,6 +90,7 @@ class Verifying:
     dispatched_at: datetime | None
     ambiguous_at: datetime
     age_seconds: float
+    delivered_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -452,13 +456,19 @@ async def _release_reservation(conn: psycopg.AsyncConnection, row: dict) -> None
         )
 
 
+# Back to queued: the re-send waits for an ACK of its own (an earlier attempt's delivered_at,
+# and the turn its ACK named, never carry over).
+_FRESH_ACK = "delivered_at = NULL, turn_id = NULL"
+
+
 async def retry_message(conn: psycopg.AsyncConnection, id: int) -> bool:
     """The user's explicit Retry of a failed message: a fresh attempt budget."""
     async with conn.transaction():
         row = await _transition(
             conn,
             "UPDATE messages SET status = 'queued', attempts = 0, error = NULL,"
-            " not_before = NULL, ambiguous_at = NULL, heartbeat_at = NULL"
+            " not_before = NULL, ambiguous_at = NULL, heartbeat_at = NULL,"
+            f" {_FRESH_ACK}"
             " WHERE id = %(id)s AND status = 'failed'"
             " RETURNING session_id, agent_id, dispatched_at",
             {"id": id},
@@ -834,13 +844,72 @@ async def heartbeat_dispatching(conn: psycopg.AsyncConnection, id: int) -> bool:
         return cur.rowcount == 1
 
 
-async def mark_sent(conn: psycopg.AsyncConnection, id: int, turn_id: str) -> bool:
+ORCH_MESSAGE_ID = re.compile(r"^orch-(\d+)$")
+
+
+def orch_message_id(id: int) -> str:
+    """The wrapper-side message id of message `id`: names its attachment dir and comes back in
+    the wrapper's prompt_delivered (the delivery ACK)."""
+    return f"orch-{id}"
+
+
+def parse_orch_message_id(value: object) -> int | None:
+    """The message id inside an `orch_message_id`, None for any other value."""
+    match = ORCH_MESSAGE_ID.match(str(value))
+    return int(match[1]) if match else None
+
+
+async def mark_sent(
+    conn: psycopg.AsyncConnection, id: int, turn_id: str, *, delivered: bool = False
+) -> bool:
+    """The wrapper accepted the message (202). `delivered` is true for a fresh turn typed into
+    an idle claude; a text typed into a running turn (queued) waits for prompt_delivered."""
     row = await _transition(
         conn,
-        "UPDATE messages SET status = 'sent', turn_id = %(turn_id)s, error = NULL"
+        # keep what the prompt_delivered event already set (it can be ingested before the 202
+        # commits this update): its delivered_at, and the turn claude ran the text as
+        "UPDATE messages SET status = 'sent', turn_id = COALESCE(turn_id, %(turn_id)s),"
+        " error = NULL, delivered_at = CASE WHEN %(delivered)s THEN COALESCE(delivered_at, now())"
+        " ELSE delivered_at END"
         " WHERE id = %(id)s AND status = 'dispatching' RETURNING session_id",
-        {"id": id, "turn_id": turn_id},
+        {"id": id, "turn_id": turn_id, "delivered": delivered},
         clear_attachments=True,
+    )
+    return row is not None
+
+
+async def mark_delivered(
+    conn: psycopg.AsyncConnection,
+    session_id: uuid.UUID,
+    agent_id: uuid.UUID,
+    message_id: int,
+    at: Timestamp,
+    *,
+    turn_id: str | None = None,
+    new_turn: bool = False,
+) -> bool:
+    """The wrapper's prompt_delivered: the prompt reached the model at `at`, in turn `turn_id`.
+
+    The first ACK wins, and only an in-flight message of this session dispatched to this agent
+    takes it (a late event of an earlier attempt on another agent or pod never does). A text
+    claude ran as a turn of its own (`new_turn`) belongs to that turn; otherwise the turn the
+    text was typed into fills a turn_id not known yet (a verifying send).
+    """
+    row = await _one(
+        conn,
+        "UPDATE messages SET delivered_at = %(at)s, turn_id = CASE WHEN %(new_turn)s"
+        " THEN COALESCE(%(turn_id)s, turn_id) ELSE COALESCE(turn_id, %(turn_id)s) END"
+        " WHERE id = %(id)s AND session_id = %(session_id)s AND agent_id = %(agent_id)s"
+        " AND delivered_at IS NULL AND status IN ('dispatching', 'verifying', 'sent')"
+        " RETURNING id",
+        {
+            "at": at,
+            "turn_id": turn_id,
+            "new_turn": new_turn,
+            "id": message_id,
+            "session_id": session_id,
+            "agent_id": agent_id,
+        },
     )
     return row is not None
 
@@ -853,7 +922,7 @@ async def requeue(conn: psycopg.AsyncConnection, id: int, delay: float = 0.0) ->
     """
     row = await _transition(
         conn,
-        "UPDATE messages SET status = 'queued', heartbeat_at = NULL,"
+        f"UPDATE messages SET status = 'queued', heartbeat_at = NULL, {_FRESH_ACK},"
         " not_before = CASE WHEN %(delay)s <= 0 THEN NULL ELSE now() +"
         " make_interval(secs => %(delay)s) END"
         " WHERE id = %(id)s AND status = 'dispatching' RETURNING session_id",
@@ -873,7 +942,7 @@ async def fail_message(conn: psycopg.AsyncConnection, id: int, error: str) -> bo
     return row is not None
 
 
-_COUNT_FAILURE = """
+_COUNT_FAILURE = f"""
 UPDATE messages SET
     attempts = attempts + 1,
     error = %(error)s,
@@ -882,7 +951,8 @@ UPDATE messages SET
     not_before = CASE WHEN attempts + 1 >= %(max_attempts)s THEN not_before
         ELSE now() + make_interval(secs => least(
             %(base)s::float8 * power(2::float8, attempts), %(cap)s::float8))
-        END
+        END,
+    {_FRESH_ACK}
 WHERE id = %(id)s AND status = %(expected)s
 RETURNING session_id, status, agent_id, dispatched_at
 """
@@ -949,7 +1019,7 @@ async def list_verifying(conn: psycopg.AsyncConnection, limit: int) -> list[Veri
         conn,
         "SELECT m.id AS message_id, m.session_id, m.text, m.attempts, m.error, m.agent_id,"
         " a.url AS agent_url, a.wrapper_session_id, m.dispatched_at, m.ambiguous_at,"
-        " extract(epoch from now() - m.ambiguous_at)::float8 AS age_seconds"
+        " m.delivered_at, extract(epoch from now() - m.ambiguous_at)::float8 AS age_seconds"
         " FROM messages m LEFT JOIN agents a ON a.id = m.agent_id"
         " WHERE m.status = 'verifying' ORDER BY m.ambiguous_at, m.id LIMIT %s",
         (limit,),
@@ -957,12 +1027,31 @@ async def list_verifying(conn: psycopg.AsyncConnection, limit: int) -> list[Veri
     return [Verifying(**r) for r in rows]
 
 
-async def resolve_started(conn: psycopg.AsyncConnection, id: int, turn_id: str) -> bool:
+async def resolve_started(
+    conn: psycopg.AsyncConnection, id: int, turn_id: str, started_at: Timestamp
+) -> bool:
+    """The verifier found the turn carrying the message: sent, delivered when that turn started
+    (now() when the wrapper gave no start)."""
     row = await _transition(
         conn,
-        "UPDATE messages SET status = 'sent', turn_id = %(turn_id)s, error = NULL"
+        "UPDATE messages SET status = 'sent', turn_id = %(turn_id)s, error = NULL,"
+        " delivered_at = COALESCE(delivered_at, %(started_at)s::timestamptz, now())"
         " WHERE id = %(id)s AND status = 'verifying' RETURNING session_id",
-        {"id": id, "turn_id": turn_id},
+        {"id": id, "turn_id": turn_id, "started_at": started_at},
+        clear_attachments=True,
+    )
+    return row is not None
+
+
+async def resolve_delivered(conn: psycopg.AsyncConnection, id: int) -> bool:
+    """A verifying message the wrapper ACKed (prompt_delivered) reached the model: sent, with
+    the turn its ACK named, never requeued for a second send."""
+    row = await _transition(
+        conn,
+        "UPDATE messages SET status = 'sent', error = NULL"
+        " WHERE id = %(id)s AND status = 'verifying' AND delivered_at IS NOT NULL"
+        " RETURNING session_id",
+        {"id": id},
         clear_attachments=True,
     )
     return row is not None
@@ -977,10 +1066,13 @@ async def resolve_not_started(
 ) -> str | None:
     """A verified not-started send: count the attempt, requeue with backoff or fail at max.
 
-    The reservation is cleared only while it is still this message's. Returns the new status,
-    or None when the message was no longer verifying.
+    A message the wrapper ACKed meanwhile did reach the model: 'sent' instead. The reservation
+    is cleared only while it is still this message's. Returns the new status, or None when the
+    message was no longer verifying.
     """
     async with conn.transaction():
+        if await resolve_delivered(conn, id):
+            return "sent"
         row = await _count_failure(
             conn, id, "verifying", "ambiguous_not_started", max_attempts, backoff_base, backoff_max
         )

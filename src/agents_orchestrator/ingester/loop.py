@@ -340,6 +340,21 @@ class _AgentStream:
             await status.set_current_turn(conn, ref.agent_id, turn_id)
             await status.guard_turn_started(conn, ref.agent_id, data.get("origin"), env.ts)
             await status.notify_status(conn, ref.session_id, ref.agent_id)
+        elif env.type == "prompt_delivered":
+            # the delivery ACK: the prompt reached the model (a text typed into a running turn
+            # waited in claude's queue until now)
+            message_id = queue.parse_orch_message_id(data.get("message_id"))
+            if message_id is not None:
+                turn_id = data.get("turn_id")
+                await queue.mark_delivered(
+                    conn,
+                    ref.session_id,
+                    ref.agent_id,
+                    message_id,
+                    env.ts,
+                    turn_id=str(turn_id) if turn_id else None,
+                    new_turn=data.get("new_turn") is True,
+                )
         elif env.type == "usage":
             tokens = status.billable_tokens(data)
             if tokens > 0:

@@ -181,7 +181,7 @@ async def test_idle_lane_on_running_turn_queues_into_it(leg: Leg) -> None:
     assert body["queued"] is True
     assert body["message_id"]
     outcome = await leg.client().submit_turn(sid, "again", lane="idle")
-    assert outcome == TurnAccepted(turn_id)
+    assert outcome == TurnAccepted(turn_id, queued=True)
     await leg.finish(sid, turn_id)
 
 

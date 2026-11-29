@@ -390,12 +390,13 @@ class Dispatcher:
                         claim.text, claim.sender_slug, claim.message_id, mark.send_id, mark.room_id
                     )
                 metadata["orch_sender_session"] = claim.sender_slug
-            message_id: str | None = None
+            # The stable id names the attachment dir and comes back in the wrapper's
+            # prompt_delivered event (the delivery ACK).
+            message_id = queue.orch_message_id(claim.message_id)
             attachments = claim.attachments
             if attachments:
-                # The wrapper writes the files under .attachments/<message_id>/, so every
-                # lane needs the stable id; a re-send overwrites the same paths.
-                message_id = f"orch-{claim.message_id}"
+                # The wrapper writes the files under .attachments/<message_id>/; a re-send
+                # overwrites the same paths.
                 paths = ", ".join(f".attachments/{message_id}/{a.name}" for a in attachments)
                 text += (
                     "\n\nAttached files (paths relative to your working directory; Read each"
@@ -420,7 +421,7 @@ class Dispatcher:
         async with self.pool.connection() as conn:
             mid = claim.message_id
             if isinstance(outcome, TurnAccepted):
-                await queue.mark_sent(conn, mid, outcome.turn_id)
+                await queue.mark_sent(conn, mid, outcome.turn_id, delivered=not outcome.queued)
                 return
             if isinstance(outcome, Ambiguous):
                 # The turn may be running: keep the reservation, never re-send here.

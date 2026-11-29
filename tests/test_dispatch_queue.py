@@ -6,6 +6,7 @@ import asyncio
 import json
 import random
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import psycopg
 import pytest
@@ -548,8 +549,8 @@ async def test_verifying_transitions_and_guarded_release(pool):
 
     # Started: verifying to sent; the reservation stays.
     started = await claim_verifying("started")
-    assert await _call(pool, q.resolve_started, started.message_id, "turn-9") is True
-    assert await _call(pool, q.resolve_started, started.message_id, "turn-9") is False
+    assert await _call(pool, q.resolve_started, started.message_id, "turn-9", None) is True
+    assert await _call(pool, q.resolve_started, started.message_id, "turn-9", None) is False
     m = await _msg(pool, started.message_id)
     assert (m["status"], m["turn_id"], m["error"]) == ("sent", "turn-9", None)
     assert (await _agent(pool, agent["id"]))["last_dispatched_at"] == started.dispatched_at
@@ -803,7 +804,7 @@ async def test_resolve_started_clears_attachment_bytes(pool):
     mid = await _enqueue_with_attachment(pool, sid)
     await _claim(pool)
     await _exec(pool, "UPDATE messages SET status='verifying' WHERE id=%s", (mid,))
-    assert await _call(pool, q.resolve_started, mid, "t1") is True
+    assert await _call(pool, q.resolve_started, mid, "t1", None) is True
     assert await _attachment_rows(pool, mid) == [("a.png", "image/png", 7, None)]
 
 
@@ -827,3 +828,144 @@ async def test_failed_keeps_attachment_bytes_and_retry_resends_them(pool):
     assert await _call(pool, q.message_attachments, mid) == [
         q.StoredAttachment("a.png", "image/png", b"PNGDATA")
     ]
+
+
+# ---------------------------------------------------------------- delivery ACK (delivered_at)
+
+ACK_AT = datetime(2026, 11, 28, 10, 0, tzinfo=UTC)
+
+
+async def _dispatching(pool, text: str = "hi") -> tuple[uuid.UUID, uuid.UUID, int]:
+    """A message claimed for a fresh agent: (session id, agent id, message id)."""
+    cid = (await insert_session(pool))["id"]
+    agent = await _ready_agent(pool, cid)
+    mid = await _enqueue(pool, cid, text)
+    assert (await _claim(pool)).message_id == mid
+    return cid, agent["id"], mid
+
+
+async def _ack(pool, cid, aid, mid, at: datetime = ACK_AT, **kw) -> bool:
+    async with pool.connection() as conn:
+        return await q.mark_delivered(conn, cid, aid, mid, at, **kw)
+
+
+@pytest.mark.parametrize("ack_first", [True, False])
+async def test_ack_before_or_after_mark_sent_keeps_delivered_at(pool, ack_first):
+    cid, aid, mid = await _dispatching(pool)
+    if ack_first:  # prompt_delivered ingested before the 202 commits mark_sent
+        assert await _ack(pool, cid, aid, mid) is True
+    assert await _call(pool, q.mark_sent, mid, "t1") is True
+    if not ack_first:
+        assert await _ack(pool, cid, aid, mid) is True
+    row = await _msg(pool, mid)
+    assert (row["status"], row["delivered_at"]) == ("sent", ACK_AT)
+
+
+async def test_mark_sent_delivered_sets_delivered_at(pool):
+    _, _, mid = await _dispatching(pool)
+    async with pool.connection() as conn:
+        assert await q.mark_sent(conn, mid, "t1", delivered=True) is True
+    assert (await _msg(pool, mid))["delivered_at"] is not None
+
+
+async def test_second_ack_keeps_the_first_value(pool):
+    cid, aid, mid = await _dispatching(pool)
+    await _call(pool, q.mark_sent, mid, "t1")
+    assert await _ack(pool, cid, aid, mid) is True
+    later = ACK_AT + timedelta(minutes=3)
+    assert await _ack(pool, cid, aid, mid, later) is False
+    assert (await _msg(pool, mid))["delivered_at"] == ACK_AT
+
+
+@pytest.mark.parametrize("status", ["queued", "failed", "cancelled"])
+async def test_ack_ignored_for_message_not_in_flight(pool, status):
+    cid = (await insert_session(pool))["id"]
+    agent = await _ready_agent(pool, cid)
+    m = await insert_message(pool, cid, status=status, agent_id=agent["id"])
+    assert await _ack(pool, cid, agent["id"], m["id"]) is False
+    assert (await _msg(pool, m["id"]))["delivered_at"] is None
+
+
+async def test_ack_scoped_to_the_messages_session(pool):
+    _, aid, mid = await _dispatching(pool)
+    other = (await insert_session(pool))["id"]
+    assert await _ack(pool, other, aid, mid) is False
+    assert (await _msg(pool, mid))["delivered_at"] is None
+
+
+async def test_ack_from_another_agent_changes_nothing(pool):
+    """A late prompt_delivered of an earlier attempt on another agent (or pod) never ACKs the
+    attempt the message is dispatched to now."""
+    cid, _, mid = await _dispatching(pool)
+    previous = await _ready_agent(pool, cid)
+    assert await _ack(pool, cid, previous["id"], mid) is False
+    assert (await _msg(pool, mid))["delivered_at"] is None
+
+
+async def test_verified_sent_is_delivered(pool):
+    _, _, mid = await _dispatching(pool)
+    assert await _call(pool, q.mark_verifying, mid, "ambiguous") is True
+    assert await _call(pool, q.resolve_started, mid, "t1", None) is True
+    assert (await _msg(pool, mid))["delivered_at"] is not None
+
+
+async def test_verified_sent_is_delivered_when_the_turn_started(pool):
+    _, _, mid = await _dispatching(pool)
+    assert await _call(pool, q.mark_verifying, mid, "ambiguous") is True
+    assert await _call(pool, q.resolve_started, mid, "t1", ACK_AT) is True
+    assert (await _msg(pool, mid))["delivered_at"] == ACK_AT
+
+
+async def test_not_started_after_an_ack_resolves_as_sent(pool):
+    """An ACKed verifying message reached the model: sent, never requeued for a re-send."""
+    cid, aid, mid = await _dispatching(pool)
+    assert await _call(pool, q.mark_verifying, mid, "ambiguous") is True
+    assert await _ack(pool, cid, aid, mid, turn_id="turn-running") is True
+    assert await _call(pool, q.resolve_not_started, mid, 5, 0.1, 0.1) == "sent"
+    row = await _msg(pool, mid)
+    assert (row["status"], row["attempts"], row["error"], row["turn_id"]) == (
+        "sent",
+        0,
+        None,
+        "turn-running",
+    )
+    assert row["delivered_at"] == ACK_AT
+
+
+async def _back_to_queued(conn, mid: int, path: str) -> None:
+    if path == "requeue":
+        assert await q.requeue(conn, mid) is True
+    elif path == "record_failure":
+        assert await q.record_failure(conn, mid, "http_502", 5, 0.1, 0.1) == "queued"
+    else:  # the user's Retry of a failed message
+        assert await q.fail_message(conn, mid, "rejected") is True
+        assert await q.retry_message(conn, mid) is True
+
+
+@pytest.mark.parametrize("path", ["requeue", "record_failure", "retry_message"])
+async def test_back_to_queued_clears_the_ack(pool, path):
+    """A re-send waits for its own ACK: an earlier attempt's delivered_at (and the turn its ACK
+    named) never carries over."""
+    cid, aid, mid = await _dispatching(pool)
+    assert await _ack(pool, cid, aid, mid, turn_id="turn-old", new_turn=True) is True
+    async with pool.connection() as conn:
+        await _back_to_queued(conn, mid, path)
+    row = await _msg(pool, mid)
+    assert (row["status"], row["delivered_at"], row["turn_id"]) == ("queued", None, None)
+
+
+@pytest.mark.parametrize(
+    ("new_turn", "ack_turn", "expected"),
+    [(True, "turn-new", "turn-new"), (False, "turn-running", "turn-running")],
+)
+@pytest.mark.parametrize("ack_first", [True, False])
+async def test_ack_names_the_turn_that_took_the_text(pool, new_turn, ack_turn, expected, ack_first):
+    """A text that claude ran as a turn of its own (new_turn) belongs to that turn, whichever of
+    the ACK and the 202 (naming the turn it was typed into) commits first."""
+    cid, aid, mid = await _dispatching(pool)
+    if ack_first:
+        assert await _ack(pool, cid, aid, mid, turn_id=ack_turn, new_turn=new_turn) is True
+    assert await _call(pool, q.mark_sent, mid, "turn-running") is True
+    if not ack_first:
+        assert await _ack(pool, cid, aid, mid, turn_id=ack_turn, new_turn=new_turn) is True
+    assert (await _msg(pool, mid))["turn_id"] == expected

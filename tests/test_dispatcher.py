@@ -669,12 +669,30 @@ async def test_wrapper_without_attachment_support_fails_rejected(env):
     assert (row["status"], row["error"]) == ("failed", "rejected")
 
 
-async def test_message_without_attachments_sends_no_message_id_on_regular_lane(env):
+@pytest.mark.parametrize("lane", ["regular", "interrupt", "idle"])
+async def test_send_passes_orch_message_id(env, lane):
     await env.agent()
-    await env.msg(text="plain", lane="regular")
+    m = await env.msg(text="plain", lane=lane)
     d = env.dispatcher()
     await d.drain()
     await d.aclose()
-    assert env.fake.turn_message_ids == [None]
+    assert env.fake.turn_message_ids == [f"orch-{m['id']}"]
     assert env.fake.turn_attachments == [None]
     assert env.fake.turn_texts == ["plain"]
+
+
+@pytest.mark.parametrize(("typed_into_running_turn", "delivered"), [(False, True), (True, False)])
+async def test_delivered_at_by_outcome(env, typed_into_running_turn, delivered):
+    agent = await env.agent()
+    if typed_into_running_turn:
+        # wrapper 0.24.1 answers 202 queued: true for an idle-lane text typed into a running turn
+        ses = env.fake.sessions[next(iter(env.fake.sessions))]
+        ses.state, ses.current_turn_id = "busy", "turn-running"
+        await env.set_free(agent["id"], 0, "busy")
+    m = await env.msg(text="hi", lane="idle")
+    d = env.dispatcher()
+    await d.drain()
+    await d.aclose()
+    row = await env.message(m["id"])
+    assert row["status"] == "sent"
+    assert (row["delivered_at"] is not None) is delivered

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from datetime import datetime
 
 import pytest
 import pytest_asyncio
@@ -346,3 +347,32 @@ async def test_pending_turn_is_never_requeued(env):
     row = await env.message(m["id"])
     assert (row["status"], row["turn_id"]) == ("sent", turn_id)
     assert env.fake.received_turns == 1
+
+
+async def test_started_turn_is_delivered_when_it_started(env):
+    """The found turn's start is when the prompt reached the model, not the verifier's pass."""
+    agent = await env.agent()
+    session = agent["wrapper_session_id"]
+    m = await env.verifying(agent, age=SETTLE + 0.1)
+    turn_id = await env.submit(session, {"orch_message_id": m["id"]})
+    turn = env.fake.sessions[session].turns[turn_id]
+    turn.started_at = "2026-11-28T10:00:00+00:00"
+    assert await env.verifier().verify_once() == 1
+    row = await env.message(m["id"])
+    assert (row["status"], row["delivered_at"]) == (
+        "sent",
+        datetime.fromisoformat(turn.started_at),
+    )
+
+
+@pytest.mark.parametrize("age", [0.0, SETTLE + 0.1, DEADLINE + 0.1])
+async def test_acked_message_resolves_as_sent(env, age):
+    """A verifying message the wrapper ACKed (prompt_delivered) reached the model, though no
+    turn carries its id (a text typed into a running turn): sent, never re-sent or failed."""
+    agent = await env.agent()
+    m = await env.verifying(agent, age=age)
+    await env.exec("UPDATE messages SET delivered_at = now() WHERE id=%s", (m["id"],))
+    assert await env.verifier().verify_once() == 1
+    row = await env.message(m["id"])
+    assert (row["status"], row["attempts"], row["error"]) == ("sent", 0, None)
+    assert env.fake.received_turns == 0

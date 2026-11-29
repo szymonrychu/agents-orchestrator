@@ -181,9 +181,11 @@ class WrapperClient:
         timeout: float | None = None,
         attachments: Sequence[StoredAttachment] = (),
     ) -> SubmitOutcome:
-        """`message_id` makes a interrupt send idempotent: the wrapper answers a repeat with
-        the turn the first send started. `timeout` overrides the send timeout (interrupt).
-        `attachments` become files under `.attachments/<message_id>/` in the agent workdir."""
+        """`message_id` is sent on every lane as the delivery-ACK key (the wrapper's
+        prompt_delivered names it) and makes an interrupt send idempotent: the wrapper answers
+        a repeat with the turn the first send started. `timeout` overrides the send timeout
+        (interrupt). `attachments` become files under `.attachments/<message_id>/` in the agent
+        workdir."""
         body: dict[str, Any] = {"text": text, "lane": lane}
         if metadata is not None:
             body["metadata"] = metadata
@@ -224,7 +226,7 @@ class WrapperClient:
                 # a retried interrupt send whose first send is still interrupting: the turn
                 # is not running yet, so the verifier decides once it starts or is dropped
                 return Ambiguous(f"{status} turn {turn_id} pending")
-            return TurnAccepted(turn_id)
+            return TurnAccepted(turn_id, isinstance(body, dict) and body.get("queued") is True)
         code, message = _error_parts(resp)
         reason = f"{status} {code}: {message}"
         if status == 409:
