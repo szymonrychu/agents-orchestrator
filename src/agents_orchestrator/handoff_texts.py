@@ -159,11 +159,31 @@ def stuck_title(slug: str, pod: str) -> str:
     return f"Context handoff of agent {pod} of session {slug} is stuck"
 
 
-def stuck_text(slug: str, pod: str, phase: str, since: str) -> str:
-    """The human-facing report of an open handoff row that makes no progress."""
+def stuck_text(slug: str, pod: str, phase: str, since: str, hold: str | None = None) -> str:
+    """The human-facing report of an open handoff row that makes no progress; `hold`: why its
+    move waits (a `moving` row)."""
+    held = f" Its move is held: {hold}." if hold else ""
     return (
         f"The context handoff of agent {pod} of session {slug} is stuck in phase {phase}: "
-        f"no progress since {since}. Nothing was cleared or moved; it needs a person to look."
+        f"no progress since {since}.{held} Nothing was cleared or moved; it needs a person to "
+        "look."
+    )
+
+
+def stuck_nudge_text(hold: str) -> str:
+    """Sent once to the agent whose accepted handoff has not moved the lead for a while."""
+    return (
+        f"Your accepted handoff has not moved the lead yet (held: {hold}). Finish your current "
+        "turn and any background subagents now, then report where you stand, so the move can go "
+        "ahead."
+    )
+
+
+def resume_lead_text(reason: str, handoff: Mapping[str, Any]) -> str:
+    """Sent to a leader whose accepted handoff closed without moving the lead (S-114 RC3)."""
+    return (
+        f"Your handoff did not move the lead ({reason}). You still lead; continue from it.\n\n"
+        "Your handoff, for reference:\n\n" + render_handoff(handoff)
     )
 
 

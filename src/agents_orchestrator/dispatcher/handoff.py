@@ -628,17 +628,19 @@ class _Pass:
 
     async def close(
         self, row: handoffs.Handoff, phase: str, reason: str, *, messages: bool = True
-    ) -> None:
-        """Close the row; with `messages`, its queued nudges and return are cancelled too, and a
-        clear of it still queued (so a dying pod is not cleared after its row closed)."""
+    ) -> bool:
+        """Close the row (False: it was closed already); with `messages`, its queued nudges and
+        return are cancelled too, and a clear of it still queued (so a dying pod is not cleared
+        after its row closed)."""
         if not await handoffs.close(self.conn, row.id, phase, reason):  # type: ignore[arg-type]
-            return
+            return False
         for message_id in await handoffs.queued_messages(self.conn, row.id) if messages else []:
             await queue.cancel_message(self.conn, message_id)
         if messages and row.clear_command_id is not None:
             await queue.cancel_queued_command(self.conn, row.clear_command_id)
         log.info("handoff %s: agent %s %s (%s)", row.id, row.agent_id, phase, reason)
         self.out.append(f"{phase}:{row.agent_id}:{reason}")
+        return True
 
     async def cancel(self, row: handoffs.Handoff, reason: str, *, messages: bool = True) -> None:
         await self.close(row, "cancelled", reason, messages=messages)
@@ -698,6 +700,16 @@ class _Pass:
             return "cancelled", "stale"  # a voluntary submit that never landed
         return None
 
+    async def closed(self, row: handoffs.Handoff, subject: dict | None, facts: dict) -> bool:
+        """Close the row when `close_reason` says so (True); a `moving` row closed by a context
+        reset tells its agent, still the leader, to carry on (`resume_lead`)."""
+        closing = await self.close_reason(row, subject, facts)
+        if closing is None:
+            return False
+        if await self.close(row, *closing) and row.phase == "moving":
+            await self.resume_lead(row, closing[1])
+        return True
+
     @staticmethod
     def _sigterm_since(row: handoffs.Handoff, facts: dict) -> bool:
         """The agent's pod got SIGTERM while the row is open: before `moving` any stopping mark,
@@ -744,9 +756,7 @@ class _Pass:
         if row.trigger == "shutdown" and row.phase == "handed":
             await self.shutdown_handed(row, facts)
             return
-        closing = await self.close_reason(row, subject, facts)
-        if closing is not None:
-            await self.close(row, *closing)
+        if await self.closed(row, subject, facts):
             return
         if subject is not None and row.phase in BEFORE_MOVING:
             level = hive.LEVEL_NUMBER[hive._row_level(subject, self.settings)[1]]
@@ -928,6 +938,17 @@ class _Pass:
             await self.store_inflight(row, _snapshot(self.inflight.get(row.agent_id), gate))
             return
         await self.clear_when_idle(row, ["moving"], facts)
+
+    async def resume_lead(self, row: handoffs.Handoff, reason: str) -> None:
+        """S-114 RC3: a `moving` row closed by a context reset never moved the lead, and its agent
+        stopped to wait for its successor: while it still leads it is told, once (the close is
+        guarded), to carry on."""
+        if reason not in RESET_EVENTS.values() or row.handoff is None:
+            return
+        leader = await leadership.current_leader(self.conn, self.session["id"])
+        if leader is not None and leader.agent_id == row.agent_id:
+            text = handoff_texts.resume_lead_text(reason, row.handoff)
+            await self.message(text, row.agent_id, "handoff_return")
 
     async def clear(
         self, row: handoffs.Handoff, from_phases: list[str], *, consume_attempt: bool = True
@@ -1541,6 +1562,34 @@ async def _post_user_notice(
     return "notice" if ok else None
 
 
+async def _hold(
+    conn: psycopg.AsyncConnection, row: handoffs.Handoff, policy: leadership.PassPolicy
+) -> str | None:
+    """Why a `moving` row's leadership request is held (`none`: the next pass would apply it);
+    None for any other row."""
+    if row.phase != "moving" or row.leadership_request_id is None:
+        return None
+    return await leadership.hold_reason(conn, row.leadership_request_id, policy) or "none"
+
+
+async def _act_on_hold(
+    conn: psycopg.AsyncConnection, row: handoffs.Handoff, hold: str | None
+) -> None:
+    """Decision 1026, once per stuck `moving` row: a request the next pass would apply re-runs
+    the leadership pass; a held one nudges the holding agent, naming why."""
+    if hold == "none":
+        await notify(conn, leadership.CHANNEL, {"session_id": str(row.session_id)})
+    elif hold is not None:
+        await queue.enqueue_message(
+            conn,
+            row.session_id,
+            handoff_texts.stuck_nudge_text(hold),
+            row.agent_id,
+            lane="regular",
+            notice="handoff_escalation",
+        )
+
+
 async def watchdog(
     conn: psycopg.AsyncConnection,
     settings: Settings,
@@ -1550,11 +1599,15 @@ async def watchdog(
     """The stuck-row watchdog (spec 5.11): an open row without progress for
     `handoff_stuck_seconds` (a `discussing` row: since `discuss_since`) gets one WARNING log
     `handoff_stuck row=<id> session=<slug> phase=<phase> since=<ts>` and one taskboard notice to
-    the user. It only reports: nothing is cleared, moved, closed or touched but the row's
-    `stuck_reported_at` (which is no progress). Without a taskboard the log line alone is the
-    report; a failed post is retried on the next call and logs nothing yet. Returns
-    `stuck:<row id>` entries."""
+    the user. A `moving` row (decision 1026) also names why its leadership request is held
+    (`hold=`, `leadership.hold_reason`; `none` when the next pass would apply it) and acts once:
+    a held move nudges the agent (a regular-lane `handoff_escalation` message, cancelled with
+    the row), one that would apply re-runs the leadership pass (NOTIFY). Nothing is cleared,
+    moved, closed or touched but the row's `stuck_reported_at` (which is no progress). Without
+    a taskboard the log line alone is the report; a failed post is retried on the next call and
+    logs nothing yet. Returns `stuck:<row id>` entries."""
     pending = []
+    policy = leadership.PassPolicy.from_settings(settings)
     async with conn.transaction():
         for row in await handoffs.stuck_rows(conn, settings.handoff_stuck_seconds):
             session = await sessions_repo.get(conn, row.session_id)
@@ -1568,17 +1621,18 @@ async def watchdog(
                     session,
                     (pod or {}).get("pod_name") or str(row.agent_id),
                     (since or row.progress_at).isoformat(),
+                    await _hold(conn, row, policy),
                 )
             )
     out: list[str] = []
-    for row, session, pod, since in pending:
+    for row, session, pod, since, hold in pending:
         if settings.taskboard_available:
             try:
                 key = await _post_user_notice(
                     settings,
                     session,
                     title=handoff_texts.stuck_title(session.slug, pod),
-                    text=handoff_texts.stuck_text(session.slug, pod, row.phase, since),
+                    text=handoff_texts.stuck_text(session.slug, pod, row.phase, since, hold),
                     client_key=f"handoff-stuck-{row.id}",
                     transport=transport,
                 )
@@ -1591,12 +1645,14 @@ async def watchdog(
         async with conn.transaction():
             if not await handoffs.mark_stuck_reported(conn, row.id):
                 continue  # closed or reported meanwhile
+            await _act_on_hold(conn, row, hold)
         log.warning(
-            "handoff_stuck row=%s session=%s phase=%s since=%s",
+            "handoff_stuck row=%s session=%s phase=%s since=%s%s",
             row.id,
             session.slug,
             row.phase,
             since,
+            "" if hold is None else f" hold={hold}",
         )
         out.append(f"stuck:{row.id}")
     return out

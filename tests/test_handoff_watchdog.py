@@ -4,18 +4,20 @@ and the chat_activity pruning that runs with it."""
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import psycopg
 import pytest
-from factories import insert_agent, insert_session
+from factories import insert_agent, insert_session, set_agent_status
 from fakes.fake_taskboard import FakeTaskboard
 from test_handoff_pass import KEY
 
 from agents_orchestrator import handoff_texts
-from agents_orchestrator.db import chat_activity, handoffs
+from agents_orchestrator.db import chat_activity, handoffs, leadership
 from agents_orchestrator.dispatcher import handoff
 from agents_orchestrator.settings import Settings
 
@@ -129,6 +131,67 @@ async def test_stuck_without_taskboard_still_logged_and_marked(pool, dsn, tb, ca
         assert await _run(pool, bare, tb) == [f"stuck:{row.id}"]
     assert any(r.getMessage().startswith("handoff_stuck") for r in caplog.records)
     assert (await _row(pool, agent["id"])).stuck_reported_at is not None
+
+
+async def _stuck_limit_move(pool, *, turn: bool):
+    """A two-agent hive whose leader's `moving` row (with its queued `limit` request) made no
+    progress; the leader in a turn or idle, the peer idle with room."""
+    session = await insert_session(pool, spec={"replicas": 2, "max_replicas": 2})
+    lead, peer = [
+        await insert_agent(pool, session["id"], ordinal=i, ready=True, wrapper_session_id=f"s{i}")
+        for i in range(2)
+    ]
+    for a in (lead, peer):
+        await set_agent_status(pool, a["id"], state="idle")
+    async with pool.connection() as conn:
+        await leadership.leadership_pass(conn, session["id"])
+        request = await leadership.insert_request(
+            conn, session["id"], "handover", lead["id"], None, handoffs.LIMIT_REASON, 1
+        )
+        row = await handoffs.insert(conn, session["id"], lead["id"], "pressure", "moving")
+        await conn.execute(
+            "UPDATE agent_handoffs SET leadership_request_id = %s, progress_at = %s WHERE id = %s",
+            (request, datetime.now(UTC) - OLD, row.id),
+        )
+    if turn:
+        await set_agent_status(pool, lead["id"], state="busy", current_turn_id="t1")
+    return session, lead, row
+
+
+async def _nudges(pool, agent_id) -> list[str]:
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT text FROM messages WHERE target_agent_id = %s AND lane = 'regular' ORDER BY id",
+            (agent_id,),
+        )
+        return [t for (t,) in await cur.fetchall()]
+
+
+async def test_stuck_moving_row_in_a_turn_nudges_its_agent_once(pool, settings, tb, caplog):
+    # decision 1026: the watchdog names why the move is held and nudges the holding agent once
+    _, lead, row = await _stuck_limit_move(pool, turn=True)
+    with caplog.at_level(logging.WARNING, logger="agents_orchestrator.dispatcher.handoff"):
+        assert await _run(pool, settings, tb) == [f"stuck:{row.id}"]
+        assert await _run(pool, settings, tb) == []
+    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("handoff_")]
+    assert line.endswith("hold=not_at_boundary")
+    (task,) = tb.created
+    assert "not_at_boundary" in task["body"]
+    (nudge,) = await _nudges(pool, lead["id"])
+    assert "not_at_boundary" in nudge and "finish your current turn" in nudge.lower()
+
+
+async def test_stuck_moving_row_whose_request_would_apply_reruns_the_pass(pool, settings, tb):
+    session, lead, row = await _stuck_limit_move(pool, turn=False)
+    listener = await psycopg.AsyncConnection.connect(settings.database_url, autocommit=True)
+    try:
+        await listener.execute(f"LISTEN {leadership.CHANNEL}")
+        assert await _run(pool, settings, tb) == [f"stuck:{row.id}"]
+        heard = [n.payload async for n in listener.notifies(timeout=1.0)]
+    finally:
+        await listener.close()
+    assert heard == [json.dumps({"session_id": str(session["id"])})]
+    assert await _nudges(pool, lead["id"]) == []
 
 
 def test_stuck_text_has_no_time_words():
