@@ -409,7 +409,7 @@ class SessionBackup(BaseModel):
     last_transcripts_backup: BackupRun | None
 
 
-CloseKind = Literal["self", "inactivity", "autoclose"]
+CloseKind = Literal["self", "inactivity", "autoclose", "usage"]
 # why the runaway guard parked a session (T-224)
 ParkedReason = Literal["turns", "tokens", "stop_loop"]
 
@@ -813,6 +813,9 @@ Notice = Literal[
     "runaway_parked",
     "handoff_nudge",
     "handoff_escalation",
+    "usage_soft",
+    "usage_hard",
+    "usage_lifted",
 ]
 
 

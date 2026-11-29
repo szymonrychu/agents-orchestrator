@@ -3594,7 +3594,10 @@
                   "autoclose",
                   "runaway_parked",
                   "handoff_nudge",
-                  "handoff_escalation"
+                  "handoff_escalation",
+                  "usage_soft",
+                  "usage_hard",
+                  "usage_lifted"
                 ],
                 "type": "string"
               },
@@ -7118,7 +7121,8 @@
                 "enum": [
                   "self",
                   "inactivity",
-                  "autoclose"
+                  "autoclose",
+                  "usage"
                 ],
                 "type": "string"
               },

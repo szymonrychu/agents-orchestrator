@@ -421,6 +421,10 @@ class Settings(BaseSettings):
     usage_quota_default: int = Field(default=100, ge=1, le=100)
     usage_cache_seconds: float = Field(default=30, ge=1, le=600)
     usage_timeout_seconds: float = Field(default=3, gt=0, le=30)
+    #: Weekly hard limit (S-101): the handoff window of a session at the hard limit, counted from
+    #: the agent's ACK of the hard notice, and how long to wait for that ACK before arming it now.
+    usage_hard_handoff_seconds: int = Field(default=300, ge=60, le=3600)
+    usage_hard_ack_timeout_seconds: int = Field(default=600, ge=60, le=3600)
 
     # Claude credential expiry watch: the readable end instant of the long-lived token (tz-aware,
     # chart claude.credentialExpiresAt), the warn and refuse margins, the taskboard project that

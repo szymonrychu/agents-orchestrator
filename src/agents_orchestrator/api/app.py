@@ -116,7 +116,9 @@ def create_app(  # noqa: PLR0915
             migrate_volumes.startup(app.state.pool, settings), name="volume_migration"
         )
         app.state.volume_migration_task = migration
-        sweeper = asyncio.create_task(autoclose.sweep(app.state.pool, settings), name="autoclose")
+        sweeper = asyncio.create_task(
+            autoclose.sweep(app.state.pool, settings, usage), name="autoclose"
+        )
         app.state.autoclose_task = sweeper
         proposal_sweeper = asyncio.create_task(proposal_sweep.sweep(app), name="proposal_sweep")
         app.state.proposal_sweep_task = proposal_sweeper

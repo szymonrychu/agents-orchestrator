@@ -532,7 +532,8 @@ async def lock_active(conn: psycopg.AsyncConnection, session_id: uuid.UUID) -> S
 
 
 def log_close(session_id: uuid.UUID, *, close_kind: str, reason: str | None, step: str) -> None:
-    """The one structured line of every close step: `step` is ask, request, cancel or discard."""
+    """The one structured line of every close step: `step` is ask, arm, request, cancel or
+    discard."""
     log.info(
         "session close: %s close_kind=%s step=%s reason=%s",
         session_id,
@@ -551,19 +552,20 @@ def log_close(session_id: uuid.UUID, *, close_kind: str, reason: str | None, ste
     )
 
 
-CLOSE_KINDS = ("self", "inactivity", "autoclose")
-# Closes the orchestrator asks for: the agent answers with a self-close, and the fallback discards
-# only once the answer window passed and the session is idle.
-ASKED_CLOSE_KINDS = ("inactivity", "autoclose")
+CLOSE_KINDS = ("self", "inactivity", "autoclose", "usage")
+# Closes the orchestrator asks for: the agent answers with a self-close. The inactivity and
+# autoclose fallback discards only once the answer window passed and the session is idle; a usage
+# close (the weekly hard limit) is forceful once its deadline, armed from the notice ACK, passed.
+ASKED_CLOSE_KINDS = ("inactivity", "autoclose", "usage")
 
 
 async def request_close(
     conn: psycopg.AsyncConnection, session_id: uuid.UUID, reason: str, *, kind: str = "self"
 ) -> CloseOutcome:
     """Record a request to close the session once idle, by its leader (`kind` 'self') or the
-    orchestrator ('inactivity', 'autoclose'). The first request wins: a pending one is returned
-    unchanged (`already`) and its clock is not reset, except that a self-close answers a pending
-    orchestrator ask: it converts it to 'self' (the agent's reason, no deadline) and is not
+    orchestrator ('inactivity', 'autoclose', 'usage'). The first request wins: a pending one is
+    returned unchanged (`already`) and its clock is not reset, except that a self-close answers a
+    pending orchestrator ask: it converts it to 'self' (the agent's reason, no deadline) and is not
     `already`. Raises ValueError for any other `kind`."""
     if kind not in CLOSE_KINDS:
         raise ValueError(f"unknown close kind {kind!r}, expected one of {CLOSE_KINDS}")
@@ -576,7 +578,7 @@ async def request_close(
                 conn,
                 "UPDATE sessions SET close_kind = 'self', close_reason = %s,"
                 " close_deadline_at = NULL WHERE id = %s AND desired = 'active'"
-                " AND close_kind IN ('inactivity', 'autoclose') RETURNING *",
+                " AND close_kind IN ('inactivity', 'autoclose', 'usage') RETURNING *",
                 (reason, session_id),
             )
         else:
@@ -592,9 +594,9 @@ async def request_close(
         return CloseOutcome(rows[0], False)
 
 
-# Clears a pending close of either kind and restarts the quiet clock, so an inactivity close
+# Clears a pending close of any kind and restarts the quiet clock, so an inactivity close
 # does not refire on the next poll.
-_CLEAR_CLOSE = (
+CLEAR_CLOSE = (
     "close_requested_at = NULL, close_reason = NULL, close_kind = NULL,"
     " close_deadline_at = NULL, last_update_at = now()"
 )
@@ -602,14 +604,15 @@ _CLEAR_CLOSE = (
 
 async def cancel_close(conn: psycopg.AsyncConnection, session_id: uuid.UUID) -> Session:
     """Clear a pending close request (the user's "Keep session") and restart the quiet clock;
-    idempotent when none is pending (no write)."""
+    idempotent when none is pending (no write). A usage close is left alone: the session is still
+    at the hard limit, and only the usage sweep lifts it."""
     async with conn.transaction():
         existing = await _lock_active(conn, session_id)
-        if existing.close_requested_at is None:
+        if existing.close_requested_at is None or existing.close_kind == "usage":
             return existing
         rows = await _fetch(
             conn,
-            f"UPDATE sessions SET {_CLEAR_CLOSE} WHERE id = %s AND desired = 'active' RETURNING *",
+            f"UPDATE sessions SET {CLEAR_CLOSE} WHERE id = %s AND desired = 'active' RETURNING *",
             (session_id,),
         )
         await _notify(conn, session_id)
@@ -939,7 +942,7 @@ async def release_inactive_close(conn: psycopg.AsyncConnection) -> list[uuid.UUI
 
     async def release(session_id: uuid.UUID, _: dict[str, Any]) -> str | None:
         cur = await conn.execute(
-            f"UPDATE sessions SET {_CLEAR_CLOSE}"
+            f"UPDATE sessions SET {CLEAR_CLOSE}"
             " WHERE id = %s AND desired = 'active' AND close_kind = 'inactivity'",
             (session_id,),
         )
@@ -1125,7 +1128,9 @@ async def discard_idle(conn: psycopg.AsyncConnection, close_grace_seconds: int) 
     close (inactivity, autoclose) also waits for its answer window (`close_deadline_at`), so a
     busy session is never flipped, however long it stays busy. An inactivity close answered by a
     message or an update is not flipped. A self-close (`close_kind` 'self') is forceful: it flips
-    `close_grace_seconds` after the request regardless of activity, agents, messages or init.
+    `close_grace_seconds` after the request regardless of activity, agents, messages or init. A
+    usage close is forceful too, once its armed `close_deadline_at` passed; unarmed, it never
+    flips.
     Locked and re-checked per candidate (`_sweep_each`): a message or a `cancel_close` committed
     first fails the re-check, and a message arriving after the flip is refused."""
     asked = (
@@ -1135,7 +1140,10 @@ async def discard_idle(conn: psycopg.AsyncConnection, close_grace_seconds: int) 
     predicate = (
         "((s.close_kind = 'self' AND s.desired = 'active'"
         " AND s.close_requested_at + make_interval(secs => %(grace)s::int) <= now())"
-        f" OR (s.close_kind IS DISTINCT FROM 'self' AND ({asked})))"
+        " OR (s.close_kind = 'usage' AND s.desired = 'active'"
+        " AND s.close_deadline_at IS NOT NULL AND s.close_deadline_at <= now())"
+        " OR (s.close_kind IS DISTINCT FROM 'self' AND s.close_kind IS DISTINCT FROM 'usage'"
+        f" AND ({asked})))"
     )
 
     async def flip(session_id: uuid.UUID, row: dict[str, Any]) -> str:
