@@ -97,6 +97,7 @@ _FIXED_DEFAULTS: dict[str, Any] = {"replicas": 1, "static": False, "workdir": "w
 _QUOTA_PATHS: tuple[tuple[str, str], ...] = (
     ("usage_quota", "five_hour_pct"),
     ("usage_quota", "seven_day_pct"),
+    ("usage_quota", "seven_day_soft_pct"),
 )
 _INACTIVITY_PATHS: tuple[tuple[str, str], ...] = (
     ("inactivity", "reminder_seconds"),
@@ -315,7 +316,8 @@ def tighten_changes(
 ) -> list[str]:
     """The limit paths whose effective value got looser from `stored` to `new` (sorted):
     `usage_quota.five_hour_pct` and `.seven_day_pct` (unset is `quota_default`, higher is
-    looser), `inactivity.reminder_seconds` and `.close_seconds` (unset is the default, 0 is
+    looser) and `.seven_day_soft_pct` (unset is off, the loosest), `inactivity.reminder_seconds`
+    and `.close_seconds` (unset is the default, 0 is
     off and so infinite, longer is looser), `autoclose_after_seconds` (unset is never, so
     clearing or raising is looser) and `resources.requests.*` / `resources.limits.*` (see
     `_resource_changes`) and `docker_cpu` / `docker_memory` / `docker_storage` (unset is the
@@ -326,6 +328,8 @@ def tighten_changes(
     defaults = {
         "five_hour_pct": quota_default,
         "seven_day_pct": quota_default,
+        # no soft limit is the loosest value: above any percentage
+        "seven_day_soft_pct": 101,
         "reminder_seconds": reminder_default,
         "close_seconds": close_default,
     }

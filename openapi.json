@@ -7432,6 +7432,16 @@
           "summary": {
             "$ref": "#/components/schemas/SessionSummary"
           },
+          "usage_state": {
+            "default": "ok",
+            "enum": [
+              "ok",
+              "soft",
+              "hard"
+            ],
+            "title": "Usage State",
+            "type": "string"
+          },
           "vault": {
             "additionalProperties": {
               "$ref": "#/components/schemas/VaultPinView"
@@ -7786,7 +7796,7 @@
       },
       "UsageQuota": {
         "additionalProperties": false,
-        "description": "Per-preset ceilings, in percent of the account's usage windows, below the default\n(`ORCH_USAGE_QUOTA_DEFAULT`) at which starting or growing a session is refused. A metric\nleft unset uses the default.",
+        "description": "Per-preset ceilings, in percent of the account's usage windows, below the default\n(`ORCH_USAGE_QUOTA_DEFAULT`) at which starting or growing a session is refused. A metric\nleft unset uses the default. `seven_day_soft_pct` is the weekly soft limit: at or above it no\nsession of the preset starts or scales up (409 `usage_soft_quota`); unset means no soft\nlimit.",
         "properties": {
           "five_hour_pct": {
             "anyOf": [
@@ -7813,9 +7823,81 @@
               }
             ],
             "title": "Seven Day Pct"
+          },
+          "seven_day_soft_pct": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seven Day Soft Pct"
           }
         },
         "title": "UsageQuota",
+        "type": "object"
+      },
+      "UsageSessionView": {
+        "description": "One session's effective usage limits and state (`seven_day_pct` falls back to the deploy\ndefault quota).",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "preset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset"
+          },
+          "seven_day_hard_pct": {
+            "title": "Seven Day Hard Pct",
+            "type": "integer"
+          },
+          "seven_day_soft_pct": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seven Day Soft Pct"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "usage_state": {
+            "enum": [
+              "ok",
+              "soft",
+              "hard"
+            ],
+            "title": "Usage State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "slug",
+          "preset",
+          "seven_day_soft_pct",
+          "seven_day_hard_pct",
+          "usage_state"
+        ],
+        "title": "UsageSessionView",
         "type": "object"
       },
       "UsageView": {
@@ -7838,6 +7920,14 @@
                 "type": "null"
               }
             ]
+          },
+          "sessions": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/UsageSessionView"
+            },
+            "title": "Sessions",
+            "type": "array"
           },
           "seven_day": {
             "anyOf": [
@@ -15509,7 +15599,7 @@
     },
     "/agent/v1/admin/sessions/{slug}/scale": {
       "post": {
-        "description": "Set spec.replicas of a manageable session in place; the caller's own session is refused\n(422 `own_session`). A scale-up inside the credential refuse margin is 409\n`credential_expiring`, over the usage quota 409 `usage_quota`: those checks read\non its own connection and fails open, like the main port's, so it runs between a short\nread of the target and the transaction (never while a connection is held). No kube call.",
+        "description": "Set spec.replicas of a manageable session in place; the caller's own session is refused\n(422 `own_session`). A scale-up inside the credential refuse margin is 409\n`credential_expiring`, over the usage quota 409 `usage_quota`, at the weekly soft limit 409\n`usage_soft_quota`: those checks read\non its own connection and fails open, like the main port's, so it runs between a short\nread of the target and the transaction (never while a connection is held). No kube call.",
         "operationId": "scale_session_agent_v1_admin_sessions__slug__scale_post",
         "parameters": [
           {
@@ -15582,7 +15672,7 @@
             "description": "not_found: no session has that slug"
           },
           "409": {
-            "description": "credential_expiring, usage_quota, static_session, leader_would_leave or session_deleting"
+            "description": "credential_expiring, usage_quota, usage_soft_quota, static_session, leader_would_leave or session_deleting"
           },
           "422": {
             "description": "out_of_range: replicas outside 1..max_replicas; own_session: the caller's own session"
@@ -15855,7 +15945,7 @@
     },
     "/agent/v1/admin/usage": {
       "get": {
-        "description": "The account's five_hour and seven_day windows, read-only, from the same cached\n`UsageSource` the usage gate reads. An unconfigured or unreachable usage service answers\n200 with `available` false and null windows: the gate allows then, and so does this.",
+        "description": "The account's five_hour and seven_day windows, read-only, from the same cached\n`UsageSource` the usage gate reads, and `sessions`: the effective weekly limits and\n`usage_state` of the sessions the caller may list. An unconfigured or unreachable usage\nservice answers 200 with `available` false and null windows: the gate allows then, and so\ndoes this.",
         "operationId": "get_usage_agent_v1_admin_usage_get",
         "parameters": [
           {
@@ -19526,7 +19616,7 @@
     },
     "/agent/v1/scale": {
       "post": {
-        "description": "A scale-up inside the credential refuse margin is refused 409 `credential_expiring`, over\nthe usage quota 409 `usage_quota`, but only for the leader: a non-leader is always answered\n403 `not_leader`.",
+        "description": "A scale-up inside the credential refuse margin is refused 409 `credential_expiring`, over\nthe usage quota 409 `usage_quota`, at the weekly soft limit 409 `usage_soft_quota`, but only\nfor the leader: a non-leader is always answered\n403 `not_leader`.",
         "operationId": "scale_agent_v1_scale_post",
         "parameters": [
           {
@@ -24469,7 +24559,7 @@
     },
     "/api/v1/sessions/{session_id}/scale": {
       "post": {
-        "description": "Set spec.replicas in place (no caller agent: the public route has no leader check).\nA scale-up over the usage quota is refused 409 `usage_quota`.",
+        "description": "Set spec.replicas in place (no caller agent: the public route has no leader check).\nA scale-up over the usage quota is refused 409 `usage_quota`, at the weekly soft limit\n409 `usage_soft_quota`.",
         "operationId": "scale_session_api_v1_sessions__session_id__scale_post",
         "parameters": [
           {

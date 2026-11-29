@@ -1,5 +1,6 @@
-"""The hard usage gate: where the account's usage stands (`UsageSource`) and whether a start
-or scale-up must be refused (`breach`, raised as `refusal` by `check` and `enforce`).
+"""The usage gate: where the account's usage stands (`UsageSource`) and whether a start or
+scale-up must be refused (`gate`, raised as `refusal` by `check` and `enforce`): a hard breach
+on either window (409 `usage_quota`), or the weekly soft limit (409 `usage_soft_quota`).
 
 The usage service (agents-usage) answers `GET /usage/v1/current`. Missing or reset data never
 gates: an unreachable service, a timeout, a bad answer, an absent window or a window that has
@@ -16,12 +17,13 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictFloat, StrictInt, ValidationError
 
 from agents_orchestrator.api.errors import ApiError
-from agents_orchestrator.spec import UsageQuota
+from agents_orchestrator.spec import UsageQuota, UsageState
 
 log = logging.getLogger(__name__)
 
@@ -48,46 +50,94 @@ class Breach:
     limit: int
     resets_at: datetime
     stale: bool = False
+    code: Literal["usage_quota", "usage_soft_quota"] = "usage_quota"
 
 
-def breach(
+def _hard_breaches(
     windows: dict[str, UsageWindow] | None,
     quota: UsageQuota | None,
     default_pct: int,
     now: datetime,
-) -> Breach | None:
-    """The breach to report, or None when a start may proceed.
+) -> list[Breach]:
+    """The hard breaches, one per breached metric.
 
     A metric gates when its window exists, has not reset yet and `percent >= limit` (`>=`, so
     the default 100 gates at the real limit). A stale reading gates too (agents go quiet at
     quota, so the newest reading is old exactly then, and usage only grows until reset); the
-    breach says so in `stale`. The limit is the
-    quota's value for that metric, else `default_pct`. With several breaches the one with the
-    latest `resets_at` is reported: that is when a start can succeed.
+    breach says so in `stale`. The limit is the quota's value for that metric, else
+    `default_pct`.
     """
-    if not windows:
-        return None
     found: list[Breach] = []
     for metric in GATED_METRICS:
-        window = windows.get(metric)
+        window = (windows or {}).get(metric)
         if window is None or window.resets_at <= now:
             continue
         limit = getattr(quota, f"{metric}_pct", None) if quota is not None else None
         limit = default_pct if limit is None else limit
         if window.percent >= limit:
             found.append(Breach(metric, window.percent, limit, window.resets_at, window.stale))
+    return found
+
+
+def _soft_breach(
+    windows: dict[str, UsageWindow] | None,
+    quota: UsageQuota | None,
+    now: datetime,
+) -> Breach | None:
+    """The weekly soft breach: `seven_day` at or above `seven_day_soft_pct`. No soft limit
+    unless the spec sets one; there is no five-hour soft limit."""
+    soft = quota.seven_day_soft_pct if quota is not None else None
+    window = (windows or {}).get("seven_day")
+    if soft is None or window is None or window.resets_at <= now or window.percent < soft:
+        return None
+    return Breach(
+        "seven_day", window.percent, soft, window.resets_at, window.stale, "usage_soft_quota"
+    )
+
+
+def gate(
+    windows: dict[str, UsageWindow] | None,
+    quota: UsageQuota | None,
+    default_pct: int,
+    now: datetime,
+) -> Breach | None:
+    """The breach to report, or None when a start may proceed. With several breaches (hard on
+    either metric, soft on `seven_day`) the one with the latest `resets_at` is reported, with
+    its own code: that is when a start can succeed. A tie reports the hard one."""
+    found = _hard_breaches(windows, quota, default_pct, now)
+    soft = _soft_breach(windows, quota, now)
+    if soft is not None:
+        found.append(soft)
     return max(found, key=lambda b: b.resets_at, default=None)
 
 
+def usage_state(
+    windows: dict[str, UsageWindow] | None,
+    quota: UsageQuota | None,
+    default_pct: int,
+    now: datetime,
+) -> UsageState | None:
+    """Where the session stands against the weekly limits (`seven_day` only; a five-hour breach
+    never changes it); None when the usage is unknown."""
+    if not windows:
+        return None
+    weekly = {"seven_day": windows["seven_day"]} if "seven_day" in windows else {}
+    hard = _hard_breaches(weekly, quota, default_pct, now)
+    if hard:
+        return "hard"
+    return "soft" if _soft_breach(weekly, quota, now) else "ok"
+
+
 def refusal(b: Breach, now: datetime) -> ApiError:
-    """409 `usage_quota` with the breach as `usage` (`stale` true for an old reading) and the
+    """409 `b.code` with the breach as `usage` (`stale` true for an old reading) and the
     seconds until it resets, at least 1, as `retry_after` (body and `Retry-After` header)."""
     resets_at = b.resets_at.isoformat()
     reading = " (stale reading, a lower bound)" if b.stale else ""
+    kind = "soft limit" if b.code == "usage_soft_quota" else "quota"
     return ApiError(
         409,
-        "usage_quota",
-        f"{b.metric} usage {b.percent:g}%{reading} is at or above the quota {b.limit}% "
+        b.code,
+        f"{b.metric} usage {b.percent:g}%{reading} is at or above the {kind} {b.limit}% "
         f"until {resets_at}",
         retry_after=max(1, math.ceil((b.resets_at - now).total_seconds())),
         extra={
@@ -109,7 +159,7 @@ def check(
     now: datetime,
 ) -> None:
     """Raise the refusal when the windows breach the quota; return otherwise."""
-    found = breach(windows, quota, default_pct, now)
+    found = gate(windows, quota, default_pct, now)
     if found is not None:
         raise refusal(found, now)
 

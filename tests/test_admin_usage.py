@@ -48,7 +48,9 @@ async def test_unavailable_service_answers_not_available(pool, dsn):
     async with client_for(app, boss.leader_ip) as http:
         r = await http.get(USAGE, headers=headers(boss.id))
     assert r.status_code == 200, r.text
-    assert r.json() == {
+    body = r.json()
+    assert [c["slug"] for c in body.pop("sessions")] == ["u-down"]
+    assert body == {
         "configured": True,
         "available": False,
         "source": "agents-usage",
