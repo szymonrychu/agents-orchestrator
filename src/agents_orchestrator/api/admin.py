@@ -24,6 +24,7 @@ for anyone else, a member pod of a superleader session included (decision 919).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -32,9 +33,11 @@ from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
+import psycopg
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.exceptions import HTTPException, RequestValidationError
 from fastapi.routing import APIRoute
+from psycopg.rows import dict_row
 from pydantic import BaseModel
 from starlette.responses import Response as StarletteResponse
 
@@ -1053,8 +1056,8 @@ async def set_session_labels(
         403: WRITE_FORBIDDEN,
         404: SESSION_NOT_FOUND,
         409: {
-            "description": "credential_expiring, usage_quota, static_session, leader_would_leave"
-            " or session_deleting"
+            "description": "credential_expiring, usage_quota, usage_soft_quota, static_session,"
+            " leader_would_leave or session_deleting"
         },
         422: {
             "description": "out_of_range: replicas outside 1..max_replicas; "
@@ -1072,7 +1075,8 @@ async def scale_session(
 ) -> schemas.ScaleResult:
     """Set spec.replicas of a manageable session in place; the caller's own session is refused
     (422 `own_session`). A scale-up inside the credential refuse margin is 409
-    `credential_expiring`, over the usage quota 409 `usage_quota`: those checks read
+    `credential_expiring`, over the usage quota 409 `usage_quota`, at the weekly soft limit 409
+    `usage_soft_quota`: those checks read
     on its own connection and fails open, like the main port's, so it runs between a short
     read of the target and the transaction (never while a connection is held). No kube call."""
     _, caller = caller_of(request)
@@ -1154,18 +1158,36 @@ async def cancel_session_message(
 # ---------------------------------------------------------------- usage
 
 
-def _usage_session_view(
-    session: sessions_repo.Session, settings: Settings
-) -> schemas.UsageSessionView:
-    quota = session.spec.usage_quota or UsageQuota()
-    return schemas.UsageSessionView(
-        id=session.id,
-        slug=session.slug,
-        preset=session.preset_name,
-        seven_day_soft_pct=quota.seven_day_soft_pct,
-        seven_day_hard_pct=quota.seven_day_pct or settings.usage_quota_default,
-        usage_state=session.usage_state,
-    )
+async def _usage_session_views(
+    conn: psycopg.AsyncConnection, projects: tuple[str, ...] | None, settings: Settings
+) -> list[schemas.UsageSessionView]:
+    """The usage view of the sessions belonging (home or extra) to any of `projects` (None: all),
+    from a narrow read of the columns shown, not the whole row and spec."""
+    where, params = "", ()
+    if projects is not None:
+        where = " WHERE project = ANY(%s) OR extra_projects && %s::text[]"
+        params = (list(projects), list(projects))
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT id, slug, preset_name, spec->'usage_quota' AS usage_quota, usage_state "
+            f"FROM sessions{where} ORDER BY created_at, slug",
+            params,
+        )
+        rows = await cur.fetchall()
+    out = []
+    for row in rows:
+        quota = UsageQuota.model_validate(row["usage_quota"] or {})
+        out.append(
+            schemas.UsageSessionView(
+                id=row["id"],
+                slug=row["slug"],
+                preset=row["preset_name"],
+                seven_day_soft_pct=quota.seven_day_soft_pct,
+                seven_day_hard_pct=quota.seven_day_pct or settings.usage_quota_default,
+                usage_state=row["usage_state"],
+            )
+        )
+    return out
 
 
 # leader gate: the current window (decision 934); history and sessions stay superleader
@@ -1176,7 +1198,14 @@ async def get_usage(request: Request, pool: Pool, settings: Cfg, usage: Usage) -
     `usage_state` of the sessions the caller may list. An unconfigured or unreachable usage
     service answers 200 with `available` false and null windows: the gate allows then, and so
     does this."""
-    windows = await usage.current() if usage is not None else None
+
+    async def read_sessions() -> list[schemas.UsageSessionView]:
+        async with pool.connection() as conn:
+            return await _usage_session_views(conn, caller_projects(request), settings)
+
+    windows, session_views = await asyncio.gather(
+        usage.current() if usage is not None else asyncio.sleep(0, None), read_sessions()
+    )
     windows = windows or {}
 
     def view(metric: str) -> schemas.UsageWindowView | None:
@@ -1193,8 +1222,6 @@ async def get_usage(request: Request, pool: Pool, settings: Cfg, usage: Usage) -
 
     five, seven = view("five_hour"), view("seven_day")
     seen = [w.observed_at for w in (five, seven) if w is not None and w.observed_at]
-    async with pool.connection() as conn:
-        found = await sessions_repo.list_sessions(conn, projects=caller_projects(request))
     return schemas.UsageView(
         configured=usage is not None,
         available=bool(windows),
@@ -1202,5 +1229,5 @@ async def get_usage(request: Request, pool: Pool, settings: Cfg, usage: Usage) -
         updated_at=max(seen, default=None),
         five_hour=five,
         seven_day=seven,
-        sessions=[_usage_session_view(c, settings) for c in found],
+        sessions=session_views,
     )

@@ -134,3 +134,27 @@ async def test_admin_usage_leader_sees_only_its_projects(pool, dsn):
         r = await http.get(USAGE, headers=headers(mine.id))
     assert r.status_code == 200, r.text
     assert [s["slug"] for s in r.json()["sessions"]] == ["u-mine"]
+
+
+def test_unchanged_soft_below_lowered_default_is_exempt() -> None:
+    """A stored soft limit the lowered ORCH_USAGE_QUOTA_DEFAULT has overtaken does not break
+    an unrelated edit; changing it, or adding it, is still validated."""
+    from agents_orchestrator.settings import Settings
+    from agents_orchestrator.spec import SessionSpec, SpecInvalid, UsageQuota, validate_spec
+
+    lowered = Settings(database_url="postgresql://u:p@h/db", usage_quota_default=80)
+    stored = SessionSpec(usage_quota=UsageQuota(seven_day_soft_pct=90))
+    validate_spec(
+        SessionSpec(usage_quota=UsageQuota(seven_day_soft_pct=90)), lowered, stored=stored
+    )
+    for new in (
+        SessionSpec(usage_quota=UsageQuota(seven_day_soft_pct=85)),
+        SessionSpec(usage_quota=UsageQuota(seven_day_soft_pct=90)),
+    ):
+        for old in (
+            None,
+            SessionSpec(),
+            SessionSpec(usage_quota=UsageQuota(seven_day_soft_pct=70)),
+        ):
+            with pytest.raises(SpecInvalid):
+                validate_spec(new, lowered, stored=old)

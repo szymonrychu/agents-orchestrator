@@ -420,7 +420,8 @@ async def create(  # noqa: C901, PLR0912
     that created it through the admin routes. `usage` is the usage gate's source (None: gate
     off), keyword-only with no default so no caller can skip the gate: the usage is read before
     the create lock (no network I/O under it) and judged against the resolved spec's quota
-    inside the transaction, so a refusal (409 `usage_quota`) rolls the insert back.
+    inside the transaction, so a refusal (409 `usage_quota` or `usage_soft_quota`) rolls the insert
+    back.
 
     A preset with vault refs is pinned through the vault first (`vault`, also before and outside
     the create lock): the session id is generated here and given to the row, the pins land in
@@ -1055,7 +1056,8 @@ async def gate_scale_up(
     caller_agent_id: uuid.UUID | None = None,
 ) -> None:
     """Refuse a scale-up inside the credential refuse margin (409 `credential_expiring`), then
-    over the usage quota (409 `usage_quota`), from the session's own snapshotted quota. The
+    over the usage quota (409 `usage_quota`) or the weekly soft limit (409 `usage_soft_quota`),
+    from the session's own snapshotted quota. The
     credential check runs with the usage gate off too. Scale-down and an unchanged count are
     never gated, nor is the usage check run when the gate is off;
     nor is a count `set_replicas` refuses on its own (missing, deleting, static, out of range),
@@ -1103,7 +1105,8 @@ async def scale_session(
     session_id: uuid.UUID, body: schemas.ScaleRequest, pool: Pool, settings: Cfg, usage: Usage
 ) -> schemas.ScaleResult:
     """Set spec.replicas in place (no caller agent: the public route has no leader check).
-    A scale-up over the usage quota is refused 409 `usage_quota`."""
+    A scale-up over the usage quota is refused 409 `usage_quota`, at the weekly soft limit
+    409 `usage_soft_quota`."""
     await gate_scale_up(pool, usage, settings, session_id, body.replicas)
     async with pool.connection() as conn:
         return await scale(conn, session_id, body.replicas)

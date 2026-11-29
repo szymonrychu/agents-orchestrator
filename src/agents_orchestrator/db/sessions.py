@@ -29,6 +29,7 @@ from agents_orchestrator.inactivity import (
 from agents_orchestrator.runaway import NOTICE_PARKED, AgentWindow, Breach
 from agents_orchestrator.spec import (
     SessionSpec,
+    UsageState,
     load_stored_spec,
     validate_slug,
     without_legacy_backup,
@@ -113,7 +114,7 @@ class Session:
     park_notified_at: datetime | None = None
     guard_reset_at: datetime | None = None
     # where the session stands against the weekly usage limits: ok, soft or hard
-    usage_state: str = "ok"
+    usage_state: UsageState = "ok"
 
     @property
     def projects(self) -> tuple[str, ...]:

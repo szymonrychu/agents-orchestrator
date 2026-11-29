@@ -15599,7 +15599,7 @@
     },
     "/agent/v1/admin/sessions/{slug}/scale": {
       "post": {
-        "description": "Set spec.replicas of a manageable session in place; the caller's own session is refused\n(422 `own_session`). A scale-up inside the credential refuse margin is 409\n`credential_expiring`, over the usage quota 409 `usage_quota`: those checks read\non its own connection and fails open, like the main port's, so it runs between a short\nread of the target and the transaction (never while a connection is held). No kube call.",
+        "description": "Set spec.replicas of a manageable session in place; the caller's own session is refused\n(422 `own_session`). A scale-up inside the credential refuse margin is 409\n`credential_expiring`, over the usage quota 409 `usage_quota`, at the weekly soft limit 409\n`usage_soft_quota`: those checks read\non its own connection and fails open, like the main port's, so it runs between a short\nread of the target and the transaction (never while a connection is held). No kube call.",
         "operationId": "scale_session_agent_v1_admin_sessions__slug__scale_post",
         "parameters": [
           {
@@ -15672,7 +15672,7 @@
             "description": "not_found: no session has that slug"
           },
           "409": {
-            "description": "credential_expiring, usage_quota, static_session, leader_would_leave or session_deleting"
+            "description": "credential_expiring, usage_quota, usage_soft_quota, static_session, leader_would_leave or session_deleting"
           },
           "422": {
             "description": "out_of_range: replicas outside 1..max_replicas; own_session: the caller's own session"
@@ -19616,7 +19616,7 @@
     },
     "/agent/v1/scale": {
       "post": {
-        "description": "A scale-up inside the credential refuse margin is refused 409 `credential_expiring`, over\nthe usage quota 409 `usage_quota`, but only for the leader: a non-leader is always answered\n403 `not_leader`.",
+        "description": "A scale-up inside the credential refuse margin is refused 409 `credential_expiring`, over\nthe usage quota 409 `usage_quota`, at the weekly soft limit 409 `usage_soft_quota`, but only\nfor the leader: a non-leader is always answered\n403 `not_leader`.",
         "operationId": "scale_agent_v1_scale_post",
         "parameters": [
           {
@@ -24559,7 +24559,7 @@
     },
     "/api/v1/sessions/{session_id}/scale": {
       "post": {
-        "description": "Set spec.replicas in place (no caller agent: the public route has no leader check).\nA scale-up over the usage quota is refused 409 `usage_quota`.",
+        "description": "Set spec.replicas in place (no caller agent: the public route has no leader check).\nA scale-up over the usage quota is refused 409 `usage_quota`, at the weekly soft limit\n409 `usage_soft_quota`.",
         "operationId": "scale_session_api_v1_sessions__session_id__scale_post",
         "parameters": [
           {

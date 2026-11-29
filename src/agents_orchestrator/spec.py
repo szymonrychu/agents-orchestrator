@@ -680,6 +680,10 @@ def _volume_problems(spec: SessionSpec, max_per_preset: int) -> list[str]:
     return errors
 
 
+#: Where a session stands against the account's weekly usage limits (`sessions.usage_state`).
+UsageState = Literal["ok", "soft", "hard"]
+
+
 class UsageQuota(_Strict):
     """Per-preset ceilings, in percent of the account's usage windows, below the default
     (`ORCH_USAGE_QUOTA_DEFAULT`) at which starting or growing a session is refused. A metric
@@ -1089,7 +1093,8 @@ def validate_spec(spec: SessionSpec, settings: Settings, stored: SessionSpec | N
     """Validate a spec.
 
     `stored` stays for the preset PUT: a model, effort or image that has since left the settings
-    lists, and a kube_cluster_access, kube_namespace_access or docker whose setting has
+    lists, a seven_day_soft_pct that the lowered default quota has since overtaken, and a
+    kube_cluster_access, kube_namespace_access or docker whose setting has
     since been unset, is accepted only when unchanged from the stored preset spec. Scheduling a
     session passes no `stored` and validates fully.
     """
@@ -1109,6 +1114,11 @@ def validate_spec(spec: SessionSpec, settings: Settings, stored: SessionSpec | N
         and quota.seven_day_soft_pct is not None
         and quota.seven_day_pct is None
         and quota.seven_day_soft_pct >= settings.usage_quota_default
+        and (
+            stored is None
+            or stored.usage_quota is None
+            or quota.seven_day_soft_pct != stored.usage_quota.seven_day_soft_pct
+        )
     ):
         errors.append(
             "usage_quota.seven_day_soft_pct: must be lower than the effective seven_day_pct "

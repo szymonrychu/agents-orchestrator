@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
-from agents_orchestrator.api.errors import ApiError
+from agents_orchestrator.api.errors import ApiError, error_response
 from agents_orchestrator.api.usage_gate import (
     GATED_METRICS,
     Breach,
@@ -156,7 +156,8 @@ def test_gate_refuses_by_level(windows, quota, code, metric, limit):
         ({"seven_day": W(100.0)}, "hard"),
         ({"seven_day": W(95.0, stale=True)}, "soft"),
         ({"seven_day": W(95.0, hours=0)}, "ok"),
-        ({"five_hour": W(100.0)}, "hard"),
+        ({"five_hour": W(100.0)}, "ok"),
+        ({"five_hour": W(100.0), "seven_day": W(50.0)}, "ok"),
     ],
 )
 def test_usage_state(windows, expected):
@@ -175,6 +176,23 @@ def test_soft_refusal_body():
         "stale": False,
     }
     assert err.retry_after == 24 * 3600
+    response = error_response(
+        err.status, err.code, err.message, retry_after=err.retry_after, extra=err.extra
+    )
+    assert response.headers["Retry-After"] == str(err.retry_after)
+
+
+def test_gate_reports_latest_reset_among_breaches():
+    windows = {"five_hour": W(100.0, hours=2), "seven_day": W(95.0, hours=120)}
+    got = gate(windows, Q(90, 100), 100, NOW)
+    assert got.code == "usage_soft_quota"
+    assert got.metric == "seven_day"
+    assert refusal(got, NOW).retry_after == 120 * 3600
+
+
+def test_gate_reports_hard_when_it_resets_last():
+    windows = {"five_hour": W(100.0, hours=2), "seven_day": W(100.0, hours=120)}
+    assert gate(windows, Q(90, 100), 100, NOW).code == "usage_quota"
 
 
 # --- UsageSource ---------------------------------------------------------------------------
