@@ -20,12 +20,6 @@ log = logging.getLogger(__name__)
 
 NOTICE_SESSION_CLOSED = "session_closed"
 
-# Incoming session messages (not notices) the leader has not marked handled yet.
-UNHANDLED = (
-    "FROM messages WHERE session_id = %s AND sender_session_id IS NOT NULL AND channel = 'session'"
-    " AND notice IS NULL AND handled_at IS NULL AND status <> 'cancelled'"
-)
-
 
 @dataclass(frozen=True)
 class RelayMark:
@@ -126,20 +120,46 @@ class Unhandled:
 async def unhandled_inbound(
     conn: psycopg.AsyncConnection, session_id: uuid.UUID
 ) -> list[Unhandled]:
-    """The unhandled incoming session messages of `session_id`, oldest first.
+    """The unhandled incoming session messages `session_id` received, oldest first: the self_close
+    guard's set and the close notices' set, narrower than the leader state's list.
 
-    Project room fan-out rows are left out (a broadcast nobody is expected to answer), and so are
-    messages whose sender session is gone or being discarded: a session send to it is refused, so
-    its `handled` mark could never be sent and the session could never close."""
+    Only messages that reached the agent (`sent`, or with a delivery ACK) count; one still queued,
+    dispatching or failed was never seen. Project room fan-out rows are left out (a broadcast
+    nobody is expected to answer), and so are messages whose sender session is gone or being
+    discarded (a session send to it is refused, so its `handled` mark could never be sent) and
+    messages a queued or sending session envelope of this session already marks `handled`.
+    `from_slug` falls back to the sender's current slug when the row has none."""
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
-            f"SELECT id, sender_slug, sender_session_id {UNHANDLED} AND project_post_id IS NULL"
-            " AND sender_session_id IN (SELECT id FROM sessions WHERE desired = 'active')"
-            " ORDER BY id",
-            (session_id,),
+            "SELECT m.id, coalesce(m.sender_slug, s.slug) AS from_slug, m.sender_session_id"
+            " FROM messages m JOIN sessions s ON s.id = m.sender_session_id"
+            " WHERE m.session_id = %(id)s AND m.channel = 'session' AND m.notice IS NULL"
+            " AND m.handled_at IS NULL AND m.project_post_id IS NULL AND s.desired = 'active'"
+            " AND (m.status = 'sent' OR (m.status <> 'cancelled' AND m.delivered_at IS NOT NULL))"
+            " AND NOT EXISTS (SELECT 1 FROM envelope_outbox o WHERE o.session_id = %(id)s"
+            " AND o.kind = 'session' AND o.status IN ('queued', 'sending')"
+            " AND m.id = ANY(o.handled))"
+            " ORDER BY m.id",
+            {"id": session_id},
         )
         rows = await cur.fetchall()
-    return [Unhandled(r["id"], r["sender_slug"] or "", r["sender_session_id"]) for r in rows]
+    return [Unhandled(r["id"], r["from_slug"], r["sender_session_id"]) for r in rows]
+
+
+async def not_inbound(
+    conn: psycopg.AsyncConnection, session_id: uuid.UUID, ids: Sequence[int]
+) -> list[int]:
+    """The ids among `ids` that are not incoming session messages of `session_id`, ascending."""
+    if not ids:
+        return []
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT id FROM messages WHERE session_id = %s AND id = ANY(%s)"
+            " AND sender_session_id IS NOT NULL AND channel = 'session' AND notice IS NULL",
+            (session_id, list(ids)),
+        )
+        own = {row[0] for row in await cur.fetchall()}
+    return sorted(set(ids) - own)
 
 
 async def notify_closed(conn: psycopg.AsyncConnection, requester: uuid.UUID, text: str) -> None:
@@ -168,18 +188,3 @@ async def notify_unanswered(
             )
         except Exception:
             log.exception("session_closed notice to %s about %s failed", sender, slug)
-
-
-async def turn_requesters(
-    conn: psycopg.AsyncConnection, session_id: uuid.UUID, turn_id: str | None
-) -> list[uuid.UUID]:
-    """The sessions whose messages the turn `turn_id` of `session_id` was answering."""
-    if turn_id is None:
-        return []
-    async with conn.cursor() as cur:
-        await cur.execute(
-            "SELECT DISTINCT sender_session_id FROM messages WHERE session_id = %s AND turn_id = %s"
-            " AND sender_session_id IS NOT NULL AND channel = 'session'",
-            (session_id, turn_id),
-        )
-        return [row[0] for row in await cur.fetchall()]

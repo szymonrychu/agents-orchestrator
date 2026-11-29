@@ -123,7 +123,7 @@ async def test_force_discard_of_a_session_stuck_in_deleting_completes(pool, dsn,
     assert await env.get(c.id) is not None and len(calls) == 1
 
     async with env.pool.connection() as conn:
-        forced = await sessions.request_delete(conn, c.id, force=True)
+        forced, _ = await sessions.request_delete(conn, c.id, force=True)
     assert forced.discard_forced_at is not None
     await env.rec.reconcile_once()
 
@@ -141,7 +141,7 @@ async def test_force_on_an_active_session_flips_it_and_abandons_the_hook_unrun(p
     url_hooks(env)
     env.rec.hook_transport = refused(calls)
     async with env.pool.connection() as conn:
-        forced = await sessions.request_delete(conn, c.id, force=True)
+        forced, _ = await sessions.request_delete(conn, c.id, force=True)
     assert forced.desired == "deleting" and forced.generation == c.generation + 1
     await env.rec.reconcile_once()
     assert calls == []

@@ -775,7 +775,7 @@ def _discard_forbidden(reason: str, message: str) -> ApiError:
 
 async def _leader_discard(
     conn, slug: str, caller: sessions_repo.Session, settings: Settings
-) -> schemas.SessionView:
+) -> sessions_api.Discarded:
     """A regular leader's discard (decision 942), checked and flipped under the target's row
     lock: the target is in the caller's projects (home or extra, read live; an unknown slug
     answers alike), not a superleader session, not the caller's own, and runs no work (no turn,
@@ -810,14 +810,16 @@ async def discard_session(
     force = sessions_api.force_flag(request, allowed=superleader)
     async with pool.connection() as conn:
         if not superleader:
-            return ack.session_ack(await _leader_discard(conn, slug, caller, settings))
-        target = await _writable_target(conn, slug, caller)
-        if target.id == caller.id:
-            raise ApiError(422, "own_session", "a session cannot discard itself")
-        view = await sessions_api.discard(
-            conn, target.id, settings, force=force, by=f"session {caller.slug}"
-        )
-        return ack.session_ack(view)
+            done = await _leader_discard(conn, slug, caller, settings)
+        else:
+            target = await _writable_target(conn, slug, caller)
+            if target.id == caller.id:
+                raise ApiError(422, "own_session", "a session cannot discard itself")
+            done = await sessions_api.discard(
+                conn, target.id, settings, force=force, by=f"session {caller.slug}"
+            )
+        await done.tell(conn)  # after _leader_discard's transaction committed
+        return ack.session_ack(done.view)
 
 
 # ---------------------------------------------------------------- restart: O8

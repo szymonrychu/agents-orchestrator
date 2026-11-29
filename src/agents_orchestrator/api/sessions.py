@@ -22,7 +22,7 @@ from agents_orchestrator.api.usage_gate import UsageSource
 from agents_orchestrator.api.vault_client import Pin, VaultClient
 from agents_orchestrator.cache.save_rule import transcripts_run, transcripts_skip
 from agents_orchestrator.db import agents as agents_repo
-from agents_orchestrator.db import leadership, presets, projects, queue, views
+from agents_orchestrator.db import leadership, presets, projects, queue, session_messaging, views
 from agents_orchestrator.db import sessions as repo
 from agents_orchestrator.labels import normalize_labels
 from agents_orchestrator.settings import Settings
@@ -787,18 +787,30 @@ async def verify_agent_token(
     return schemas.AgentTokenVerified(session_id=session_id)
 
 
+@dataclass(frozen=True)
+class Discarded:
+    view: schemas.SessionView
+    unanswered: list[session_messaging.Unhandled]
+
+    async def tell(self, conn) -> None:
+        """Queue the unanswered senders' `session_closed` notices (decision 1027). Call it only
+        after the outermost transaction holding the discard committed (`repo.request_delete`)."""
+        await session_messaging.notify_unanswered(conn, self.view.slug, self.unanswered)
+
+
 async def discard(
     conn, session_id: uuid.UUID, settings: Settings, *, by: str, force: bool = False
-) -> schemas.SessionView:
-    """Flip the session to deleting; `by` ('user' or 'session <slug>') is the logged reason."""
+) -> Discarded:
+    """Flip the session to deleting; `by` ('user' or 'session <slug>') is the logged reason.
+    The caller runs `tell` once its outermost transaction committed."""
     before = await repo.get(conn, session_id)
     try:
-        session = await repo.request_delete(conn, session_id, force=force)
+        session, unanswered = await repo.request_delete(conn, session_id, force=force)
     except repo.SessionNotFound:
         raise not_found("session") from None
     if before is not None and before.desired == "active":
         repo.log_close(session_id, close_kind="discard", reason=by, step="discard")
-    return await one_view(conn, session, settings)
+    return Discarded(await one_view(conn, session, settings), unanswered)
 
 
 # Documents the flag; `force_flag` reads it strictly (only `true` or `false`, no other parameter).
@@ -831,7 +843,9 @@ async def discard_session(
             session = await repo.get(conn, session_id)
             if session is None or session.created_by_service != service:
                 raise not_found("session")
-        return await discard(conn, session_id, settings, force=force, by="user")
+        done = await discard(conn, session_id, settings, force=force, by="user")
+        await done.tell(conn)
+    return done.view
 
 
 def force_flag(request: Request, *, allowed: bool = True) -> bool:

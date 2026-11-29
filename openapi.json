@@ -1375,6 +1375,14 @@
       "CloseRequest": {
         "additionalProperties": false,
         "properties": {
+          "handled": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 50,
+            "title": "Handled",
+            "type": "array"
+          },
           "reason": {
             "maxLength": 500,
             "minLength": 1,
@@ -18065,7 +18073,7 @@
     },
     "/agent/v1/close": {
       "post": {
-        "description": "Checks in order: leader (403 `not_leader`), not a superleader session (422 `own_session`),\nno unhandled incoming session message (409 `unhandled_messages`, the error lists them in\n`messages` as `{id, from}`), not being discarded (409 `session_deleting`). The sweeper\ndiscards the session `ORCH_CLOSE_GRACE_SECONDS` after the request; a repeat call keeps the\nfirst request.",
+        "description": "Checks in order: leader (403 `not_leader`), not a superleader session (422 `own_session`),\n`handled` names only the session's own incoming session messages (422 `invalid_request`;\nthey are marked handled first), no unhandled incoming session message it received\n(409 `unhandled_messages`, the error lists them in `messages` as `{id, from}`), not being\ndiscarded (409 `session_deleting`). The sweeper\ndiscards the session `ORCH_CLOSE_GRACE_SECONDS` after the request; a repeat call keeps the\nfirst request.",
         "operationId": "close_agent_v1_close_post",
         "parameters": [
           {

@@ -374,8 +374,8 @@ async def _tell_if_late(conn: Any, row: dict[str, Any], status: str, code: str) 
 
 async def tell_row(conn: Any, row: dict[str, Any], status: str, code: str) -> None:
     """Queue a notice frame for the row to the sending agent, whatever the turn state. When the
-    sending session is closing, the sessions whose messages the row's turn answered get a
-    `session_closed` notice instead (decision 1027)."""
+    sending session is closing, a refused session envelope tells the session it was addressed to
+    with one `session_closed` notice instead (decision 1027); any other envelope tells nobody."""
     own = await sessions_repo.get(conn, row["session_id"])
     if own is None:
         return
@@ -388,18 +388,29 @@ async def tell_row(conn: Any, row: dict[str, Any], status: str, code: str) -> No
             lane="regular",
         )
     except queue.SessionBeingDeleted:
-        requesters = await session_messaging.turn_requesters(
-            conn, row["session_id"], row["turn_id"]
-        )
+        target = await _session_target(conn, row)
         log.info(
-            "envelope relay: session %s is closing; %s told to %d requester(s)",
+            "envelope relay: session %s is closing; %s %s told to %s",
             row["session_id"],
+            row["kind"],
             status,
-            len(requesters),
+            target or "nobody",
         )
+        if target is None:
+            return
         text = f"{own.slug} closed before its message was delivered ({status}: {code})"
-        for requester in requesters:
-            await session_messaging.notify_closed(conn, requester, text)
+        try:
+            await session_messaging.notify_closed(conn, target, text)
+        except Exception:
+            log.exception("session_closed notice to %s about %s failed", target, own.slug)
+
+
+async def _session_target(conn: Any, row: dict[str, Any]) -> uuid.UUID | None:
+    """The session a session envelope was addressed to; None for any other kind."""
+    if row["kind"] != "session" or not row["target"]:
+        return None
+    target = await sessions_repo.get_by_slug(conn, row["target"])
+    return None if target is None else target.id
 
 
 def _seconds(values: list[str]) -> float | None:

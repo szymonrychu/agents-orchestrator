@@ -82,7 +82,7 @@ class Env:
 
     async def delete(self, session_id) -> sessions.Session:
         async with self.pool.connection() as conn:
-            return await sessions.request_delete(conn, session_id)
+            return (await sessions.request_delete(conn, session_id))[0]
 
     async def agents(self, session_id) -> list[agents_repo.Agent]:
         async with self.pool.connection() as conn:

@@ -482,45 +482,37 @@ async def count_active(conn: psycopg.AsyncConnection) -> int:
 
 async def request_delete(
     conn: psycopg.AsyncConnection, session_id: uuid.UUID, *, force: bool = False
-) -> Session:
+) -> tuple[Session, list[session_messaging.Unhandled]]:
     """Flip the session to deleting (a no-op when it already is). `force` also stamps
     `discard_forced_at` (kept once set), on an active session and on one already deleting, so
     the reconciler abandons the owed pre-discard hooks instead of retrying them.
-    The flip from active also queues one `session_closed` notice per sender session of the
-    unhandled inbound session messages, after the commit (decision 1027), so it fires once."""
-    unanswered: list[session_messaging.Unhandled] = []
+    Returns the session and, on the flip from active only, its unanswered inbound session
+    messages (`unhandled_inbound`, read in the flip's transaction). The caller queues their
+    `session_closed` notices (`session_messaging.notify_unanswered`, decision 1027) strictly
+    after its outermost transaction commits: the flip holds this row FOR UPDATE and a notice
+    share-locks the requester's row, so two sessions flipping toward each other would
+    deadlock."""
+    stamp = "discard_forced_at = coalesce(discard_forced_at, now())"
     async with conn.transaction():
-        cur = await conn.execute(
-            "SELECT desired FROM sessions WHERE id = %s FOR UPDATE", (session_id,)
+        rows = await _fetch(
+            conn,
+            "UPDATE sessions SET desired = 'deleting', generation = generation + 1"
+            f"{', ' + stamp if force else ''} WHERE id = %s AND desired = 'active' RETURNING *",
+            (session_id,),
         )
-        was = await cur.fetchone()
-        if force:
+        unanswered = await session_messaging.unhandled_inbound(conn, session_id) if rows else []
+        if not rows and force:
             rows = await _fetch(
-                conn,
-                "UPDATE sessions SET desired = 'deleting',"
-                " generation = generation + (desired = 'active')::int,"
-                " discard_forced_at = coalesce(discard_forced_at, now())"
-                " WHERE id = %s RETURNING *",
-                (session_id,),
-            )
-        else:
-            rows = await _fetch(
-                conn,
-                "UPDATE sessions SET desired = 'deleting', generation = generation + 1"
-                " WHERE id = %s AND desired = 'active' RETURNING *",
-                (session_id,),
+                conn, f"UPDATE sessions SET {stamp} WHERE id = %s RETURNING *", (session_id,)
             )
         if rows:
             await _notify(conn, session_id)
-            if was is not None and was[0] == "active":
-                unanswered = await session_messaging.unhandled_inbound(conn, session_id)
     if rows:
-        await session_messaging.notify_unanswered(conn, rows[0].slug, unanswered)
-        return rows[0]
+        return rows[0], unanswered
     existing = await get(conn, session_id)
     if existing is None:
         raise SessionNotFound(str(session_id))
-    return existing
+    return existing, []
 
 
 async def _lock_row(conn: psycopg.AsyncConnection, session_id: uuid.UUID) -> dict[str, Any]:
@@ -917,6 +909,7 @@ async def _sweep_each(
     params: dict[str, Any],
     columns: str,
     act: Callable[[uuid.UUID, dict[str, Any]], Awaitable[str | None]],
+    committed: Callable[[uuid.UUID], Awaitable[None]] | None = None,
 ) -> list[uuid.UUID]:
     """Run `act` on every session of `source` matching `predicate`; returns those it ran on.
 
@@ -926,7 +919,8 @@ async def _sweep_each(
     the step itself), or None when its
     own status-guarded write matched no row (nothing was done). `enqueue_message`
     takes the same row lock (FOR SHARE) before inserting, so a message committed first is seen
-    by the re-check, and one arriving later waits for the commit."""
+    by the re-check, and one arriving later waits for the commit. `committed(id)` runs right
+    after each acted candidate's own commit, outside its row lock."""
     async with conn.transaction():
         cur = await conn.execute(f"SELECT s.id FROM {source} WHERE {predicate}", params)
         candidates = [row[0] for row in await cur.fetchall()]
@@ -949,6 +943,8 @@ async def _sweep_each(
             if line:
                 log.info("%s", line)
             done.append(session_id)
+            if committed is not None:
+                await committed(session_id)
     return done
 
 
@@ -1150,9 +1146,10 @@ async def discard_idle(conn: psycopg.AsyncConnection, close_grace_seconds: int) 
     flips.
     Locked and re-checked per candidate (`_sweep_each`): a message or a `cancel_close` committed
     first fails the re-check, and a message arriving after the flip is refused.
-    The flip reads the unhandled inbound session messages; after the commit each of their sender
-    sessions gets one `session_closed` notice (decision 1027), outside the row lock so two
-    sessions flipping toward each other cannot deadlock."""
+    The flip reads the unhandled inbound session messages; right after that candidate's commit
+    each of their sender sessions gets one `session_closed` notice (decision 1027): outside the
+    row lock, so two sessions flipping toward each other cannot deadlock, and before the next
+    candidate, so a later candidate's failure cannot drop it."""
     asked = (
         f"{_IDLE_PREDICATE} AND (s.close_deadline_at IS NULL OR s.close_deadline_at <= now())"
         f" AND (s.close_kind IS DISTINCT FROM 'inactivity' OR NOT ({_INACTIVITY_CLOSE_CANCELLED}))"
@@ -1166,25 +1163,26 @@ async def discard_idle(conn: psycopg.AsyncConnection, close_grace_seconds: int) 
         f" AND ({asked})))"
     )
 
-    unanswered: list[tuple[str, list[session_messaging.Unhandled]]] = []
+    unanswered: dict[uuid.UUID, tuple[str, list[session_messaging.Unhandled]]] = {}
 
     async def flip(session_id: uuid.UUID, row: dict[str, Any]) -> str:
         await conn.execute(_FLIP, (session_id,))
         log_close(
             session_id, close_kind=row["close_kind"], reason=row["close_reason"], step="discard"
         )
-        unanswered.append(
-            (row["slug"], await session_messaging.unhandled_inbound(conn, session_id))
+        unanswered[session_id] = (
+            row["slug"],
+            await session_messaging.unhandled_inbound(conn, session_id),
         )
         return ""
 
+    async def tell(session_id: uuid.UUID) -> None:
+        await session_messaging.notify_unanswered(conn, *unanswered.pop(session_id))
+
     params = {"grace": close_grace_seconds}
-    flipped = await _sweep_each(
-        conn, "sessions s", predicate, params, "s.close_kind, s.close_reason, s.slug", flip
+    return await _sweep_each(
+        conn, "sessions s", predicate, params, "s.close_kind, s.close_reason, s.slug", flip, tell
     )
-    for slug, pending in unanswered:
-        await session_messaging.notify_unanswered(conn, slug, pending)
-    return flipped
 
 
 async def set_init_scripts(

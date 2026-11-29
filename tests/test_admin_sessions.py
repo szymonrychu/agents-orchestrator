@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets as stdlib_secrets
 import uuid
 
@@ -410,3 +411,38 @@ async def test_admin_create_start_prompt_override_on_privileged_preset(
         assert_error(r, 403, "privileged_target")
     else:
         assert r.status_code == 201, r.text
+
+
+async def test_leader_discard_commits_before_telling_the_unanswered_sender(app, pool):
+    """The `session_closed` notice is queued strictly after the discard's transaction commits:
+    while the sender's row is locked (it is flipping itself), the target is already deleting for
+    everyone else and the notice waits; it lands once the lock is gone."""
+    seats = await two_project_fixture(pool)
+    a1, victim, asker = seats["A1"], seats["A2"], seats["B1"]
+    async with pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO messages (session_id, text, status, sender_session_id, sender_slug)"
+            " VALUES (%s, 'task', 'sent', %s, %s)",
+            (victim.id, asker.id, asker.slug),
+        )
+    async with pool.connection() as locker:
+        await locker.execute("BEGIN")
+        await locker.execute("SELECT 1 FROM sessions WHERE id = %s FOR UPDATE", (asker.id,))
+        async with client_for(app, a1.ip) as http:
+            call = asyncio.create_task(http.delete(f"{S}/{victim.slug}", headers=headers(a1.id)))
+            try:
+                for _ in range(100):
+                    if (await row(pool, victim.slug))["desired"] == "deleting":
+                        break
+                    await asyncio.sleep(0.05)
+                assert (await row(pool, victim.slug))["desired"] == "deleting"
+                assert not call.done()
+            finally:
+                await locker.execute("COMMIT")
+            r = await asyncio.wait_for(call, 10)
+    assert r.status_code == 202, r.text
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT session_id, notice FROM messages WHERE sender_session_id IS NULL"
+        )
+        assert await cur.fetchall() == [(asker.id, "session_closed")]

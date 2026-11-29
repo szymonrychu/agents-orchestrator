@@ -85,15 +85,25 @@ async def test_deleting_session_refused_409(pool, dsn):
     assert (await close_columns(pool, c["id"]))[:2] == (None, None)
 
 
-async def inbound(pool, session_id, sender) -> int:
+async def inbound(pool, session_id, sender, status="sent", delivered=False, slug=True) -> int:
     """An unhandled session message from `sender` to the session."""
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "INSERT INTO messages (session_id, text, status, sender_session_id, sender_slug)"
-            " VALUES (%s, 'task', 'sent', %s, %s) RETURNING id",
-            (session_id, sender["id"], sender["slug"]),
+            "INSERT INTO messages (session_id, text, status, sender_session_id, sender_slug,"
+            " delivered_at) VALUES (%s, 'task', %s, %s, %s,"
+            " CASE WHEN %s THEN now() END) RETURNING id",
+            (session_id, status, sender["id"], sender["slug"] if slug else None, delivered),
         )
         return (await cur.fetchone())[0]
+
+
+async def handled_ids(pool, session_id) -> list[int]:
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT id FROM messages WHERE session_id = %s AND handled_at IS NOT NULL ORDER BY id",
+            (session_id,),
+        )
+        return [row[0] for row in await cur.fetchall()]
 
 
 async def test_unhandled_inbound_refused_409_until_handled(pool, dsn):
@@ -108,6 +118,10 @@ async def test_unhandled_inbound_refused_409_until_handled(pool, dsn):
     handled = ",".join(map(str, ids))
     assert f'<session-send to="{asker["slug"]}" handled="{handled}">' in error["message"]
     assert "call self_close again" in error["message"]
+    assert (
+        f"if the reply cannot be sent, call self_close with handled=[{handled}]"
+        in (error["message"])
+    )
     assert (await close_columns(pool, c["id"]))[:2] == (None, None)
     async with pool.connection() as conn:
         await session_messaging.mark_handled(conn, c["id"], ids)
@@ -130,6 +144,72 @@ async def test_room_post_and_deleting_sender_do_not_block_close(pool, dsn):
     await inbound(pool, c["id"], gone)
     r = await post_close(pool, dsn, c["id"], {"reason": "done"})
     assert r.status_code == 202, r.text
+
+
+@pytest.mark.parametrize(
+    ("status", "delivered", "blocks"),
+    [
+        ("sent", False, True),
+        ("verifying", True, True),
+        ("queued", False, False),
+        ("dispatching", False, False),
+        ("failed", False, False),
+    ],
+)
+async def test_only_received_messages_block_close(pool, dsn, status, delivered, blocks):
+    """A message the agent never received (still queued, in flight without an ACK, failed) is
+    not one it could answer."""
+    c, _, _ = await hive(pool)
+    await inbound(pool, c["id"], await insert_session(pool), status, delivered)
+    r = await post_close(pool, dsn, c["id"], {"reason": "done"})
+    if blocks:
+        assert_error(r, 409, "unhandled_messages")
+    else:
+        assert r.status_code == 202, r.text
+
+
+async def test_sender_without_stored_slug_is_named_by_its_session(pool, dsn):
+    c, _, _ = await hive(pool)
+    asker = await insert_session(pool)
+    mid = await inbound(pool, c["id"], asker, slug=False)
+    r = await post_close(pool, dsn, c["id"], {"reason": "done"})
+    error = r.json()["error"]
+    assert error["messages"] == [{"id": mid, "from": asker["slug"]}]
+    assert f'<session-send to="{asker["slug"]}" handled="{mid}">' in error["message"]
+
+
+async def test_close_with_handled_marks_own_messages_and_refuses_foreign_ids(pool, dsn):
+    """The escape when a reply cannot be sent: `handled` marks the session's own inbound
+    messages before the check; an id of any other message is 422 and nothing is marked."""
+    c, _, _ = await hive(pool)
+    asker = await insert_session(pool)
+    ids = [await inbound(pool, c["id"], asker) for _ in range(2)]
+    foreign = await inbound(pool, asker["id"], c)
+    r = await post_close(pool, dsn, c["id"], {"reason": "done", "handled": [*ids, foreign]})
+    assert_error(r, 422, "invalid_request")
+    assert await handled_ids(pool, c["id"]) == []
+    r = await post_close(pool, dsn, c["id"], {"reason": "stuck", "handled": ids})
+    assert r.status_code == 202, r.text
+    assert await handled_ids(pool, c["id"]) == ids
+
+
+@pytest.mark.parametrize(("outbox_status", "blocks"), [("queued", False), ("refused", True)])
+async def test_handled_by_a_pending_envelope_does_not_block_close(pool, dsn, outbox_status, blocks):
+    """The envelope carrying `handled` is written but not relayed yet; a refused one is not."""
+    c, _, _ = await hive(pool)
+    asker = await insert_session(pool)
+    mid = await inbound(pool, c["id"], asker)
+    async with pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO envelope_outbox (session_id, kind, target, body, handled, status)"
+            " VALUES (%s, 'session', %s, 'result', %s, %s)",
+            (c["id"], asker["slug"], [mid], outbox_status),
+        )
+    r = await post_close(pool, dsn, c["id"], {"reason": "done"})
+    if blocks:
+        assert_error(r, 409, "unhandled_messages")
+    else:
+        assert r.status_code == 202, r.text
 
 
 async def test_repeat_keeps_first_request(pool, dsn):

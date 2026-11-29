@@ -18,7 +18,6 @@ import psycopg
 from psycopg.rows import dict_row
 
 from agents_orchestrator.db import file_locks
-from agents_orchestrator.db.session_messaging import UNHANDLED
 from agents_orchestrator.handover_transcript import CALL_CHARS, _cut, _esc, _one_line
 from agents_orchestrator.taskboard_client import OpenDecision
 
@@ -87,6 +86,10 @@ class LeaderState:
     decisions: list[OpenDecision] | None = None  # None: taskboard unavailable
 
 
+_UNHANDLED = (
+    "FROM messages WHERE session_id = %s AND sender_session_id IS NOT NULL AND channel = 'session'"
+    " AND notice IS NULL AND handled_at IS NULL AND status <> 'cancelled'"
+)
 _UNHANDLED_ROOM_COUNTS = (
     "SELECT p.project, count(*) AS n FROM messages m"
     " JOIN project_posts p ON p.id = m.project_post_id"
@@ -183,7 +186,7 @@ async def collect(conn: psycopg.AsyncConnection, session_id: uuid.UUID) -> Leade
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
             "SELECT id, sender_slug, created_at, text, length(text) AS total_chars, project_post_id"
-            f" {UNHANDLED} ORDER BY id DESC",
+            f" {_UNHANDLED} ORDER BY id DESC",
             (session_id,),
         )
         newest = await cur.fetchall()
