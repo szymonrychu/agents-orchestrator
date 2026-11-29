@@ -22,6 +22,7 @@ RESETS = datetime(2030, 1, 6, 12, 0, tzinfo=UTC)
 PERCENT = {"ok": 10.0, "soft": 85.0, "hard": 100.0}
 NOTICE = {"soft": ("usage_soft", "idle"), "hard": ("usage_hard", "interrupt")}
 NOTICE["ok"] = ("usage_lifted", "idle")
+RANK = {"ok": 0, "soft": 1, "hard": 2}
 
 
 def weekly(percent: float, resets_at: datetime = RESETS) -> dict[str, UsageWindow]:
@@ -85,8 +86,12 @@ async def test_transitions_notify_once(pool, path):
     s = await insert_session(pool, spec=SOFT_SPEC)
     usage = FakeUsage()
     expected: list[tuple[str, str]] = []
+    resets, previous = RESETS, "ok"
     for state in path:
-        usage.windows = weekly(PERCENT[state])
+        if RANK[state] < RANK[previous]:  # usage only falls when the weekly window resets
+            resets += timedelta(days=7)
+        previous = state
+        usage.windows = weekly(PERCENT[state], resets)
         for _ in range(3):
             await _pass(pool, usage)
         expected.append(NOTICE[state])
@@ -314,3 +319,78 @@ async def test_sweeper_reads_usage_in_api_lifespan(dsn, pool, monkeypatch):
                 break
             await asyncio.sleep(0.1)
     assert (await _row(pool, s["id"]))["usage_state"] == "hard"
+
+
+async def _ack_hard(pool, session_id, ago: int) -> None:
+    await _sql(
+        pool,
+        "UPDATE messages SET status = 'sent', delivered_at = now() - make_interval(secs => %s)"
+        " WHERE session_id = %s AND notice = 'usage_hard'",
+        (ago, session_id),
+    )
+
+
+@pytest.mark.parametrize("self_close", ["after-notice", "before-notice"])
+@pytest.mark.parametrize(
+    ("notice", "desired"),
+    [("acked-400s-ago", "deleting"), ("unacked-601s-ago", "deleting"), ("unacked", "active")],
+)
+async def test_hard_close_reasserted_after_keep_session(pool, self_close, notice, desired):
+    s = await insert_session(pool, spec={})
+    if self_close == "before-notice":
+        async with pool.connection() as conn:
+            await sessions.request_close(conn, s["id"], "done")
+    await _pass(pool, FakeUsage(weekly(PERCENT["hard"])))
+    async with pool.connection() as conn:
+        if self_close == "after-notice":
+            await sessions.request_close(conn, s["id"], "handoff written")
+        kept = await sessions.cancel_close(conn, s["id"])
+    assert kept.close_kind is None
+    if notice == "acked-400s-ago":
+        await _ack_hard(pool, s["id"], 400)
+    elif notice == "unacked-601s-ago":
+        await _sql(
+            pool,
+            "UPDATE messages SET created_at = now() - interval '601 seconds'"
+            " WHERE session_id = %s AND notice = 'usage_hard'",
+            (s["id"],),
+        )
+    await _pass(pool, FakeUsage(weekly(PERCENT["hard"])))
+    row = await _row(pool, s["id"])
+    assert row["usage_state"] == "hard" and row["desired"] == desired
+    assert row["close_kind"] == "usage"
+    assert [n for n, _, _ in await _notices(pool, s["id"])] == ["usage_hard"]
+
+
+@pytest.mark.parametrize(("hard_pct", "state"), [(95, "hard"), (97, "ok")], ids=["stale", "raised"])
+async def test_stale_reading_never_moves_down(pool, hard_pct, state):
+    s = await insert_session(pool, spec={"usage_quota": {"seven_day_pct": 95}})
+    replica_a, replica_b = autoclose.UsageNotices(), autoclose.UsageNotices()
+    fresh = FakeUsage(weekly(96.0))
+    await _pass(pool, fresh, notices=replica_a)
+    await _ack_hard(pool, s["id"], 20)
+    await _pass(pool, fresh, notices=replica_a)
+    armed = (await _row(pool, s["id"]))["close_deadline_at"]
+    assert armed is not None
+    await _sql(
+        pool,
+        "UPDATE sessions SET spec = jsonb_set(spec, '{usage_quota,seven_day_pct}', %s::jsonb)"
+        " WHERE id = %s",
+        (str(hard_pct), s["id"]),
+    )
+    for _ in range(2):
+        await _pass(pool, FakeUsage(weekly(94.0)), notices=replica_b)
+    row = await _row(pool, s["id"])
+    assert row["usage_state"] == state
+    notices = [n for n, _, _ in await _notices(pool, s["id"])]
+    if state == "hard":
+        assert row["close_deadline_at"] == armed and notices == ["usage_hard"]
+    else:
+        assert row["close_kind"] is None and notices == ["usage_hard", "usage_lifted"]
+
+
+async def test_future_ack_arms_from_now(pool):
+    s = await _hard_session(pool)
+    await _ack_hard(pool, s["id"], -3600)  # a pod clock an hour fast
+    deadline, _, now = await _armed(pool, s["id"])
+    assert deadline <= now + timedelta(seconds=300)

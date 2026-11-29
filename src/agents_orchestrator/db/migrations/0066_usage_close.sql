@@ -10,3 +10,7 @@ ALTER TABLE messages ADD CONSTRAINT messages_notice_check
 ALTER TABLE sessions DROP CONSTRAINT IF EXISTS sessions_close_kind_check;
 ALTER TABLE sessions ADD CONSTRAINT sessions_close_kind_check
     CHECK (close_kind IN ('self', 'inactivity', 'autoclose', 'usage'));
+
+-- The weekly reading that last moved usage_state. Usage only grows inside a window, so within
+-- this window a lower reading (a replica's stale cache) never moves the session down.
+ALTER TABLE sessions ADD COLUMN usage_percent double precision, ADD COLUMN usage_resets_at timestamptz;

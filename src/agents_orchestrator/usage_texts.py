@@ -6,11 +6,14 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Literal
 
+from agents_orchestrator.spec import UsageState
+
 NOTICE_SOFT = "usage_soft"
 NOTICE_HARD = "usage_hard"
 NOTICE_LIFTED = "usage_lifted"
 TASK_LABEL = "usage"
 
+# A Level is a usage state with a limit reached.
 Level = Literal["soft", "hard"]
 
 

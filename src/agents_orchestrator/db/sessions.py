@@ -115,6 +115,9 @@ class Session:
     guard_reset_at: datetime | None = None
     # where the session stands against the weekly usage limits: ok, soft or hard
     usage_state: UsageState = "ok"
+    # the weekly reading that last moved usage_state (its percent and window reset)
+    usage_percent: float | None = None
+    usage_resets_at: datetime | None = None
 
     @property
     def projects(self) -> tuple[str, ...]:
@@ -161,6 +164,8 @@ def _from_row(row: dict[str, Any]) -> Session:
         park_notified_at=row["park_notified_at"],
         guard_reset_at=row["guard_reset_at"],
         usage_state=row["usage_state"],
+        usage_percent=row["usage_percent"],
+        usage_resets_at=row["usage_resets_at"],
     )
 
 
@@ -353,6 +358,11 @@ async def list_sessions(
     return await _fetch(
         conn, f"SELECT * FROM sessions{clause} ORDER BY created_at, slug", tuple(params)
     )
+
+
+async def list_active(conn: psycopg.AsyncConnection) -> list[Session]:
+    """Every session not being deleted (`desired` 'active')."""
+    return await _fetch(conn, "SELECT * FROM sessions WHERE desired = 'active' ORDER BY id", ())
 
 
 async def set_labels(

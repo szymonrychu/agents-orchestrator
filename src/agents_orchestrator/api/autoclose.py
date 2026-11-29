@@ -18,7 +18,7 @@ from psycopg_pool import AsyncConnectionPool
 from agents_orchestrator import inactivity, runaway, taskboard_client, usage_texts
 from agents_orchestrator.api import sessions as sessions_api
 from agents_orchestrator.api.scope import scope_of
-from agents_orchestrator.api.usage_gate import Breach, UsageSource, UsageWindow
+from agents_orchestrator.api.usage_gate import Breach, UsageSource
 from agents_orchestrator.db import handover, sessions, usage_limits
 from agents_orchestrator.settings import SHUTDOWN_MARGIN_SECONDS, Settings
 
@@ -56,11 +56,11 @@ async def sweep_once(
 ) -> None:
     """One poll, in order: deliver handover notices to new leaders, ask sessions past their
     lifetime to close, release inactivity closes an inbound message or an update answered, ask
-    quiet sessions to close, send reminders, park runaways, move usage states and arm usage
-    closes, discard idle closing sessions once their answer window passed. Each step runs on its
-    own connection and a step that fails is logged and skipped: the other steps still run, and the
-    failed one is retried next poll. The limits are passed on every poll, so they apply to running
-    sessions."""
+    quiet sessions to close, send reminders, park runaways, move usage states, re-ask and arm
+    usage closes, discard idle closing sessions once their answer window passed. Each step runs
+    on its own connection and a step that fails is logged and skipped: the other steps still run,
+    and the failed one is retried next poll. The limits are passed on every poll, so they apply
+    to running sessions."""
 
     steps: list[tuple[str, Callable[[AsyncConnection], Awaitable[object]]]] = [
         (
@@ -104,6 +104,7 @@ async def sweep_once(
         ("interrupt_parked", sessions.interrupt_parked),
         ("notify_parked", lambda conn: _notify_parked(conn, settings)),
         ("usage", lambda conn: _usage(conn, settings, usage, notices, taskboard_transport)),
+        ("usage_reassert", usage_limits.reassert_closes),
         (
             "usage_deadlines",
             lambda conn: usage_limits.arm_deadlines(
@@ -137,16 +138,13 @@ async def _usage(
         windows,
         settings.usage_quota_default,
         datetime.now(UTC),
-        _usage_notice(settings, windows),
+        _usage_notice(settings),
     )
     if windows and usage_limits.WEEKLY in windows:
         resets_at = windows[usage_limits.WEEKLY].resets_at
         for t in transitions:
-            level: usage_texts.Level | None = (
-                "soft" if t.to_state == "soft" else "hard" if t.to_state == "hard" else None
-            )
-            if level is not None and (level, resets_at) not in notices.posted:
-                notices.pending.add((level, resets_at))
+            if t.level is not None and (t.level, resets_at) not in notices.posted:
+                notices.pending.add((t.level, resets_at))
     if not settings.taskboard_available or not settings.credential_notice_project:
         return
     for level, resets_at in sorted(notices.pending):
@@ -165,14 +163,11 @@ async def _usage(
             log.warning("usage %s notice task not posted; retrying next poll", level)
 
 
-def _usage_notice(
-    settings: Settings, windows: dict[str, UsageWindow] | None
-) -> usage_limits.Compose:
-    def compose(session: sessions.Session, to_state: str, breach: Breach | None) -> str:
-        if to_state == "ok" or breach is None:
-            assert windows is not None
-            return usage_texts.lifted_text(windows[usage_limits.WEEKLY].resets_at)
-        if to_state == "soft":
+def _usage_notice(settings: Settings) -> usage_limits.Compose:
+    def compose(session: sessions.Session, breach: Breach | None, resets_at: datetime) -> str:
+        if breach is None:
+            return usage_texts.lifted_text(resets_at)
+        if breach.code == "usage_soft_quota":
             return usage_texts.soft_text(breach.percent, breach.limit, breach.resets_at)
         return usage_texts.hard_text(
             breach.percent, breach.limit, breach.resets_at, settings.usage_hard_handoff_seconds

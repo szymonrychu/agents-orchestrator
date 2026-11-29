@@ -23,7 +23,7 @@ from agents_orchestrator.settings import (
     SWEEP_KEEP_NEWEST_MAX,
     SWEEP_RETENTION_DAYS_MAX,
 )
-from agents_orchestrator.spec import SessionSpec
+from agents_orchestrator.spec import SessionSpec, UsageState
 
 
 class SessionOverrides(BaseModel):
@@ -476,7 +476,7 @@ class SessionView(BaseModel):
     parked_reason: ParkedReason | None = None
     parked_detail: dict[str, Any] | None = None
     # where the session stands against the weekly usage limits (soft or hard: no starts)
-    usage_state: Literal["ok", "soft", "hard"] = "ok"
+    usage_state: UsageState = "ok"
 
 
 class InitScriptsIn(BaseModel):
@@ -700,7 +700,7 @@ class UsageSessionView(BaseModel):
     preset: str | None
     seven_day_soft_pct: int | None
     seven_day_hard_pct: int
-    usage_state: Literal["ok", "soft", "hard"]
+    usage_state: UsageState
 
 
 class UsageView(BaseModel):
