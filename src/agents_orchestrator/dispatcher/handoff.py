@@ -111,7 +111,7 @@ from agents_orchestrator import (
     taskboard_client,
 )
 from agents_orchestrator.api.scope import scope_of
-from agents_orchestrator.db import handoffs, leadership, queue
+from agents_orchestrator.db import handoffs, leadership, queue, status
 from agents_orchestrator.db import sessions as sessions_repo
 from agents_orchestrator.db.eligibility import (
     BACKGROUND_BUSY,
@@ -942,7 +942,10 @@ class _Pass:
             return
         if error == "clear_timeout":
             await self.drop_lost_clear(row.clear_command_id)
-        retryable = "subagents_running" in error or error == "clear_timeout"
+        # a pod being replaced (409 booting) or the wrapper's own command timeout: try again
+        retryable = error in ("clear_timeout", "timeout") or any(
+            code in error for code in ("subagents_running", "booting")
+        )
         if retryable and row.clear_attempts < MAX_CLEAR_ATTEMPTS:
             if await self.leads_again(row):
                 await self.cancel(row, "leader_again")  # its retry would wipe the lead's context
@@ -1028,14 +1031,30 @@ class _Pass:
         return, which then follows this one on the next pod). The new row opens `handed` with
         the text. A member (L2) closes it at once `done member`: its next pod resumes as today.
         A leader's text goes to its successor and a solo agent's back to itself on its next pod
-        (`shutdown_handed`)."""
+        (`shutdown_handed`). An ex-leader whose discussion this stop cancelled still owes its
+        clear: its row opens with that successor recorded and delivered (the successor already
+        holds the real handoff), so its next pod is only cleared (S-114)."""
         row = await handoffs.open_row(self.conn, agent_id)
         if row is not None:
             await self.cancel(row, "shutdown", messages=row.phase != "returning")
-        role = await self._shutdown_role(agent_id, stopping_since)
+        successor = await self._discussed_successor(agent_id, stopping_since)
         new = await handoffs.insert(
             self.conn, self.session["id"], agent_id, "shutdown", "handed", handoff_text=text
         )
+        if successor is not None:
+            now = await self._now()
+            await handoffs.advance(
+                self.conn,
+                new.id,
+                ["handed"],
+                "handed",
+                successor_agent_id=successor,
+                delivered_at=now,
+            )
+            new = replace(new, successor_agent_id=successor, delivered_at=now)
+            role = "ex-leader"
+        else:
+            role = await self._shutdown_role(agent_id, stopping_since)
         if role == "member":
             await handoffs.close(self.conn, new.id, "done", "member")
             log.info("handoff %s: member %s shutdown handoff stored only", new.id, agent_id)
@@ -1044,6 +1063,20 @@ class _Pass:
         log.info("handoff %s: agent %s shutdown handoff stored (%s)", new.id, agent_id, role)
         self.out.append(f"shutdown_handed:{agent_id}")
         await self.shutdown_handed(new, await self.facts(agent_id))
+
+    async def _discussed_successor(
+        self, agent_id: uuid.UUID, stopping_since: Any
+    ) -> uuid.UUID | None:
+        """The successor of the agent's ex-leader row (`discuss_since` set) that this stop
+        closed `cancelled shutdown`, if any."""
+        got = await _one(
+            self.conn,
+            "SELECT successor_agent_id FROM agent_handoffs WHERE agent_id = %s"
+            " AND trigger <> 'shutdown' AND discuss_since IS NOT NULL"
+            " AND close_reason = 'shutdown' AND closed_at >= %s ORDER BY id DESC LIMIT 1",
+            (agent_id, stopping_since),
+        )
+        return got["successor_agent_id"] if got is not None else None
 
     async def _shutdown_role(self, agent_id: uuid.UUID, stopping_since: Any) -> str:
         """`solo` (a non-hive session), `leader` (it leads, or it led until a move made within
@@ -1198,6 +1231,16 @@ async def _inventories(
     return out, dict(n for n in nudged if n is not None)
 
 
+async def _resync_background(
+    conn: psycopg.AsyncConnection, inventories: dict[uuid.UUID, Inflight | None]
+) -> None:
+    """Decision 1025: every inventory that arrived drops the agent's projected background
+    subagents the wrapper no longer runs; a missing one (None) leaves the map alone."""
+    for agent_id, got in inventories.items():
+        if got is not None:
+            await status.prune_background(conn, agent_id, got.subagent_ids)
+
+
 async def handoff_pass(
     conn: psycopg.AsyncConnection,
     session_id: uuid.UUID,
@@ -1229,6 +1272,7 @@ async def handoff_pass(
         session = await _one(conn, "SELECT id, desired FROM sessions WHERE id = %s", (session_id,))
         if session is None:
             return []
+        await _resync_background(conn, {**nudge_inflight, **inflight})
         run = _Pass(
             conn, session, policy, settings, inflight, nudge_inflight, taskboard, chat, steering
         )

@@ -574,15 +574,17 @@ async def on_leader_moved(
 ) -> None:
     """The leadership pass moved the lead from `previous` to `successor` (same transaction).
 
-    `req` is the applied request (`kind`, `reason`). A move that neither the row's own `limit`
-    request (row `moving`) nor the leader's voluntary `handover` caused (`user`, `rollout`,
-    `scale_down`, `leader_lost`: pass a dict with that `kind`) closes a row still before its
-    discussion `cancelled not_leader` and the ex-leader keeps its context (decision 716). A
-    leader's own handover moves such a row to `discussing` (`discuss_since` now, the successor
-    recorded, the agent's own handoff text kept, else the voluntary reason), or, with no row and
-    a voluntary reason, opens a `voluntary` row already in `discussing` with the reason as its
-    text. The ex-leader is cleared by the handoff pass after the discussion, never here (m890).
-    A shutdown row belongs to the shutdown path and is left alone.
+    `req` is the applied request (`kind`, `reason`). A row in `moving` already holds an
+    accepted, gate-clear submit, so any move to another agent (its own `limit` request, `user`,
+    `rollout`, `scale_down`, `leader_lost`: pass a dict with that `kind`) carries out that
+    handoff (S-114, amending decision 716). Any other move closes a `pressuring` or `submitted`
+    row `cancelled not_leader` and the ex-leader keeps its context (decision 716), unless the
+    leader's own voluntary `handover` caused it. A carried row moves to `discussing`
+    (`discuss_since` now, the successor recorded, the agent's own handoff text kept, else the
+    voluntary reason); with no row and a voluntary reason, a `voluntary` row opens already in
+    `discussing` with the reason as its text. The ex-leader is cleared by the handoff pass
+    after the discussion, never here (m890). A shutdown row belongs to the shutdown path and
+    is left alone.
 
     The successor's own `discussing` or `moving` row (an ex-leader leading again, as in a
     2-agent hive's ping-pong, a user pick or a leader_lost move) closes `cancelled
@@ -593,18 +595,12 @@ async def on_leader_moved(
     row = await open_row(conn, previous)
     if row is not None and row.trigger == "shutdown":
         return
-    # decision 716: only the row's own `limit` request (queued for its accepted, gate-clear
-    # submit, phase `moving`) or the leader's own voluntary handover leads to a discussion and
-    # a clear; any other move (user, rollout, scale-down, lost leader) leaves the context alone
-    own_limit = (
-        row is not None
-        and row.phase == "moving"
-        and req.get("reason") == "limit"
-        and req.get("id") is not None
-        and req.get("id") == row.leadership_request_id
-    )
+    # decision 716 as amended by S-114: a `moving` row (accepted, gate-clear submit) or the
+    # leader's own voluntary handover leads to a discussion and a clear; any other move leaves
+    # an earlier row's context alone
+    moving = row is not None and row.phase == "moving"
     voluntary = req["kind"] == "handover" and req["reason"] not in FORCED_REASONS
-    if not (own_limit or voluntary):
+    if not (moving or voluntary):
         closed = (
             row is not None
             and row.phase in _PRE_DISCUSSION

@@ -465,10 +465,12 @@ async def _judge(  # noqa: PLR0911
 
 
 def _waits_for_boundary(req: dict, leader: dict | None) -> bool:
-    """A `handover` from the current leader at the current epoch waits for the leader's true
-    boundary: its turn ended and no background subagent running. A handover past its deadline
-    (`overdue`: the deferral cap for `rollout`, the max wait for any other) stops waiting for
-    background work, never for the turn. A `user` request never waits."""
+    """A `handover` from the current leader at the current epoch waits for the leader's turn to
+    end. `rollout` and voluntary ones also wait for its background subagents (the projected
+    map) until past their deadline (`overdue`: the deferral cap for `rollout`, the max wait for
+    a voluntary one). A `limit` one waits for the turn only: the handoff pass already judged
+    live subagents through the wrapper's /inflight, abandon list included, before queueing it,
+    and the map may hold stale entries (S-114). A `user` request never waits."""
     if not (
         req["kind"] == "handover"
         and leader is not None
@@ -478,6 +480,8 @@ def _waits_for_boundary(req: dict, leader: dict | None) -> bool:
         return False
     if not leader["at_boundary"]:
         return True
+    if req["reason"] == handoffs.LIMIT_REASON:
+        return False
     return bool(leader["background_busy"]) and not req["overdue"]
 
 

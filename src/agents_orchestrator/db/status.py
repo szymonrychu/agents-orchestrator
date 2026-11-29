@@ -324,6 +324,23 @@ async def clear_background(conn: psycopg.AsyncConnection, agent_id: uuid.UUID) -
     return cur.rowcount > 0
 
 
+async def prune_background(
+    conn: psycopg.AsyncConnection, agent_id: uuid.UUID, live_ids: list[str]
+) -> bool:
+    """Drop the background map's entries the wrapper no longer runs (`live_ids`: its in-flight
+    inventory's subagent ids, the same hook agent ids the map is keyed by), so a lost
+    `subagent_stopped` or an abandoned subagent cannot hold the agent busy (decision 1025).
+    True when something was dropped."""
+    cur = await conn.execute(
+        "UPDATE agent_status SET background_subagents = coalesce((SELECT jsonb_object_agg(k, v)"
+        "  FROM jsonb_each(background_subagents) e(k, v) WHERE k = ANY(%(live)s)), '{}'::jsonb),"
+        " updated_at=now() WHERE agent_id=%(agent)s AND EXISTS (SELECT 1"
+        "  FROM jsonb_object_keys(background_subagents) k WHERE NOT k = ANY(%(live)s))",
+        {"live": live_ids, "agent": agent_id},
+    )
+    return cur.rowcount > 0
+
+
 async def set_background(
     conn: psycopg.AsyncConnection,
     agent_id: uuid.UUID,
