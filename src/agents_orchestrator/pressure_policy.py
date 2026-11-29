@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from agents_orchestrator import handoff_texts
-from agents_orchestrator.db.handoffs import Handoff
+from agents_orchestrator.db.handoffs import STUCK_HOLD, Handoff
 from agents_orchestrator.pressure_levels import Levels, critical_tokens, l1_tokens, strong_tokens
 from agents_orchestrator.wrapper.models import blocking_items
 
@@ -44,6 +44,14 @@ def waiting_on(row: Handoff | None) -> list[str]:
     if row.inflight and "waiting_on" in row.inflight:  # the gate's own list (abandoned dropped)
         return [str(i)[:MAX_WAITING_ON_CHARS] for i in row.inflight["waiting_on"]][:MAX_WAITING_ON]
     return [i[:MAX_WAITING_ON_CHARS] for i in blocking_items(row.inflight)][:MAX_WAITING_ON]
+
+
+def stuck_hold(row: Handoff | None) -> str | None:
+    """The watchdog's nudge recorded on a `moving` row (`handoffs.STUCK_HOLD`), else None."""
+    if row is None or row.phase != "moving":
+        return None
+    hold = (row.inflight or {}).get(STUCK_HOLD)
+    return str(hold) if hold else None
 
 
 def handoff_state(row: Handoff | None) -> HandoffState:
@@ -94,6 +102,10 @@ def build(
         texts = {k: {f: t + extra for f, t in v.items()} for k, v in texts.items()}
     elif extras.resubmit:
         extra = " " + handoff_texts.resubmit_text()
+        texts = {k: {f: t + extra for f, t in v.items()} for k, v in texts.items()}
+    hold = stuck_hold(row)
+    if hold is not None:  # the watchdog's nudge, into the running turn (decision 1026)
+        extra = " " + handoff_texts.stuck_nudge_text(hold)
         texts = {k: {f: t + extra for f, t in v.items()} for k, v in texts.items()}
     return {
         "version": version,

@@ -82,6 +82,16 @@ def test_policy_blocked_texts_carry_waiting_on_placeholder_and_extras():
     assert "{waiting_on}" not in _build()["texts"]["l2"]["full"]
 
 
+@pytest.mark.parametrize("phase", ["moving", "discussing"])
+def test_policy_texts_carry_the_watchdog_nudge_while_moving(phase):
+    # decision 1026: the stuck move's nudge reaches the running turn through the texts
+    row = _row(phase, {"stuck_hold": "not_at_boundary"})
+    full = _build(row)["texts"]["l2"]["full"]
+    nudge = handoff_texts.stuck_nudge_text("not_at_boundary")
+    assert full.endswith(" " + nudge) == (phase == "moving")
+    PressurePolicy.model_validate(_build(row))
+
+
 def test_policy_hash_ignores_version():
     a, b = _build(), _build()
     b["version"] = 99
