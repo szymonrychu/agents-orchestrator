@@ -61,9 +61,16 @@ async def test_soft_must_be_below_hard_on_session_patch(pool, dsn, soft, hard, d
     if ok:
         await _patch(pool, settings, me, me, patch)
     else:
-        # soft >= an explicit hard fails the body model; soft >= the default hard fails validation
-        with pytest.raises((ApiError, RequestValidationError)):
-            await _patch(pool, settings, me, me, patch)
+        if hard:
+            # soft >= an explicit hard fails the body model (the route's 422 validation error)
+            with pytest.raises(RequestValidationError) as caught:
+                await _patch(pool, settings, me, me, patch)
+            assert "seven_day_soft_pct" in str(caught.value)
+        else:
+            # soft >= the default hard fails validate_spec: 422 invalid_request
+            with pytest.raises(ApiError) as caught:
+                await _patch(pool, settings, me, me, patch)
+            assert (caught.value.status, caught.value.code) == (422, "invalid_request")
 
 
 async def test_create_refused_at_soft(pool, dsn):

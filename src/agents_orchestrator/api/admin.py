@@ -1202,20 +1202,5 @@ async def get_usage(request: Request, pool: Pool, settings: Cfg, usage: Usage) -
         updated_at=max(seen, default=None),
         five_hour=five,
         seven_day=seven,
-        sessions=[
-            schemas.UsageSessionView(
-                id=c.id,
-                slug=c.slug,
-                preset=c.preset_name,
-                seven_day_soft_pct=c.spec.usage_quota.seven_day_soft_pct
-                if c.spec.usage_quota
-                else None,
-                seven_day_hard_pct=(
-                    c.spec.usage_quota.seven_day_pct if c.spec.usage_quota else None
-                )
-                or settings.usage_quota_default,
-                usage_state=c.usage_state,
-            )
-            for c in found
-        ],
+        sessions=[_usage_session_view(c, settings) for c in found],
     )
