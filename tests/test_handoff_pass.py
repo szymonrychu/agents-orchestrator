@@ -938,6 +938,34 @@ async def test_compaction_closes_pressuring_and_submitted_compacted(env):
     assert await env.step(c2["id"]) == [f"pressuring:{a2['id']}"]
 
 
+@pytest.mark.parametrize("moved", [False, True])
+async def test_moving_row_closed_by_compaction_tells_a_leader_it_still_leads(env, moved):
+    # S-114 RC3: the limit move never happened, so the leader that waits to be replaced is told
+    # once to carry on; an agent that no longer leads gets nothing
+    c, (a0, a1, a2) = await env.hive()
+    await env.step(c["id"])
+    assert await env.submit(a0)
+    assert await env.step(c["id"]) == [f"moving:{a0['id']}"]
+    if moved:  # a move that bypassed the row (it stays `moving`)
+        await env.run(
+            "UPDATE session_leaders SET agent_id = %s, epoch = epoch + 1 WHERE session_id = %s",
+            (a1["id"], c["id"]),
+        )
+    await insert_event(env.pool, c["id"], a0["id"], type="compacted", data={"trigger": "auto"})
+    assert await env.step(c["id"]) == [f"done:{a0['id']}:compacted"]
+    await env.step(c["id"])
+    got = await env.messages(a0["id"], "handoff_return")
+    if moved:
+        assert got == []
+        return
+    (msg,) = got
+    assert msg["lane"] == "regular"
+    assert msg["text"].startswith(
+        "Your handoff did not move the lead (compacted). You still lead; continue from it."
+    )
+    assert "Doing: wiring the cooperative handoff into the dispatcher" in msg["text"]
+
+
 async def test_compacting_alone_does_not_close(env):
     c, a = await env.solo()
     await env.step(c["id"])
