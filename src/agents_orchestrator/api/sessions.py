@@ -793,8 +793,10 @@ class Discarded:
     unanswered: list[session_messaging.Unhandled]
 
     async def tell(self, conn) -> None:
-        """Queue the unanswered senders' `session_closed` notices (decision 1027). Call it only
-        after the outermost transaction holding the discard committed (`repo.request_delete`)."""
+        """Queue the unanswered senders' `session_closed` notices (decision 1027). It commits the
+        connection first, so the flip's row lock is gone before a notice share-locks a sender;
+        call it with no other transaction of the caller's still wanting to roll back."""
+        await conn.commit()
         await session_messaging.notify_unanswered(conn, self.view.slug, self.unanswered)
 
 

@@ -106,6 +106,17 @@ async def handled_ids(pool, session_id) -> list[int]:
         return [row[0] for row in await cur.fetchall()]
 
 
+async def test_refusal_after_handled_hints_the_passed_ids_too(pool, dsn):
+    """The marks roll back with the refusal, so the hint repeats the ids just passed."""
+    c, _, _ = await hive(pool)
+    asker = await insert_session(pool)
+    passed, left = await inbound(pool, c["id"], asker), await inbound(pool, c["id"], asker)
+    r = await post_close(pool, dsn, c["id"], {"reason": "done", "handled": [passed]})
+    assert r.status_code == 409, r.text
+    assert f"handled=[{passed},{left}]" in r.json()["error"]["message"]
+    assert await handled_ids(pool, c["id"]) == []
+
+
 async def test_unhandled_inbound_refused_409_until_handled(pool, dsn):
     c, _, _ = await hive(pool)
     asker = await insert_session(pool)

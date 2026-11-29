@@ -334,7 +334,7 @@ async def scale(
     )
 
 
-def _unhandled_error(pending: list[session_messaging.Unhandled]) -> ApiError:
+def _unhandled_error(pending: list[session_messaging.Unhandled], passed: list[int]) -> ApiError:
     by_sender: dict[uuid.UUID, tuple[str, list[str]]] = {}
     for m in pending:
         by_sender.setdefault(m.from_session, (m.from_slug, []))[1].append(str(m.id))
@@ -342,7 +342,8 @@ def _unhandled_error(pending: list[session_messaging.Unhandled]) -> ApiError:
         f'<session-send to="{slug}" handled="{",".join(ids)}">' for slug, ids in by_sender.values()
     )
     listed = ", ".join(f"{m.id} from {m.from_slug}" for m in pending)
-    every = ",".join(str(m.id) for m in pending)
+    # A refusal records nothing, so the ids just passed as `handled` are to be passed again.
+    every = ",".join(str(i) for i in dict.fromkeys([*passed, *(m.id for m in pending)]))
     return ApiError(
         409,
         "unhandled_messages",
@@ -387,7 +388,7 @@ async def close(agent: Caller, body: CloseRequest, pool: Pool, settings: Cfg) ->
             )
         await session_messaging.mark_handled(conn, agent.session_id, body.handled)
         if pending := await session_messaging.unhandled_inbound(conn, agent.session_id):
-            raise _unhandled_error(pending)
+            raise _unhandled_error(pending, body.handled)
         try:
             out = await sessions_repo.request_close(conn, agent.session_id, body.reason)
         except q.SessionBeingDeleted:

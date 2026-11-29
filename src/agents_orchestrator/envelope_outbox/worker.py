@@ -375,7 +375,8 @@ async def _tell_if_late(conn: Any, row: dict[str, Any], status: str, code: str) 
 async def tell_row(conn: Any, row: dict[str, Any], status: str, code: str) -> None:
     """Queue a notice frame for the row to the sending agent, whatever the turn state. When the
     sending session is closing, a refused session envelope tells the session it was addressed to
-    with one `session_closed` notice instead (decision 1027); any other envelope tells nobody."""
+    with one `session_closed` notice instead (decision 1027); any other envelope or status tells
+    nobody."""
     own = await sessions_repo.get(conn, row["session_id"])
     if own is None:
         return
@@ -396,7 +397,7 @@ async def tell_row(conn: Any, row: dict[str, Any], status: str, code: str) -> No
             status,
             target or "nobody",
         )
-        if target is None:
+        if target is None or status != "refused":
             return
         text = f"{own.slug} closed before its message was delivered ({status}: {code})"
         try:

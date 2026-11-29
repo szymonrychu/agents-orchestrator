@@ -8,10 +8,16 @@ from typing import Any
 
 import httpx
 from factories import insert_agent, insert_session, insert_turn, set_agent_status
+from psycopg.rows import dict_row
 
 from agents_orchestrator.db import envelope_outbox as outbox
 from agents_orchestrator.db.envelope_outbox import Row
-from agents_orchestrator.envelope_outbox.worker import MAX_ATTEMPTS, NOTICE, EnvelopeRelay
+from agents_orchestrator.envelope_outbox.worker import (
+    MAX_ATTEMPTS,
+    NOTICE,
+    EnvelopeRelay,
+    tell_row,
+)
 from agents_orchestrator.settings import Settings
 
 MASTER_KEY = "k" * 40
@@ -531,6 +537,22 @@ async def test_late_refusal_of_a_closing_session_notifies_only_the_session_targe
                 "session_closed",
             )
         ]
+
+
+async def test_unknown_outcome_of_a_closing_session_notifies_nobody(pool, dsn):
+    """Only a refusal is certain not to have been delivered; a failed (unknown outcome) session
+    envelope of a closing session tells its target nothing."""
+    s = await insert_session(pool, desired="deleting")
+    a = await insert_agent(pool, s["id"])
+    target = await insert_session(pool)
+    await _insert(pool, _row(s, a, 1, kind="session", target=target["slug"], turn_id="t1"))
+    async with pool.connection() as conn:
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute("SELECT * FROM envelope_outbox")
+            row = await cur.fetchone()
+        await tell_row(conn, row, "failed", "unknown_outcome")
+        cur = await conn.execute("SELECT count(*) FROM messages WHERE sender_session_id IS NULL")
+        assert (await cur.fetchone())[0] == 0
 
 
 async def test_stale_row_of_an_ended_turn_sends_a_failed_notice(pool, dsn):
