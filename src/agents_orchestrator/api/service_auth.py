@@ -36,6 +36,7 @@ ROUTE_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("GET", "/api/v1/meta"),
     ("GET", "/api/v1/presets"),
     ("GET", "/api/v1/presets/{uuid}"),
+    ("POST", "/api/v1/presets/{uuid}/overrides/check"),
     ("GET", "/api/v1/projects"),
     ("GET", "/api/v1/projects/[a-z0-9][a-z0-9-]{0,39}"),
     ("GET", "/api/v1/sessions"),

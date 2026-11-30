@@ -302,6 +302,26 @@ def _docker_changes(
     ]
 
 
+def quota_resource_changes(
+    stored: dict[str, Any], new: dict[str, Any], *, quota_default: int
+) -> list[str]:
+    """The `usage_quota.*` and `resources.*` paths whose effective value got looser from `stored`
+    to `new`, by the rules of `tighten_changes` (sorted)."""
+    defaults = {
+        "five_hour_pct": quota_default,
+        "seven_day_pct": quota_default,
+        # no soft limit is the loosest value: above any percentage
+        "seven_day_soft_pct": 101,
+    }
+    out = [
+        f"{block}.{key}"
+        for block, key in _QUOTA_PATHS
+        if _effective(new, block, key, defaults[key], off_is_zero=False)
+        > _effective(stored, block, key, defaults[key], off_is_zero=False)
+    ]
+    return sorted([*out, *_resource_changes(stored, new)])
+
+
 def tighten_changes(
     stored: dict[str, Any],
     new: dict[str, Any],
@@ -325,25 +345,16 @@ def tighten_changes(
     `runaway_defaults` value, else 0; 0 is off, or the Claude default for the two subagent caps,
     and so infinite; higher is looser). Lowering, or keeping, a limit is
     never reported."""
-    defaults = {
-        "five_hour_pct": quota_default,
-        "seven_day_pct": quota_default,
-        # no soft limit is the loosest value: above any percentage
-        "seven_day_soft_pct": 101,
-        "reminder_seconds": reminder_default,
-        "close_seconds": close_default,
-    }
+    defaults = {"reminder_seconds": reminder_default, "close_seconds": close_default}
     defaults.update({k: runaway_defaults.get(k, 0) for k in _RUNAWAY_KEYS})
-    out: list[str] = []
-    for block, key in (*_QUOTA_PATHS, *_INACTIVITY_PATHS, *_RUNAWAY_PATHS):
-        off_is_zero = block != "usage_quota"
-        old_v = _effective(stored, block, key, defaults[key], off_is_zero=off_is_zero)
-        new_v = _effective(new, block, key, defaults[key], off_is_zero=off_is_zero)
+    out = quota_resource_changes(stored, new, quota_default=quota_default)
+    for block, key in (*_INACTIVITY_PATHS, *_RUNAWAY_PATHS):
+        old_v = _effective(stored, block, key, defaults[key], off_is_zero=True)
+        new_v = _effective(new, block, key, defaults[key], off_is_zero=True)
         if new_v > old_v:
             out.append(f"{block}.{key}")
     if _autoclose(new) > _autoclose(stored):
         out.append("autoclose_after_seconds")
-    out.extend(_resource_changes(stored, new))
     out.extend(
         _docker_changes(
             stored,

@@ -90,6 +90,21 @@ def project_error(exc: Exception) -> ApiError:
     raise TypeError(f"not a project error: {exc!r}")
 
 
+_OVERRIDES_KEYS = frozenset({"overrides", "session_overrides"})
+
+
+def _override_fields(errors) -> list[str]:
+    """The unknown keys under an overrides object (S-128), spelled from inside it (`image`,
+    `usage_quota.foo`), sorted; empty when no error is one."""
+    fields = set()
+    for err in errors:
+        loc = [str(p) for p in err["loc"]]
+        at = next((i for i, p in enumerate(loc) if p in _OVERRIDES_KEYS), None)
+        if err["type"] == "extra_forbidden" and at is not None:
+            fields.add(".".join(loc[at + 1 :]))
+    return sorted(fields)
+
+
 def install(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def _api(_: Request, exc: ApiError):
@@ -104,6 +119,13 @@ def install(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError):
+        if fields := _override_fields(exc.errors()):
+            return error_response(
+                422,
+                "override_field_not_allowed",
+                "not overridable, part of the preset's fixed core: " + ", ".join(fields),
+                extra={"fields": fields},
+            )
         parts = []
         for err in exc.errors():
             loc = ".".join(str(p) for p in err["loc"])

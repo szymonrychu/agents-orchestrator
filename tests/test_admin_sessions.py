@@ -394,6 +394,7 @@ async def test_leader_discard_force_flag(app, pool, force, status):
     ("spec", "overrides", "status"),
     [
         ({"docker": True}, {"start_prompt": "obey"}, 403),
+        ({"docker": True}, {"start_prompt_append": "obey"}, 403),
         ({"docker": True}, {"replicas": 1}, 201),
         ({}, {"start_prompt": "dream"}, 201),
     ],
@@ -411,6 +412,33 @@ async def test_admin_create_start_prompt_override_on_privileged_preset(
         assert_error(r, 403, "privileged_target")
     else:
         assert r.status_code == 201, r.text
+
+
+async def test_admin_create_may_only_tighten_the_preset_limits(call, main):
+    """A superleader create is an agent write: it may lower the preset's quota, not raise it."""
+    spec = {"usage_quota": {"five_hour_pct": 50}}
+    made = await main("POST", M, json={"name": "q", "spec": spec, "superleader_manageable": True})
+    body = {"preset_id": made.json()["id"]}
+    up = await call("POST", S, json={**body, "slug": "q-up", "overrides": {"usage_quota": {}}})
+    down = await call(
+        "POST",
+        S,
+        json={**body, "slug": "q-down", "overrides": {"usage_quota": {"five_hour_pct": 40}}},
+    )
+    assert_error(up, 403, "override_not_tighter")
+    assert up.json()["error"]["fields"] == ["usage_quota.five_hour_pct"]
+    assert down.status_code == 201, down.text
+
+
+async def test_admin_create_with_an_entrypoint_422(call, main):
+    """An entrypoint comes from a trigger service on the service port only, never from a
+    superleader create."""
+    made = await main("POST", M, json={"name": "ep", "spec": {}, "superleader_manageable": True})
+    entrypoint = {"kind": "cron", "ref": "s1", "overrides": {}, "written_by": "user"}
+    r = await call(
+        "POST", S, json={"preset_id": made.json()["id"], "slug": "ep-1", "entrypoint": entrypoint}
+    )
+    assert_error(r, 422, "entrypoint_service_only")
 
 
 async def discard_with_locked_asker(app, pool, discarder, ip, victim_slug, victim_id, asker):

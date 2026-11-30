@@ -15,8 +15,15 @@ from fastapi.concurrency import run_in_threadpool
 from psycopg_pool import AsyncConnectionPool
 from pydantic import ValidationError
 
-from agents_orchestrator import credential, inactivity, preset_policy, rendering
-from agents_orchestrator.api import credential_gate, schemas, usage_gate, vault_client, vault_refs
+from agents_orchestrator import credential, inactivity, rendering
+from agents_orchestrator.api import (
+    credential_gate,
+    schemas,
+    usage_gate,
+    vault_client,
+    vault_refs,
+)
+from agents_orchestrator.api import overrides as overrides_api
 from agents_orchestrator.api.errors import ApiError, not_found, not_manageable, project_error
 from agents_orchestrator.api.service_auth import calling_service
 from agents_orchestrator.api.usage_gate import UsageSource
@@ -434,8 +441,12 @@ async def create(  # noqa: C901, PLR0912
     credential_gate.check(settings, datetime.now(UTC))
     if (body.spec is None) == (body.preset_id is None):
         raise ApiError(422, "invalid_request", "exactly one of spec or preset_id")
-    if body.overrides is not None and body.preset_id is None:
+    if (body.overrides is not None or body.entrypoint is not None) and body.preset_id is None:
         raise ApiError(422, "overrides_need_preset", "overrides apply to a preset only")
+    if body.entrypoint is not None and creator is None:
+        raise ApiError(
+            422, "entrypoint_service_only", "an entrypoint is given by a trigger service only"
+        )
     if created_by_session is not None and body.spec is not None:
         raise ApiError(422, "preset_required", "the superleader creates sessions from a preset")
     if body.spec is not None:
@@ -488,6 +499,7 @@ async def create(  # noqa: C901, PLR0912
                         project=body.project,
                         pinned=pinned,
                         overrides=body.overrides,
+                        entrypoint=body.entrypoint,
                     )
                 usage_gate.check(
                     windows,
@@ -643,39 +655,6 @@ async def _placed_preset(
     raise ApiError(409, "conflict", "the preset moved to another project meanwhile; retry")
 
 
-def _apply_overrides(
-    raw: dict, overrides: schemas.SessionOverrides, *, by_superleader: bool
-) -> None:
-    """Set the given overrides on the raw preset spec (None leaves a field as the preset has it).
-
-    `replicas` changes the start count only: the preset's ceiling (max_replicas, else its
-    replicas) stays the session's max_replicas unless the preset is static. A superleader
-    (`by_superleader`) may not give a privileged preset another start prompt: it is a security
-    path of a privileged target, which only a human changes (403 `privileged_target`)."""
-    if overrides.replicas is not None:
-        ceiling = raw.get("max_replicas") or raw["replicas"]
-        if overrides.replicas > ceiling:
-            raise ApiError(
-                422,
-                "overrides_replicas_above_max",
-                f"replicas {overrides.replicas} exceeds the preset's max_replicas {ceiling}",
-            )
-        if not raw.get("static"):
-            raw["max_replicas"] = ceiling
-        raw["replicas"] = overrides.replicas
-    if overrides.start_prompt is not None:
-        prompt = overrides.start_prompt or None
-        if by_superleader and preset_policy.privileged(raw) and prompt != raw.get("start_prompt"):
-            raise ApiError(
-                403,
-                "privileged_target",
-                "only a human can start a preset with kube_cluster_access, kube_namespace_access"
-                " or docker on with another start_prompt",
-                extra={"fields": ["start_prompt"]},
-            )
-        raw["start_prompt"] = prompt
-
-
 def _drop_overtaken_soft(raw: dict, preset_name: str, settings: Settings) -> dict:
     """A soft limit the lowered default hard limit has overtaken never fires before the hard one:
     treated as unset, so the preset still starts sessions."""
@@ -690,30 +669,16 @@ def _drop_overtaken_soft(raw: dict, preset_name: str, settings: Settings) -> dic
     return kept
 
 
-async def _create_from_preset(
-    conn,
-    preset_id: uuid.UUID,
-    slug: str | None,
+async def preset_spec(
+    preset: presets.Preset,
     settings: Settings,
-    created_by_service: str | None = None,
-    created_by_session: uuid.UUID | None = None,
     *,
-    project: str | None = None,
-    pinned: Pinned | None = None,
-    overrides: schemas.SessionOverrides | None = None,
-) -> repo.Session:
-    """Snapshot the preset's spec, filled and validated against the current settings. The
-    session goes into `project`, else the preset's project (`_placed_preset`). `pinned` is what
-    the vault pinned for it; a preset whose refs or effective labels moved since is 409.
-    `overrides` change the snapshot before it is validated (so before the policy and the usage
-    gate see it): `replicas` may not exceed the preset's max_replicas (422), an empty
-    `start_prompt` queues no start message."""
-    preset, project, extras = await _placed_preset(conn, preset_id, project, created_by_session)
-    refs = vault_refs.refs_in(preset.spec)
-    if refs != (pinned.refs if pinned else {}) or (
-        pinned is not None and vault_client.effective_labels(preset) != pinned.labels
-    ):
-        raise ApiError(409, "conflict", "the preset changed meanwhile; retry")
+    entrypoint: schemas.EntrypointRef | None,
+    manual: schemas.SessionOverrides | None,
+    manual_by_agent: bool,
+) -> tuple[SessionSpec, dict[str, str]]:
+    """The session spec a create from `preset` gets with these overrides, checked against the
+    current settings, and the origin of each overridden field (`overrides.merge`)."""
     raw = dict(preset.spec)
     if not raw.get("backup"):  # an empty or null key is leftover, never a pending migration
         raw.pop("backup", None)
@@ -726,18 +691,53 @@ async def _create_from_preset(
         )
     raw.setdefault("replicas", settings.default_replicas)
     raw = _drop_overtaken_soft(raw, preset.name, settings)
-    if overrides is not None:
-        _apply_overrides(raw, overrides, by_superleader=created_by_session is not None)
+    raw, origins = overrides_api.merge(
+        raw,
+        entrypoint,
+        manual,
+        manual_by_agent=manual_by_agent,
+        default_quota=settings.usage_quota_default,
+    )
     try:
-        spec = await run_in_threadpool(
-            check_spec,
-            SessionSpec.model_validate(raw),
-            settings,
-        )
+        spec = await run_in_threadpool(check_spec, SessionSpec.model_validate(raw), settings)
     except ValidationError as exc:
         raise ApiError(422, "invalid_request", f"preset '{preset.name}': {exc}") from None
     except ApiError as exc:
         raise ApiError(422, "invalid_request", f"preset '{preset.name}': {exc.message}") from None
+    return spec, origins
+
+
+async def _create_from_preset(
+    conn,
+    preset_id: uuid.UUID,
+    slug: str | None,
+    settings: Settings,
+    created_by_service: str | None = None,
+    created_by_session: uuid.UUID | None = None,
+    *,
+    project: str | None = None,
+    pinned: Pinned | None = None,
+    overrides: schemas.SessionOverrides | None = None,
+    entrypoint: schemas.EntrypointRef | None = None,
+) -> repo.Session:
+    """Snapshot the preset's spec, filled and validated against the current settings. The
+    session goes into `project`, else the preset's project (`_placed_preset`). `pinned` is what
+    the vault pinned for it; a preset whose refs or effective labels moved since is 409.
+    `entrypoint` and `overrides` change the snapshot before it is validated (`preset_spec`), so
+    before the policy and the usage gate see it."""
+    preset, project, extras = await _placed_preset(conn, preset_id, project, created_by_session)
+    refs = vault_refs.refs_in(preset.spec)
+    if refs != (pinned.refs if pinned else {}) or (
+        pinned is not None and vault_client.effective_labels(preset) != pinned.labels
+    ):
+        raise ApiError(409, "conflict", "the preset changed meanwhile; retry")
+    spec, _origins = await preset_spec(
+        preset,
+        settings,
+        entrypoint=entrypoint,
+        manual=overrides,
+        manual_by_agent=created_by_session is not None,
+    )
     provenance = {
         "preset_id": preset.id,
         "preset_name": preset.name,
