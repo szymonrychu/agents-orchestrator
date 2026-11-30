@@ -5610,6 +5610,36 @@
         "title": "ProposalView",
         "type": "object"
       },
+      "ResourceListOverride": {
+        "additionalProperties": false,
+        "description": "An override's requests or limits: cpu and memory only; any other key (gpu,\nephemeral-storage, ...) is 422 `override_field_not_allowed`.",
+        "properties": {
+          "cpu": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu"
+          },
+          "memory": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory"
+          }
+        },
+        "title": "ResourceListOverride",
+        "type": "object"
+      },
       "Resources": {
         "additionalProperties": false,
         "properties": {
@@ -5631,6 +5661,21 @@
           }
         },
         "title": "Resources",
+        "type": "object"
+      },
+      "ResourcesOverride": {
+        "additionalProperties": false,
+        "properties": {
+          "limits": {
+            "$ref": "#/components/schemas/ResourceListOverride",
+            "default": {}
+          },
+          "requests": {
+            "$ref": "#/components/schemas/ResourceListOverride",
+            "default": {}
+          }
+        },
+        "title": "ResourcesOverride",
         "type": "object"
       },
       "ReviewIn": {
@@ -6136,7 +6181,7 @@
           "resources": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/Resources"
+                "$ref": "#/components/schemas/ResourcesOverride"
               },
               {
                 "type": "null"

@@ -106,6 +106,11 @@ async def test_start_prompt_append_joins_after_the_prompt(
         ({"static": True}, ["static"]),
         ({"usage_quota": {"five_hour_pct": 10, "extra": 1}}, ["usage_quota.extra"]),
         ({"resources": {"limits": {}, "shares": {}}}, ["resources.shares"]),
+        ({"resources": {"limits": {"gpu": "1"}}}, ["resources.limits.gpu"]),
+        (
+            {"resources": {"requests": {"cpu": "1", "ephemeral-storage": "1Gi"}}},
+            ["resources.requests.ephemeral-storage"],
+        ),
     ],
 )
 @pytest.mark.parametrize("where", ["manual", "entrypoint"])

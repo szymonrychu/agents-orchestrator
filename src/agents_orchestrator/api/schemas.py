@@ -24,7 +24,29 @@ from agents_orchestrator.settings import (
     SWEEP_KEEP_NEWEST_MAX,
     SWEEP_RETENTION_DAYS_MAX,
 )
-from agents_orchestrator.spec import Resources, SessionSpec, UsageQuota, UsageState
+from agents_orchestrator.spec import SessionSpec, UsageQuota, UsageState, _quantity
+
+
+class ResourceListOverride(BaseModel):
+    """An override's requests or limits: cpu and memory only; any other key (gpu,
+    ephemeral-storage, ...) is 422 `override_field_not_allowed`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cpu: str | None = None
+    memory: str | None = None
+
+    @field_validator("cpu", "memory")
+    @classmethod
+    def _positive(cls, v: str | None) -> str | None:
+        return v if v is None else _quantity(v)
+
+
+class ResourcesOverride(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    requests: ResourceListOverride = ResourceListOverride()
+    limits: ResourceListOverride = ResourceListOverride()
 
 
 class SessionOverrides(BaseModel):
@@ -43,7 +65,7 @@ class SessionOverrides(BaseModel):
     model: str | None = Field(default=None, min_length=1, max_length=200)
     effort: str | None = Field(default=None, min_length=1, max_length=50)
     usage_quota: UsageQuota | None = None
-    resources: Resources | None = None
+    resources: ResourcesOverride | None = None
 
 
 class OverrideOrigin(BaseModel):
