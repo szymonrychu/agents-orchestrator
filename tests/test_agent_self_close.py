@@ -117,8 +117,9 @@ async def test_refusal_after_handled_hints_the_passed_ids_too(pool, dsn):
     assert await handled_ids(pool, c["id"]) == []
 
 
-async def test_unhandled_inbound_refused_409_until_handled(pool, dsn):
-    c, _, _ = await hive(pool)
+@pytest.mark.parametrize("superleader", [False, True])
+async def test_unhandled_inbound_refused_409_until_handled(pool, dsn, superleader):
+    c, _, _ = await hive(pool, session_messaging=superleader)
     asker = await insert_session(pool)
     ids = [await inbound(pool, c["id"], asker) for _ in range(2)]
     r = await post_close(pool, dsn, c["id"], {"reason": "done"})

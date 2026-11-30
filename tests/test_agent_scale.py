@@ -23,8 +23,17 @@ from test_api_sessions import assert_error
 from agents_orchestrator.api.app import create_app
 
 
-async def hive(pool, *, replicas: int = 3, max_replicas: int = 4, static: bool = False):
+async def hive(
+    pool,
+    *,
+    replicas: int = 3,
+    max_replicas: int = 4,
+    static: bool = False,
+    session_messaging: bool = False,
+):
     spec = {"replicas": replicas, "max_replicas": max_replicas, "static": static}
+    if session_messaging:
+        spec["session_messaging"] = True
     c = await insert_session(pool, spec=spec)
     a0 = await insert_agent(pool, c["id"], ordinal=0, ready=True)
     a1 = await insert_agent(pool, c["id"], ordinal=1, ready=True)
