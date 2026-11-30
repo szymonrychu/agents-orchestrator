@@ -18,7 +18,7 @@ from psycopg_pool import AsyncConnectionPool
 from agents_orchestrator import inactivity, runaway, taskboard_client, usage_texts
 from agents_orchestrator.api import sessions as sessions_api
 from agents_orchestrator.api.scope import scope_of
-from agents_orchestrator.api.usage_gate import Breach, UsageSource
+from agents_orchestrator.api.usage_gate import Breach, UsageSource, UsageWindow
 from agents_orchestrator.db import handover, sessions, usage_limits
 from agents_orchestrator.settings import SHUTDOWN_MARGIN_SECONDS, Settings
 
@@ -35,6 +35,7 @@ class UsageNotices:
 
     pending: set[tuple[usage_texts.Level, datetime]] = field(default_factory=set)
     posted: set[tuple[usage_texts.Level, datetime]] = field(default_factory=set)
+    seeded: bool = False  # `pending` was filled from the sessions' stored states once
 
     def prune(self, now: datetime) -> None:
         self.pending = {e for e in self.pending if e[1] > now}
@@ -66,6 +67,8 @@ async def sweep_once(
     owner's usage notice tasks with no connection held. Each step runs on its own connection and
     a step that fails is logged and skipped: the other steps still run, and the failed one is
     retried next poll. The limits are passed on every poll, so they apply to running sessions."""
+
+    windows = await _usage_windows(usage)
 
     steps: list[tuple[str, Callable[[AsyncConnection], Awaitable[object]]]] = [
         (
@@ -108,7 +111,8 @@ async def sweep_once(
         ("park_runaway", lambda conn: sessions.park_breaching(conn, _decide(settings))),
         ("interrupt_parked", sessions.interrupt_parked),
         ("notify_parked", lambda conn: _notify_parked(conn, settings)),
-        ("usage", lambda conn: _usage(conn, settings, usage, notices)),
+        ("usage_seed", lambda conn: _seed_notices(conn, notices)),
+        ("usage", lambda conn: _usage(conn, settings, windows, notices)),
         ("usage_reassert", usage_limits.reassert_closes),
         (
             "usage_deadlines",
@@ -132,15 +136,39 @@ async def sweep_once(
         log.exception("usage notice tasks not posted; retrying next poll")
 
 
+async def _usage_windows(usage: UsageSource | None) -> dict[str, UsageWindow] | None:
+    """The usage windows, fetched once per pass before any pool connection is taken (the read
+    waits on HTTP); unreadable means unknown."""
+    if usage is None:
+        return None
+    try:
+        return await usage.current()
+    except Exception:
+        log.exception("usage windows not read; retrying next poll")
+        return None
+
+
+async def _seed_notices(conn: AsyncConnection, notices: UsageNotices) -> None:
+    """After a start, mark the owner notice task of each window the sessions are soft or hard in
+    pending: a task whose post was lost with the previous process is posted again, and the
+    taskboard dedupes by client_key those already there. Once per process."""
+    if notices.seeded:
+        return
+    for level, resets_at in await usage_limits.stored_notice_windows(conn):
+        entry = (level, usage_texts.window_of(resets_at))
+        if entry not in notices.posted:
+            notices.pending.add(entry)
+    notices.seeded = True
+
+
 async def _usage(
     conn: AsyncConnection,
     settings: Settings,
-    usage: UsageSource | None,
+    windows: dict[str, UsageWindow] | None,
     notices: UsageNotices,
 ) -> None:
     """Move usage states from the windows (fetched once per pass) and mark the owner's notice
     task of each level a session moved to pending, one per weekly window."""
-    windows = await usage.current() if usage is not None else None
     transitions = await usage_limits.apply_states(
         conn,
         windows,

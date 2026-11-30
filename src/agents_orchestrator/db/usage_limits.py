@@ -115,6 +115,18 @@ async def _list_active(conn: psycopg.AsyncConnection) -> list[Active]:
     ]
 
 
+async def stored_notice_windows(conn: psycopg.AsyncConnection) -> list[tuple[Level, datetime]]:
+    """The (level, weekly reset) of every unreset window an active session is soft or hard in, by
+    the reading that moved it: what the owner's notice tasks were posted for."""
+    async with conn.transaction(), conn.cursor() as cur:
+        await cur.execute(
+            "SELECT DISTINCT usage_state, usage_resets_at FROM sessions"
+            " WHERE desired = 'active' AND usage_state IN ('soft', 'hard')"
+            " AND usage_resets_at > now()"
+        )
+        return [(state, resets_at) for state, resets_at in await cur.fetchall()]
+
+
 def _same_window(session: Active, window: usage_gate.UsageWindow, now: datetime) -> bool:
     resets_at = session.usage_resets_at
     return (
@@ -176,7 +188,9 @@ async def apply_states(
         target = usage_gate.state_of(breach)
         try:
             if target == session.usage_state:
-                if _higher(session, reading, now):
+                # a reading of a window that has already reset is not stored: it would rewrite
+                # every session each pass until agents-usage reports the new window
+                if reading.resets_at > now and _higher(session, reading, now):
                     await _record(conn, session, reading)
                 continue
             won = await _move(

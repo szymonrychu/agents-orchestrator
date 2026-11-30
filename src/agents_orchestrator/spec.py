@@ -1117,6 +1117,7 @@ def validate_spec(spec: SessionSpec, settings: Settings, stored: SessionSpec | N
         and (
             stored is None
             or stored.usage_quota is None
+            or stored.usage_quota.seven_day_pct is not None
             or quota.seven_day_soft_pct != stored.usage_quota.seven_day_soft_pct
         )
     ):

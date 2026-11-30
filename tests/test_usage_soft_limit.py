@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import psycopg
 import pytest
 from factories import insert_session
 from fastapi.exceptions import RequestValidationError
@@ -73,6 +74,16 @@ async def test_soft_must_be_below_hard_on_session_patch(pool, dsn, soft, hard, d
             assert (caught.value.status, caught.value.code) == (422, "invalid_request")
 
 
+async def test_create_from_preset_ignores_soft_overtaken_by_lowered_default(pool, dsn):
+    async with client_for(gated(make_settings(dsn), pool, Upstream())) as http:
+        preset = await make_preset(http, "old-soft", {"usage_quota": {"seven_day_soft_pct": 95}})
+    lowered = gated(make_settings(dsn, usage_quota_default=90), pool, Upstream())
+    async with client_for(lowered) as http:
+        r = await http.post(C, json={"preset_id": preset["id"], "slug": "kept"})
+    assert r.status_code == 201, r.text
+    assert r.json()["spec"]["usage_quota"]["seven_day_soft_pct"] is None
+
+
 async def test_create_refused_at_soft(pool, dsn):
     app = gated(make_settings(dsn), pool, Upstream(windows(seven_day=85.0)))
     async with client_for(app) as http:
@@ -99,6 +110,7 @@ async def test_admin_usage_lists_session_states(pool, dsn):
     async with pool.connection() as conn:
         await conn.execute("INSERT INTO projects (slug, name) VALUES ('other', 'Other')")
     soft = await alone(pool, "u-soft", project="other")
+    await insert_session(pool, slug="u-gone", desired="deleting")
     async with pool.connection() as conn:
         await conn.execute("UPDATE sessions SET usage_state = 'soft' WHERE id = %s", (soft.id,))
         await conn.execute(
@@ -122,6 +134,21 @@ async def test_admin_usage_lists_session_states(pool, dsn):
     assert by_slug["u-boss"]["seven_day_soft_pct"] is None
     assert by_slug["u-boss"]["seven_day_hard_pct"] == 100
     assert by_slug["u-boss"]["usage_state"] == "ok"
+    assert "u-gone" not in by_slug
+
+
+async def test_admin_usage_session_read_failure_keeps_windows(pool, dsn, monkeypatch):
+    async def broken(*_):
+        raise psycopg.OperationalError("db gone")
+
+    monkeypatch.setattr("agents_orchestrator.api.admin._usage_session_views", broken)
+    boss = await alone(pool, "u-boss", superleader=True)
+    app = gated(agent_settings(dsn), pool, Upstream(windows(seven_day=10)))
+    async with agent_client(app, boss.leader_ip) as http:
+        r = await http.get(USAGE, headers=headers(boss.id))
+    assert r.status_code == 200, r.text
+    assert r.json()["sessions"] == []
+    assert r.json()["seven_day"]["utilization_pct"] == 10.0
 
 
 async def test_admin_usage_leader_sees_only_its_projects(pool, dsn):
@@ -155,6 +182,7 @@ def test_unchanged_soft_below_lowered_default_is_exempt() -> None:
             None,
             SessionSpec(),
             SessionSpec(usage_quota=UsageQuota(seven_day_soft_pct=70)),
+            SessionSpec(usage_quota=UsageQuota(seven_day_soft_pct=90, seven_day_pct=95)),
         ):
             with pytest.raises(SpecInvalid):
                 validate_spec(new, lowered, stored=old)

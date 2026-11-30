@@ -707,6 +707,14 @@ async def _create_from_preset(
             "moved them yet",
         )
     raw.setdefault("replicas", settings.default_replicas)
+    quota = raw.get("usage_quota") or {}
+    if (
+        quota.get("seven_day_pct") is None
+        and (quota.get("seven_day_soft_pct") or 0) >= settings.usage_quota_default
+    ):
+        # a soft limit the lowered default hard limit has overtaken never fires before the hard
+        # one: treated as unset, so the preset still starts sessions
+        raw["usage_quota"] = {k: v for k, v in quota.items() if k != "seven_day_soft_pct"}
     if overrides is not None:
         _apply_overrides(raw, overrides, by_superleader=created_by_session is not None)
     try:

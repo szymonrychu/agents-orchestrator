@@ -460,3 +460,38 @@ async def test_high_water_reading_kept_across_limit_change(pool):
         await _pass(pool, FakeUsage(weekly(86.0)))  # another replica's stale cache
     assert (await _row(pool, s["id"]))["usage_state"] == "soft"
     assert [n for n, _, _ in await _notices(pool, s["id"])] == ["usage_soft"]
+
+
+async def test_past_window_reading_not_rewritten(pool):
+    s = await insert_session(pool, spec=SOFT_SPEC)
+    past = datetime.now(UTC) - timedelta(hours=1)
+    for _ in range(2):
+        await _pass(pool, FakeUsage(weekly(PERCENT["ok"], past)))
+    row = await _row(pool, s["id"])
+    assert row["usage_percent"] is None and row["usage_resets_at"] is None
+
+
+@pytest.mark.parametrize("level", ["soft", "hard"])
+async def test_owner_notice_survives_restart(pool, level):
+    await insert_session(pool, spec=SOFT_SPEC)
+    usage = FakeUsage(weekly(PERCENT[level]))
+    seen, down = _taskboard([503] * 5)
+    await _pass(pool, usage, _tb_settings(), transport=down)
+    assert seen  # the post was tried and failed; the process then restarts
+    seen, up = _taskboard([])
+    await _pass(pool, usage, _tb_settings(), autoclose.UsageNotices(), up)
+    assert [body["client_key"] for body in seen] == [f"usage-{level}-20300106T120000Z"]
+
+
+async def test_usage_fetched_before_taking_a_connection(pool):
+    await insert_session(pool, spec=SOFT_SPEC)
+    in_use: list[int] = []
+
+    class Probe(FakeUsage):
+        async def current(self):
+            stats = pool.get_stats()
+            in_use.append(stats["pool_size"] - stats["pool_available"])
+            return await super().current()
+
+    await _pass(pool, Probe(weekly(PERCENT["soft"])))
+    assert in_use == [0]
