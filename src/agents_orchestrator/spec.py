@@ -20,6 +20,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
+    ValidationError,
     ValidationInfo,
     field_validator,
     model_serializer,
@@ -1104,8 +1105,6 @@ def drop_overtaken_soft(raw: dict, default_pct: int) -> dict:
     """The raw spec without a `usage_quota.seven_day_soft_pct` that the default hard limit has
     overtaken (it never fires before the hard one), the rest of the quota kept; `raw` itself is
     not changed. An invalid quota is left for the validation that follows to report."""
-    from pydantic import ValidationError
-
     quota = raw.get("usage_quota")
     if not isinstance(quota, dict):
         return raw
@@ -1128,7 +1127,6 @@ def validate_spec(spec: SessionSpec, settings: Settings, stored: SessionSpec | N
     session passes no `stored` and validates fully.
     """
     from any_mcp.config import AnyMcpConfig
-    from pydantic import ValidationError
 
     errors: list[str] = []
     if (

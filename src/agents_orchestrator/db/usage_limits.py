@@ -76,14 +76,6 @@ class Active:
     session_messaging: bool
 
 
-@dataclass(frozen=True)
-class Transition:
-    session_id: uuid.UUID
-    from_state: UsageState
-    to_state: UsageState
-    resets_at: datetime  # the weekly window of the reading it was judged on
-
-
 # The notice text of a transition: the breach it moved to (None: the limits lifted) and the
 # weekly window's reset.
 Compose = Callable[[Active, usage_gate.Breach | None, datetime], str]
