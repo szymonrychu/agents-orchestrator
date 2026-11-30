@@ -89,6 +89,18 @@ async def test_create_from_preset_ignores_soft_overtaken_by_lowered_default(pool
     )
 
 
+async def test_create_from_preset_drop_keeps_five_hour_limit(pool, dsn):
+    quota = {"five_hour_pct": 50, "seven_day_soft_pct": 95}
+    async with client_for(gated(make_settings(dsn), pool, Upstream())) as http:
+        preset = await make_preset(http, "five", {"usage_quota": quota})
+    lowered = gated(make_settings(dsn, usage_quota_default=90), pool, Upstream())
+    async with client_for(lowered) as http:
+        r = await http.post(C, json={"preset_id": preset["id"], "slug": "kept-five"})
+    assert r.status_code == 201, r.text
+    assert r.json()["spec"]["usage_quota"]["five_hour_pct"] == 50
+    assert r.json()["spec"]["usage_quota"]["seven_day_soft_pct"] is None
+
+
 async def test_create_refused_at_soft(pool, dsn):
     app = gated(make_settings(dsn), pool, Upstream(windows(seven_day=85.0)))
     async with client_for(app) as http:
@@ -139,7 +151,7 @@ async def test_admin_usage_lists_session_states(pool, dsn):
     assert by_slug["u-boss"]["seven_day_soft_pct"] is None
     assert by_slug["u-boss"]["seven_day_hard_pct"] == 100
     assert by_slug["u-boss"]["usage_state"] == "ok"
-    assert "u-gone" not in by_slug
+    assert by_slug["u-gone"]["usage_state"] == "ok"  # in its close grace: still counted
 
 
 @pytest.mark.parametrize(

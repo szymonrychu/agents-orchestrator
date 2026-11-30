@@ -35,11 +35,10 @@ from agents_orchestrator.spec import (
     Ref,
     SessionSpec,
     SpecInvalid,
-    UsageQuota,
+    drop_overtaken_soft,
     fill_resource_defaults,
     generated_slug,
     init_scripts_hash,
-    soft_overtaken,
     transcripts_enabled,
     validate_slug,
     validate_spec,
@@ -677,22 +676,18 @@ def _apply_overrides(
         raw["start_prompt"] = prompt
 
 
-def _drop_overtaken_soft(raw: dict, preset_name: str, settings: Settings) -> None:
+def _drop_overtaken_soft(raw: dict, preset_name: str, settings: Settings) -> dict:
     """A soft limit the lowered default hard limit has overtaken never fires before the hard one:
     treated as unset, so the preset still starts sessions."""
-    quota = raw.get("usage_quota") or {}
-    try:
-        overtaken = soft_overtaken(UsageQuota.model_validate(quota), settings.usage_quota_default)
-    except ValidationError:
-        overtaken = False  # reported as a 422 by the validation that follows
-    if overtaken:
+    kept = drop_overtaken_soft(raw, settings.usage_quota_default)
+    if kept is not raw:
         log.info(
             "preset '%s': soft limit %s%% dropped, not below the default hard limit %s%%",
             preset_name,
-            quota["seven_day_soft_pct"],
+            raw["usage_quota"]["seven_day_soft_pct"],
             settings.usage_quota_default,
         )
-        raw["usage_quota"] = {k: v for k, v in quota.items() if k != "seven_day_soft_pct"}
+    return kept
 
 
 async def _create_from_preset(
@@ -730,7 +725,7 @@ async def _create_from_preset(
             "moved them yet",
         )
     raw.setdefault("replicas", settings.default_replicas)
-    _drop_overtaken_soft(raw, preset.name, settings)
+    raw = _drop_overtaken_soft(raw, preset.name, settings)
     if overrides is not None:
         _apply_overrides(raw, overrides, by_superleader=created_by_session is not None)
     try:

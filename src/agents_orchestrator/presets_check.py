@@ -18,8 +18,8 @@ from agents_orchestrator.settings import Settings
 from agents_orchestrator.spec import (
     SessionSpec,
     SpecInvalid,
+    drop_overtaken_soft,
     fill_resource_defaults,
-    soft_overtaken,
     validate_spec,
 )
 
@@ -36,6 +36,7 @@ def _plain_values(raw: dict) -> list[str]:
 
 def problems(raw: dict, settings: Settings) -> list[str]:
     """Why a session create from this stored spec would be refused; empty when it would not."""
+    raw = drop_overtaken_soft(raw, settings.usage_quota_default)  # a create drops it too
     raw = dict(raw)
     raw.setdefault("replicas", settings.default_replicas)
     try:
@@ -43,9 +44,6 @@ def problems(raw: dict, settings: Settings) -> list[str]:
     except ValidationError as exc:
         found = [f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors()]
     else:
-        if soft_overtaken(spec.usage_quota, settings.usage_quota_default):
-            # a create drops it (api.sessions._create_from_preset), so it never refuses one
-            spec = spec.model_copy(update={"usage_quota": None})
         try:
             validate_spec(fill_resource_defaults(spec, settings), settings)
         except SpecInvalid as exc:

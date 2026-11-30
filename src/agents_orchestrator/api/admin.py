@@ -1163,9 +1163,10 @@ async def cancel_session_message(
 async def _usage_session_views(
     conn: psycopg.AsyncConnection, projects: tuple[str, ...] | None, settings: Settings
 ) -> list[schemas.UsageSessionView]:
-    """The usage view of the active sessions belonging (home or extra) to any of `projects`
-    (None: all), from a narrow read of the columns shown, not the whole row and spec."""
-    where, params = " WHERE desired = 'active'", ()
+    """The usage view of the sessions (active, or in their close grace) belonging (home or extra)
+    to any of `projects` (None: all), from a narrow read of the columns shown, not the whole row
+    and spec."""
+    where, params = " WHERE desired IN ('active', 'deleting')", ()
     if projects is not None:
         where += " AND (project = ANY(%s) OR extra_projects && %s::text[])"
         params = (list(projects), list(projects))

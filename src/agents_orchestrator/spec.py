@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import TYPE_CHECKING, Annotated, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NamedTuple, TypeGuard
 from urllib.parse import urlparse
 
 from pydantic import (
@@ -1089,7 +1089,7 @@ def _template_problems(spec: SessionSpec) -> list[str]:  # noqa: C901
     return errors
 
 
-def soft_overtaken(quota: UsageQuota | None, default_pct: int) -> bool:
+def soft_overtaken(quota: UsageQuota | None, default_pct: int) -> TypeGuard[UsageQuota]:
     """A weekly soft limit with no explicit hard limit at or above the default hard limit: it
     never fires before the hard one."""
     return (
@@ -1098,6 +1098,24 @@ def soft_overtaken(quota: UsageQuota | None, default_pct: int) -> bool:
         and quota.seven_day_pct is None
         and quota.seven_day_soft_pct >= default_pct
     )
+
+
+def drop_overtaken_soft(raw: dict, default_pct: int) -> dict:
+    """The raw spec without a `usage_quota.seven_day_soft_pct` that the default hard limit has
+    overtaken (it never fires before the hard one), the rest of the quota kept; `raw` itself is
+    not changed. An invalid quota is left for the validation that follows to report."""
+    from pydantic import ValidationError
+
+    quota = raw.get("usage_quota")
+    if not isinstance(quota, dict):
+        return raw
+    try:
+        overtaken = soft_overtaken(UsageQuota.model_validate(quota), default_pct)
+    except ValidationError:
+        return raw
+    if not overtaken:
+        return raw
+    return {**raw, "usage_quota": {k: v for k, v in quota.items() if k != "seven_day_soft_pct"}}
 
 
 def validate_spec(spec: SessionSpec, settings: Settings, stored: SessionSpec | None = None) -> None:  # noqa: C901, PLR0912, PLR0915
@@ -1120,15 +1138,11 @@ def validate_spec(spec: SessionSpec, settings: Settings, stored: SessionSpec | N
     ):
         errors.append(f"image {spec.image!r} is not in the allowed agent images")
     quota = spec.usage_quota
-    if (
-        soft_overtaken(quota, settings.usage_quota_default)
-        and quota is not None
-        and (
-            stored is None
-            or stored.usage_quota is None
-            or stored.usage_quota.seven_day_pct is not None
-            or quota.seven_day_soft_pct != stored.usage_quota.seven_day_soft_pct
-        )
+    if soft_overtaken(quota, settings.usage_quota_default) and (
+        stored is None
+        or stored.usage_quota is None
+        or stored.usage_quota.seven_day_pct is not None
+        or quota.seven_day_soft_pct != stored.usage_quota.seven_day_soft_pct
     ):
         errors.append(
             "usage_quota.seven_day_soft_pct: must be lower than the effective seven_day_pct "

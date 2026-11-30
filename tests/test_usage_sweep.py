@@ -432,6 +432,25 @@ async def test_expired_window_notice_not_posted(pool):
     assert seen == [] and await _notice_rows(pool) == [("hard", "expired")]
 
 
+async def test_one_notice_row_when_window_straddles_a_minute(pool):
+    for resets in (RESETS + timedelta(seconds=-2), RESETS + timedelta(seconds=2)):
+        await insert_session(pool, spec=SOFT_SPEC)
+        await _pass(pool, FakeUsage(weekly(PERCENT["soft"], resets)))
+    assert await _notice_rows(pool) == [("soft", "pending")]
+
+
+async def test_notice_row_kept_until_the_real_reset_minute_ends(pool):
+    now = datetime.now(UTC)
+    early = now - timedelta(seconds=30)  # window_at is the minute of a reset up to 59 s ahead
+    late = now - timedelta(seconds=90)
+    await _sql(pool, "INSERT INTO usage_notices (level, window_at) VALUES ('soft', %s)", (early,))
+    await _sql(pool, "INSERT INTO usage_notices (level, window_at) VALUES ('hard', %s)", (late,))
+    async with pool.connection() as conn:
+        pending = await usage_limits.pending_notices(conn)
+    assert pending == [("soft", early)]
+    assert await _notice_rows(pool) == [("hard", "expired"), ("soft", "pending")]
+
+
 @pytest.mark.parametrize("superleader", [False, True], ids=["leader", "superleader"])
 async def test_soft_notice_asks_self_close_for_leader_and_superleader(pool, superleader):
     s = await insert_session(pool, spec={**SOFT_SPEC, "session_messaging": superleader})

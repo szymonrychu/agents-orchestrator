@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from agents_orchestrator.spec import SessionSpec, UsageQuota
+from agents_orchestrator.spec import SessionSpec, UsageQuota, drop_overtaken_soft
 
 
 def test_valid():
@@ -32,3 +32,19 @@ def test_extra_forbidden():
 def test_sparse():
     assert "usage_quota" not in SessionSpec().model_dump(exclude_unset=True)
     assert SessionSpec().usage_quota is None
+
+
+def test_drop_overtaken_soft_keeps_other_limits():
+    raw = {"usage_quota": {"five_hour_pct": 50, "seven_day_soft_pct": 95}, "replicas": 1}
+    assert drop_overtaken_soft(raw, 90) == {"usage_quota": {"five_hour_pct": 50}, "replicas": 1}
+    assert raw["usage_quota"]["seven_day_soft_pct"] == 95  # the input is not mutated
+
+
+def test_drop_overtaken_soft_leaves_other_specs_alone():
+    for raw in (
+        {"usage_quota": {"five_hour_pct": 50, "seven_day_soft_pct": 80}},
+        {"usage_quota": {"seven_day_pct": 99, "seven_day_soft_pct": 95}},
+        {"usage_quota": {"five_hour_pct": 0}},
+        {},
+    ):
+        assert drop_overtaken_soft(raw, 90) == raw
