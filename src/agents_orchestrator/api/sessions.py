@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import logging
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -34,14 +35,18 @@ from agents_orchestrator.spec import (
     Ref,
     SessionSpec,
     SpecInvalid,
+    UsageQuota,
     fill_resource_defaults,
     generated_slug,
     init_scripts_hash,
+    soft_overtaken,
     transcripts_enabled,
     validate_slug,
     validate_spec,
 )
 from agents_orchestrator.tokens import tokens_for
+
+log = logging.getLogger(__name__)
 
 
 def get_settings(request: Request) -> Settings:
@@ -672,6 +677,24 @@ def _apply_overrides(
         raw["start_prompt"] = prompt
 
 
+def _drop_overtaken_soft(raw: dict, preset_name: str, settings: Settings) -> None:
+    """A soft limit the lowered default hard limit has overtaken never fires before the hard one:
+    treated as unset, so the preset still starts sessions."""
+    quota = raw.get("usage_quota") or {}
+    try:
+        overtaken = soft_overtaken(UsageQuota.model_validate(quota), settings.usage_quota_default)
+    except ValidationError:
+        overtaken = False  # reported as a 422 by the validation that follows
+    if overtaken:
+        log.info(
+            "preset '%s': soft limit %s%% dropped, not below the default hard limit %s%%",
+            preset_name,
+            quota["seven_day_soft_pct"],
+            settings.usage_quota_default,
+        )
+        raw["usage_quota"] = {k: v for k, v in quota.items() if k != "seven_day_soft_pct"}
+
+
 async def _create_from_preset(
     conn,
     preset_id: uuid.UUID,
@@ -707,14 +730,7 @@ async def _create_from_preset(
             "moved them yet",
         )
     raw.setdefault("replicas", settings.default_replicas)
-    quota = raw.get("usage_quota") or {}
-    if (
-        quota.get("seven_day_pct") is None
-        and (quota.get("seven_day_soft_pct") or 0) >= settings.usage_quota_default
-    ):
-        # a soft limit the lowered default hard limit has overtaken never fires before the hard
-        # one: treated as unset, so the preset still starts sessions
-        raw["usage_quota"] = {k: v for k, v in quota.items() if k != "seven_day_soft_pct"}
+    _drop_overtaken_soft(raw, preset.name, settings)
     if overrides is not None:
         _apply_overrides(raw, overrides, by_superleader=created_by_session is not None)
     try:

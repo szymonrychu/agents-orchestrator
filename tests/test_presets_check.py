@@ -77,3 +77,10 @@ def test_command_is_registered_and_prints(dsn, monkeypatch, capsys):
     monkeypatch.setattr(cli, "_settings", lambda: make_settings(dsn))
     assert cli.main(["presets-check"]) == 1
     assert "bad" in capsys.readouterr().out
+
+
+def test_overtaken_soft_limit_is_not_reported(dsn):
+    """A create drops a soft limit the default hard limit has overtaken, so it never refuses."""
+    seed(dsn, "old-soft", {"usage_quota": {"seven_day_soft_pct": 95}})
+    code, text = run(dsn, make_settings(dsn, usage_quota_default=90))
+    assert code == 0, text

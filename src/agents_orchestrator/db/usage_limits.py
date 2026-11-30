@@ -37,6 +37,7 @@ from agents_orchestrator.usage_texts import (
     NOTICE_LIFTED,
     NOTICE_SOFT,
     Level,
+    window_of,
 )
 
 log = logging.getLogger(__name__)
@@ -115,16 +116,30 @@ async def _list_active(conn: psycopg.AsyncConnection) -> list[Active]:
     ]
 
 
-async def stored_notice_windows(conn: psycopg.AsyncConnection) -> list[tuple[Level, datetime]]:
-    """The (level, weekly reset) of every unreset window an active session is soft or hard in, by
-    the reading that moved it: what the owner's notice tasks were posted for."""
-    async with conn.transaction(), conn.cursor() as cur:
-        await cur.execute(
-            "SELECT DISTINCT usage_state, usage_resets_at FROM sessions"
-            " WHERE desired = 'active' AND usage_state IN ('soft', 'hard')"
-            " AND usage_resets_at > now()"
+async def pending_notices(conn: psycopg.AsyncConnection) -> list[tuple[Level, datetime]]:
+    """The owner notice tasks still to post, oldest window first; those of a window that has
+    reset are marked expired (status-guarded) and left out."""
+    async with conn.transaction():
+        await conn.execute(
+            "UPDATE usage_notices SET status = 'expired'"
+            " WHERE status = 'pending' AND window_at <= now()"
         )
-        return [(state, resets_at) for state, resets_at in await cur.fetchall()]
+        cur = await conn.execute(
+            "SELECT level, window_at FROM usage_notices WHERE status = 'pending'"
+            " ORDER BY window_at, level"
+        )
+        return await cur.fetchall()
+
+
+async def mark_notice_sent(
+    conn: psycopg.AsyncConnection, level: Level, window_at: datetime
+) -> None:
+    async with conn.transaction():
+        await conn.execute(
+            "UPDATE usage_notices SET status = 'sent'"
+            " WHERE level = %s AND window_at = %s AND status = 'pending'",
+            (level, window_at),
+        )
 
 
 def _same_window(session: Active, window: usage_gate.UsageWindow, now: datetime) -> bool:
@@ -256,6 +271,13 @@ async def _move(
         notice = NOTICES[target]
         await enqueue_message(conn, session.id, text, lane=notice.lane, notice=notice.notice)
         await notify(conn, sessions.CHANNEL, {"session_id": str(session.id)})
+        if notice.level is not None:
+            # one owner notice per level and window, whichever session crosses first
+            await conn.execute(
+                "INSERT INTO usage_notices (level, window_at) VALUES (%s, %s)"
+                " ON CONFLICT DO NOTHING",
+                (notice.level, window_of(reading.resets_at)),
+            )
     return True
 
 

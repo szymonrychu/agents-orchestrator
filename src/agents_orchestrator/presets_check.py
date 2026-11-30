@@ -15,7 +15,13 @@ from psycopg.rows import dict_row
 from pydantic import ValidationError
 
 from agents_orchestrator.settings import Settings
-from agents_orchestrator.spec import SessionSpec, SpecInvalid, fill_resource_defaults, validate_spec
+from agents_orchestrator.spec import (
+    SessionSpec,
+    SpecInvalid,
+    fill_resource_defaults,
+    soft_overtaken,
+    validate_spec,
+)
 
 _MASK_MIN = 4
 
@@ -37,6 +43,9 @@ def problems(raw: dict, settings: Settings) -> list[str]:
     except ValidationError as exc:
         found = [f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors()]
     else:
+        if soft_overtaken(spec.usage_quota, settings.usage_quota_default):
+            # a create drops it (api.sessions._create_from_preset), so it never refuses one
+            spec = spec.model_copy(update={"usage_quota": None})
         try:
             validate_spec(fill_resource_defaults(spec, settings), settings)
         except SpecInvalid as exc:

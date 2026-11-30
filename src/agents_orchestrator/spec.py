@@ -1089,6 +1089,17 @@ def _template_problems(spec: SessionSpec) -> list[str]:  # noqa: C901
     return errors
 
 
+def soft_overtaken(quota: UsageQuota | None, default_pct: int) -> bool:
+    """A weekly soft limit with no explicit hard limit at or above the default hard limit: it
+    never fires before the hard one."""
+    return (
+        quota is not None
+        and quota.seven_day_soft_pct is not None
+        and quota.seven_day_pct is None
+        and quota.seven_day_soft_pct >= default_pct
+    )
+
+
 def validate_spec(spec: SessionSpec, settings: Settings, stored: SessionSpec | None = None) -> None:  # noqa: C901, PLR0912, PLR0915
     """Validate a spec.
 
@@ -1110,10 +1121,8 @@ def validate_spec(spec: SessionSpec, settings: Settings, stored: SessionSpec | N
         errors.append(f"image {spec.image!r} is not in the allowed agent images")
     quota = spec.usage_quota
     if (
-        quota is not None
-        and quota.seven_day_soft_pct is not None
-        and quota.seven_day_pct is None
-        and quota.seven_day_soft_pct >= settings.usage_quota_default
+        soft_overtaken(quota, settings.usage_quota_default)
+        and quota is not None
         and (
             stored is None
             or stored.usage_quota is None

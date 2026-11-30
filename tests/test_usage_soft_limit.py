@@ -74,7 +74,8 @@ async def test_soft_must_be_below_hard_on_session_patch(pool, dsn, soft, hard, d
             assert (caught.value.status, caught.value.code) == (422, "invalid_request")
 
 
-async def test_create_from_preset_ignores_soft_overtaken_by_lowered_default(pool, dsn):
+async def test_create_from_preset_ignores_soft_overtaken_by_lowered_default(pool, dsn, caplog):
+    caplog.set_level("INFO")
     async with client_for(gated(make_settings(dsn), pool, Upstream())) as http:
         preset = await make_preset(http, "old-soft", {"usage_quota": {"seven_day_soft_pct": 95}})
     lowered = gated(make_settings(dsn, usage_quota_default=90), pool, Upstream())
@@ -82,6 +83,10 @@ async def test_create_from_preset_ignores_soft_overtaken_by_lowered_default(pool
         r = await http.post(C, json={"preset_id": preset["id"], "slug": "kept"})
     assert r.status_code == 201, r.text
     assert r.json()["spec"]["usage_quota"]["seven_day_soft_pct"] is None
+    assert any(
+        "old-soft" in m and "95" in m and "90" in m
+        for m in (rec.getMessage() for rec in caplog.records if rec.levelname == "INFO")
+    )
 
 
 async def test_create_refused_at_soft(pool, dsn):
@@ -137,14 +142,23 @@ async def test_admin_usage_lists_session_states(pool, dsn):
     assert "u-gone" not in by_slug
 
 
-async def test_admin_usage_session_read_failure_keeps_windows(pool, dsn, monkeypatch):
+@pytest.mark.parametrize(
+    ("error", "kept"),
+    [(psycopg.OperationalError, True), (psycopg.ProgrammingError, False)],
+    ids=["operational", "programming"],
+)
+async def test_admin_usage_session_read_failure_keeps_windows(pool, dsn, monkeypatch, error, kept):
     async def broken(*_):
-        raise psycopg.OperationalError("db gone")
+        raise error("db gone")
 
     monkeypatch.setattr("agents_orchestrator.api.admin._usage_session_views", broken)
     boss = await alone(pool, "u-boss", superleader=True)
     app = gated(agent_settings(dsn), pool, Upstream(windows(seven_day=10)))
     async with agent_client(app, boss.leader_ip) as http:
+        if not kept:  # a bug (not an unreachable database) is not swallowed
+            with pytest.raises(error):
+                await http.get(USAGE, headers=headers(boss.id))
+            return
         r = await http.get(USAGE, headers=headers(boss.id))
     assert r.status_code == 200, r.text
     assert r.json()["sessions"] == []

@@ -41,12 +41,11 @@ def settings(dsn: str = "postgresql://unused/db", **kw) -> Settings:
     return Settings(database_url=dsn, agent_image="img:1", **kw)
 
 
-async def _pass(pool, usage, cfg=None, notices=None, transport=None) -> None:
+async def _pass(pool, usage, cfg=None, transport=None) -> None:
     await autoclose.sweep_once(
         pool,
         cfg or settings(),
         usage,
-        notices if notices is not None else autoclose.UsageNotices(),
         taskboard_transport=transport,
     )
 
@@ -284,12 +283,11 @@ async def test_taskboard_notice_once_per_window(pool):
     for _ in range(2):
         await insert_session(pool, spec=SOFT_SPEC)
     seen, tr = _taskboard([])
-    notices = autoclose.UsageNotices()
     usage = FakeUsage(weekly(PERCENT["soft"]))
     for _ in range(2):
-        await _pass(pool, usage, _tb_settings(), notices, tr)
+        await _pass(pool, usage, _tb_settings(), tr)
     usage.windows = weekly(PERCENT["hard"])
-    await _pass(pool, usage, _tb_settings(), notices, tr)
+    await _pass(pool, usage, _tb_settings(), tr)
     keys = [body["client_key"] for body in seen]
     assert keys == ["usage-soft-20300106T120000Z", "usage-hard-20300106T120000Z"]
     assert all(body["project"] == "agents" for body in seen)
@@ -298,10 +296,9 @@ async def test_taskboard_notice_once_per_window(pool):
 async def test_taskboard_notice_retried_with_same_key(pool):
     await insert_session(pool, spec=SOFT_SPEC)
     seen, tr = _taskboard([503])
-    notices = autoclose.UsageNotices()
     usage = FakeUsage(weekly(PERCENT["soft"]))
     for _ in range(3):
-        await _pass(pool, usage, _tb_settings(), notices, tr)
+        await _pass(pool, usage, _tb_settings(), tr)
     assert [body["client_key"] for body in seen] == ["usage-soft-20300106T120000Z"] * 2
 
 
@@ -371,11 +368,10 @@ async def test_reask_past_ack_deadline_arms_from_now(pool):
 @pytest.mark.parametrize(("hard_pct", "state"), [(95, "hard"), (97, "ok")], ids=["stale", "raised"])
 async def test_stale_reading_never_moves_down(pool, hard_pct, state):
     s = await insert_session(pool, spec={"usage_quota": {"seven_day_pct": 95}})
-    replica_a, replica_b = autoclose.UsageNotices(), autoclose.UsageNotices()
     fresh = FakeUsage(weekly(96.0))
-    await _pass(pool, fresh, notices=replica_a)
+    await _pass(pool, fresh)
     await _ack_hard(pool, s["id"], 20)
-    await _pass(pool, fresh, notices=replica_a)
+    await _pass(pool, fresh)
     armed = (await _row(pool, s["id"]))["close_deadline_at"]
     assert armed is not None
     await _sql(
@@ -385,7 +381,7 @@ async def test_stale_reading_never_moves_down(pool, hard_pct, state):
         (str(hard_pct), s["id"]),
     )
     for _ in range(2):
-        await _pass(pool, FakeUsage(weekly(94.0)), notices=replica_b)
+        await _pass(pool, FakeUsage(weekly(94.0)))
     row = await _row(pool, s["id"])
     assert row["usage_state"] == state
     notices = [n for n, _, _ in await _notices(pool, s["id"])]
@@ -421,20 +417,19 @@ async def test_move_committed_before_taskboard_post(pool):
 
 async def test_taskboard_key_one_per_window_minute(pool):
     seen, tr = _taskboard([])
-    notices = autoclose.UsageNotices()
     for jitter in (3, 41):
         await insert_session(pool, spec=SOFT_SPEC)
         usage = FakeUsage(weekly(PERCENT["soft"], RESETS + timedelta(seconds=jitter)))
-        await _pass(pool, usage, _tb_settings(), notices, tr)
+        await _pass(pool, usage, _tb_settings(), tr)
     assert [body["client_key"] for body in seen] == ["usage-soft-20300106T120000Z"]
 
 
-async def test_expired_window_notices_pruned(pool):
+async def test_expired_window_notice_not_posted(pool):
     seen, tr = _taskboard([])
     past = datetime.now(UTC) - timedelta(minutes=1)
-    notices = autoclose.UsageNotices(pending={("hard", past)}, posted={("soft", past)})
-    await _pass(pool, FakeUsage(weekly(PERCENT["ok"])), _tb_settings(), notices, tr)
-    assert notices.pending == set() and notices.posted == set() and seen == []
+    await _sql(pool, "INSERT INTO usage_notices (level, window_at) VALUES ('hard', %s)", (past,))
+    await _pass(pool, FakeUsage(weekly(PERCENT["ok"])), _tb_settings(), tr)
+    assert seen == [] and await _notice_rows(pool) == [("hard", "expired")]
 
 
 @pytest.mark.parametrize("superleader", [False, True], ids=["leader", "superleader"])
@@ -471,16 +466,39 @@ async def test_past_window_reading_not_rewritten(pool):
     assert row["usage_percent"] is None and row["usage_resets_at"] is None
 
 
+async def _notice_rows(pool) -> list[tuple]:
+    async with pool.connection() as conn:
+        cur = await conn.execute("SELECT level, status FROM usage_notices ORDER BY level")
+        return await cur.fetchall()
+
+
 @pytest.mark.parametrize("level", ["soft", "hard"])
 async def test_owner_notice_survives_restart(pool, level):
     await insert_session(pool, spec=SOFT_SPEC)
     usage = FakeUsage(weekly(PERCENT[level]))
     seen, down = _taskboard([503] * 5)
-    await _pass(pool, usage, _tb_settings(), transport=down)
-    assert seen  # the post was tried and failed; the process then restarts
-    seen, up = _taskboard([])
-    await _pass(pool, usage, _tb_settings(), autoclose.UsageNotices(), up)
+    await _pass(pool, usage, _tb_settings(), down)
+    assert seen and await _notice_rows(pool) == [(level, "pending")]  # failed post stays pending
+    seen, up = _taskboard([])  # the process restarts: nothing is held in memory
+    await _pass(pool, usage, _tb_settings(), up)
     assert [body["client_key"] for body in seen] == [f"usage-{level}-20300106T120000Z"]
+    assert await _notice_rows(pool) == [(level, "sent")]
+
+
+async def test_hard_notice_posted_after_hard_sessions_discarded(pool):
+    s = await insert_session(pool, spec=SOFT_SPEC)
+    await _pass(pool, FakeUsage(weekly(PERCENT["hard"])))  # no taskboard: the row stays pending
+    await _sql(pool, "UPDATE sessions SET desired = 'deleting' WHERE id = %s", (s["id"],))
+    seen, tr = _taskboard([])
+    await _pass(pool, FakeUsage(weekly(PERCENT["hard"])), _tb_settings(), tr)
+    assert [body["client_key"] for body in seen] == ["usage-hard-20300106T120000Z"]
+
+
+async def test_two_sessions_crossing_in_one_window_make_one_row(pool):
+    for _ in range(2):
+        await insert_session(pool, spec=SOFT_SPEC)
+    await _pass(pool, FakeUsage(weekly(PERCENT["soft"])))
+    assert await _notice_rows(pool) == [("soft", "pending")]
 
 
 async def test_usage_fetched_before_taking_a_connection(pool):

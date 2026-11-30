@@ -1205,7 +1205,7 @@ async def get_usage(request: Request, pool: Pool, settings: Cfg, usage: Usage) -
         try:
             async with pool.connection() as conn:
                 return await _usage_session_views(conn, caller_projects(request), settings)
-        except psycopg.Error:
+        except psycopg.OperationalError:
             log.warning("usage view: sessions not read; answering the windows only", exc_info=True)
             return []
 
