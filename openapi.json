@@ -22826,7 +22826,7 @@
     },
     "/api/v1/presets/{preset_id}/overrides/check": {
       "post": {
-        "description": "Answer what a create from the preset with these binding overrides would (204 when it\naccepts them), so a trigger service refuses a bad binding when it is saved.",
+        "description": "Answer what a create from the preset with these binding overrides as its entrypoint level\nwould (204 when it accepts them), so a trigger service refuses a bad binding when it is\nsaved.",
         "operationId": "check_overrides_api_v1_presets__preset_id__overrides_check_post",
         "parameters": [
           {
@@ -22856,6 +22856,12 @@
           },
           "403": {
             "description": "privileged_target, override_not_tighter: refused for an agent"
+          },
+          "404": {
+            "description": "not_found: no such preset"
+          },
+          "409": {
+            "description": "preset_migration_pending: the preset still carries the removed `backup` entries and the volume migration has not moved them yet"
           },
           "422": {
             "description": "override_field_not_allowed, overrides_replicas_above_max, invalid_request: the create would refuse these overrides"

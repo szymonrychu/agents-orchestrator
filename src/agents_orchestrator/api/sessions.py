@@ -672,13 +672,12 @@ def _drop_overtaken_soft(raw: dict, preset_name: str, settings: Settings) -> dic
 async def preset_spec(
     preset: presets.Preset,
     settings: Settings,
-    *,
-    entrypoint: schemas.EntrypointRef | None,
-    manual: schemas.SessionOverrides | None,
-    manual_by_agent: bool,
+    levels: list[overrides_api.Level],
 ) -> tuple[SessionSpec, dict[str, str]]:
-    """The session spec a create from `preset` gets with these overrides, checked against the
-    current settings, and the origin of each overridden field (`overrides.merge`)."""
+    """The session spec a create from `preset` gets with these override levels, checked against
+    the current settings, and the origin of each overridden field (`overrides.merge`). An
+    overtaken soft limit is dropped from the preset before the merge and from the result after
+    it, so an override cannot bring one back."""
     raw = dict(preset.spec)
     if not raw.get("backup"):  # an empty or null key is leftover, never a pending migration
         raw.pop("backup", None)
@@ -693,11 +692,11 @@ async def preset_spec(
     raw = _drop_overtaken_soft(raw, preset.name, settings)
     raw, origins = overrides_api.merge(
         raw,
-        entrypoint,
-        manual,
-        manual_by_agent=manual_by_agent,
+        levels,
         default_quota=settings.usage_quota_default,
+        default_resources=settings.default_resources(),
     )
+    raw = _drop_overtaken_soft(raw, preset.name, settings)
     try:
         spec = await run_in_threadpool(check_spec, SessionSpec.model_validate(raw), settings)
     except ValidationError as exc:
@@ -731,13 +730,13 @@ async def _create_from_preset(
         pinned is not None and vault_client.effective_labels(preset) != pinned.labels
     ):
         raise ApiError(409, "conflict", "the preset changed meanwhile; retry")
-    spec, _origins = await preset_spec(
-        preset,
-        settings,
-        entrypoint=entrypoint,
-        manual=overrides,
-        manual_by_agent=created_by_session is not None,
-    )
+    levels = [overrides_api.entrypoint_level(entrypoint)] if entrypoint is not None else []
+    if overrides is not None:
+        writer: overrides_api.Writer = "service" if created_by_service else "user"
+        if created_by_session is not None:
+            writer = "agent"
+        levels.append(overrides_api.Level(overrides_api.MANUAL, overrides, writer))
+    spec, _origins = await preset_spec(preset, settings, levels)
     provenance = {
         "preset_id": preset.id,
         "preset_name": preset.name,

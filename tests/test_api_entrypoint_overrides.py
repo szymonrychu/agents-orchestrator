@@ -120,23 +120,29 @@ async def test_fixed_core_fields_are_not_overridable(app, overrides, fields, whe
     assert r.json()["error"]["fields"] == fields
 
 
+DYNAMIC = {"replicas": 2, "max_replicas": 3}
+
+
 @pytest.mark.parametrize(
-    ("overrides", "status"),
+    ("spec", "overrides", "expected"),
     [
-        ({"max_replicas": 2, "replicas": 3}, 422),
-        ({"max_replicas": 1}, 422),
-        ({"max_replicas": 4, "replicas": 4}, 201),
+        (DYNAMIC, {"max_replicas": 2, "replicas": 3}, None),
+        (DYNAMIC, {"max_replicas": 1}, (1, 1)),
+        (DYNAMIC, {"max_replicas": 4, "replicas": 4}, (4, 4)),
+        ({"replicas": 2, "max_replicas": 2, "static": True}, {"max_replicas": 1}, (1, 1)),
     ],
 )
-async def test_replicas_capped_by_the_effective_max_replicas(app, overrides, status):
-    pid = await preset(app, {"replicas": 2, "max_replicas": 3})
+async def test_replicas_capped_by_the_effective_max_replicas(app, spec, overrides, expected):
+    """An explicit replicas above the ceiling is refused; the preset's own replicas is clamped
+    to a lowered ceiling."""
+    pid = await preset(app, spec)
     async with main(app) as http:
         r = await http.post(C, json={"preset_id": pid, "slug": "cap", "overrides": overrides})
-    if status == 422:
+    if expected is None:
         assert_error(r, 422, "overrides_replicas_above_max")
     else:
         assert r.status_code == 201, r.text
-        assert (r.json()["spec"]["replicas"], r.json()["spec"]["max_replicas"]) == (4, 4)
+        assert (r.json()["spec"]["replicas"], r.json()["spec"]["max_replicas"]) == expected
 
 
 LIMITS = {
@@ -168,6 +174,62 @@ async def test_only_an_agent_written_entrypoint_must_tighten(app, overrides, fie
         assert r.json()["error"]["fields"] == fields
     else:
         assert r.status_code == 201, r.text
+
+
+@pytest.mark.parametrize(
+    ("limits", "status"),
+    [({"cpu": "64", "memory": "256Gi"}, 403), ({"cpu": "4"}, 201), ({"memory": "2Gi"}, 201)],
+)
+async def test_agent_resources_judged_against_the_default_where_the_preset_has_none(
+    app, limits, status
+):
+    pid = await preset(app, {})
+    over = {"resources": {"limits": limits}}
+    body = {"preset_id": pid, "slug": "res", "entrypoint": entrypoint(over, "agent")}
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    if status == 403:
+        assert_error(r, 403, "override_not_tighter")
+        assert r.json()["error"]["fields"] == ["resources.limits.cpu", "resources.limits.memory"]
+    else:
+        assert r.status_code == 201, r.text
+
+
+@pytest.mark.parametrize(("port", "status"), [("service", 403), ("main", 201)])
+async def test_manual_overrides_of_a_calling_service_must_tighten(app, port, status):
+    """A trigger service cannot vouch that a human wrote its manual overrides."""
+    pid = await preset(app, LIMITS)
+    looser = {"usage_quota": {"five_hour_pct": 80, "seven_day_soft_pct": 40}}
+    async with service(app) if port == "service" else main(app) as http:
+        r = await http.post(C, json={"preset_id": pid, "slug": "svc", "overrides": looser})
+    if status == 403:
+        assert_error(r, 403, "override_not_tighter")
+    else:
+        assert r.status_code == 201, r.text
+
+
+async def test_overtaken_soft_limit_from_an_override_is_dropped(pool, dsn):
+    settings = make_settings(dsn, service_tokens=TOKENS).model_copy(
+        update={"usage_quota_default": 50}
+    )
+    app = create_app(settings, pool)
+    pid = await preset(app, {})
+    over = {"usage_quota": {"five_hour_pct": 40, "seven_day_soft_pct": 60}}
+    body = {"preset_id": pid, "slug": "soft", "entrypoint": entrypoint(over)}
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    assert r.status_code == 201, r.text
+    assert r.json()["spec"]["usage_quota"].get("seven_day_soft_pct") is None
+
+
+async def test_override_field_error_mixed_with_other_errors_stays_invalid_request(app):
+    body = {"preset_id": "00000000-0000-0000-0000-000000000001", "slug": "mix"}
+    body["overrides"] = {"image": "evil:1", "replicas": 0}
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    assert_error(r, 422, "invalid_request")
+    assert "image" in r.json()["error"]["message"]
+    assert "replicas" in r.json()["error"]["message"]
 
 
 async def test_agent_written_entrypoint_may_tighten(app):
