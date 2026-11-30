@@ -1163,11 +1163,12 @@ async def cancel_session_message(
 async def _usage_session_views(
     conn: psycopg.AsyncConnection, projects: tuple[str, ...] | None, settings: Settings
 ) -> list[schemas.UsageSessionView]:
-    """The usage view of the sessions belonging (home or extra) to any of `projects` (None: all),
-    from a narrow read of the columns shown, not the whole row and spec."""
-    where, params = "", ()
+    """The usage view of the sessions (active, or in their close grace) belonging (home or extra)
+    to any of `projects` (None: all), from a narrow read of the columns shown, not the whole row
+    and spec."""
+    where, params = " WHERE desired IN ('active', 'deleting')", ()
     if projects is not None:
-        where = " WHERE project = ANY(%s) OR extra_projects && %s::text[]"
+        where += " AND (project = ANY(%s) OR extra_projects && %s::text[])"
         params = (list(projects), list(projects))
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
@@ -1202,8 +1203,12 @@ async def get_usage(request: Request, pool: Pool, settings: Cfg, usage: Usage) -
     does this."""
 
     async def read_sessions() -> list[schemas.UsageSessionView]:
-        async with pool.connection() as conn:
-            return await _usage_session_views(conn, caller_projects(request), settings)
+        try:
+            async with pool.connection() as conn:
+                return await _usage_session_views(conn, caller_projects(request), settings)
+        except psycopg.OperationalError:
+            log.warning("usage view: sessions not read; answering the windows only", exc_info=True)
+            return []
 
     windows, session_views = await asyncio.gather(
         usage.current() if usage is not None else asyncio.sleep(0, None), read_sessions()

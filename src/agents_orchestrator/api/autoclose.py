@@ -8,7 +8,6 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 import httpx
@@ -18,7 +17,7 @@ from psycopg_pool import AsyncConnectionPool
 from agents_orchestrator import inactivity, runaway, taskboard_client, usage_texts
 from agents_orchestrator.api import sessions as sessions_api
 from agents_orchestrator.api.scope import scope_of
-from agents_orchestrator.api.usage_gate import Breach, UsageSource
+from agents_orchestrator.api.usage_gate import Breach, UsageSource, UsageWindow
 from agents_orchestrator.db import handover, sessions, usage_limits
 from agents_orchestrator.settings import SHUTDOWN_MARGIN_SECONDS, Settings
 
@@ -27,27 +26,12 @@ log = logging.getLogger(__name__)
 AUTOCLOSE_POLL_SECONDS = 10
 
 
-@dataclass
-class UsageNotices:
-    """The owner's usage notice tasks of this process, by (level, weekly window to the minute):
-    `pending` until a post succeeds (retried each pass with the same client_key), then `posted`.
-    Entries of a window that has reset are dropped."""
-
-    pending: set[tuple[usage_texts.Level, datetime]] = field(default_factory=set)
-    posted: set[tuple[usage_texts.Level, datetime]] = field(default_factory=set)
-
-    def prune(self, now: datetime) -> None:
-        self.pending = {e for e in self.pending if e[1] > now}
-        self.posted = {e for e in self.posted if e[1] > now}
-
-
 async def sweep(
     pool: AsyncConnectionPool, settings: Settings, usage: UsageSource | None = None
 ) -> None:
     """`sweep_once` every poll until cancelled."""
-    notices = UsageNotices()
     while True:
-        await sweep_once(pool, settings, usage, notices)
+        await sweep_once(pool, settings, usage)
         await asyncio.sleep(AUTOCLOSE_POLL_SECONDS)
 
 
@@ -55,7 +39,6 @@ async def sweep_once(
     pool: AsyncConnectionPool,
     settings: Settings,
     usage: UsageSource | None,
-    notices: UsageNotices,
     *,
     taskboard_transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
@@ -66,6 +49,8 @@ async def sweep_once(
     owner's usage notice tasks with no connection held. Each step runs on its own connection and
     a step that fails is logged and skipped: the other steps still run, and the failed one is
     retried next poll. The limits are passed on every poll, so they apply to running sessions."""
+
+    windows = await _usage_windows(usage)
 
     steps: list[tuple[str, Callable[[AsyncConnection], Awaitable[object]]]] = [
         (
@@ -108,7 +93,7 @@ async def sweep_once(
         ("park_runaway", lambda conn: sessions.park_breaching(conn, _decide(settings))),
         ("interrupt_parked", sessions.interrupt_parked),
         ("notify_parked", lambda conn: _notify_parked(conn, settings)),
-        ("usage", lambda conn: _usage(conn, settings, usage, notices)),
+        ("usage", lambda conn: _usage(conn, settings, windows)),
         ("usage_reassert", usage_limits.reassert_closes),
         (
             "usage_deadlines",
@@ -127,54 +112,55 @@ async def sweep_once(
         except Exception:
             log.exception("autoclose step %s failed; retrying next poll", name)
     try:
-        await _post_usage_notices(settings, notices, taskboard_transport)
+        await _post_usage_notices(pool, settings, taskboard_transport)
     except Exception:
         log.exception("usage notice tasks not posted; retrying next poll")
 
 
+async def _usage_windows(usage: UsageSource | None) -> dict[str, UsageWindow] | None:
+    """The usage windows, fetched once per pass before any pool connection is taken (the read
+    waits on HTTP); unreadable means unknown."""
+    if usage is None:
+        return None
+    try:
+        return await usage.current()
+    except Exception:
+        log.exception("usage windows not read; retrying next poll")
+        return None
+
+
 async def _usage(
-    conn: AsyncConnection,
-    settings: Settings,
-    usage: UsageSource | None,
-    notices: UsageNotices,
+    conn: AsyncConnection, settings: Settings, windows: dict[str, UsageWindow] | None
 ) -> None:
-    """Move usage states from the windows (fetched once per pass) and mark the owner's notice
-    task of each level a session moved to pending, one per weekly window."""
-    windows = await usage.current() if usage is not None else None
-    transitions = await usage_limits.apply_states(
-        conn,
-        windows,
-        settings.usage_quota_default,
-        datetime.now(UTC),
-        _usage_notice(settings),
+    """Move usage states from the windows (fetched once per pass); each move that reaches a
+    level records the owner's notice task in the same transaction."""
+    await usage_limits.apply_states(
+        conn, windows, settings.usage_quota_default, datetime.now(UTC), _usage_notice(settings)
     )
-    for t in transitions:
-        if t.level is not None:
-            entry = (t.level, usage_texts.window_of(t.resets_at))
-            if entry not in notices.posted:
-                notices.pending.add(entry)
 
 
 async def _post_usage_notices(
-    settings: Settings, notices: UsageNotices, transport: httpx.AsyncBaseTransport | None
+    pool: AsyncConnectionPool, settings: Settings, transport: httpx.AsyncBaseTransport | None
 ) -> None:
-    """Post each pending owner notice task of a window not yet reset; a failed post stays
-    pending."""
-    notices.prune(datetime.now(UTC))
+    """Post the pending owner notice tasks (the usage_notices outbox, one per level and weekly
+    window) and mark each sent; a failed post stays pending. The taskboard dedupes a repeat by
+    client_key, which is stable per row."""
     if not settings.taskboard_available or not settings.credential_notice_project:
         return
-    for level, resets_at in sorted(notices.pending):
+    async with pool.connection() as conn:
+        pending = await usage_limits.pending_notices(conn)
+    for level, window_at in pending:
         posted = await taskboard_client.post_notice(
             settings,
-            usage_texts.client_key(level, resets_at),
-            usage_texts.task_title(level, resets_at),
-            usage_texts.task_body(level, resets_at),
+            usage_texts.client_key(level, window_at),
+            usage_texts.task_title(level, window_at),
+            usage_texts.task_body(level, window_at),
             label=usage_texts.TASK_LABEL,
             transport=transport,
         )
         if posted:
-            notices.pending.discard((level, resets_at))
-            notices.posted.add((level, resets_at))
+            async with pool.connection() as conn:
+                await usage_limits.mark_notice_sent(conn, level, window_at)
         else:
             log.warning("usage %s notice task not posted; retrying next poll", level)
 

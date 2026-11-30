@@ -15,7 +15,13 @@ from psycopg.rows import dict_row
 from pydantic import ValidationError
 
 from agents_orchestrator.settings import Settings
-from agents_orchestrator.spec import SessionSpec, SpecInvalid, fill_resource_defaults, validate_spec
+from agents_orchestrator.spec import (
+    SessionSpec,
+    SpecInvalid,
+    drop_overtaken_soft,
+    fill_resource_defaults,
+    validate_spec,
+)
 
 _MASK_MIN = 4
 
@@ -30,6 +36,7 @@ def _plain_values(raw: dict) -> list[str]:
 
 def problems(raw: dict, settings: Settings) -> list[str]:
     """Why a session create from this stored spec would be refused; empty when it would not."""
+    raw = drop_overtaken_soft(raw, settings.usage_quota_default)  # a create drops it too
     raw = dict(raw)
     raw.setdefault("replicas", settings.default_replicas)
     try:

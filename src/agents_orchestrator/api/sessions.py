@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import logging
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -34,6 +35,7 @@ from agents_orchestrator.spec import (
     Ref,
     SessionSpec,
     SpecInvalid,
+    drop_overtaken_soft,
     fill_resource_defaults,
     generated_slug,
     init_scripts_hash,
@@ -42,6 +44,8 @@ from agents_orchestrator.spec import (
     validate_spec,
 )
 from agents_orchestrator.tokens import tokens_for
+
+log = logging.getLogger(__name__)
 
 
 def get_settings(request: Request) -> Settings:
@@ -672,6 +676,20 @@ def _apply_overrides(
         raw["start_prompt"] = prompt
 
 
+def _drop_overtaken_soft(raw: dict, preset_name: str, settings: Settings) -> dict:
+    """A soft limit the lowered default hard limit has overtaken never fires before the hard one:
+    treated as unset, so the preset still starts sessions."""
+    kept = drop_overtaken_soft(raw, settings.usage_quota_default)
+    if kept is not raw:
+        log.info(
+            "preset '%s': soft limit %s%% dropped, not below the default hard limit %s%%",
+            preset_name,
+            raw["usage_quota"]["seven_day_soft_pct"],
+            settings.usage_quota_default,
+        )
+    return kept
+
+
 async def _create_from_preset(
     conn,
     preset_id: uuid.UUID,
@@ -707,6 +725,7 @@ async def _create_from_preset(
             "moved them yet",
         )
     raw.setdefault("replicas", settings.default_replicas)
+    raw = _drop_overtaken_soft(raw, preset.name, settings)
     if overrides is not None:
         _apply_overrides(raw, overrides, by_superleader=created_by_session is not None)
     try:

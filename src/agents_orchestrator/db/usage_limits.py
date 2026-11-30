@@ -37,6 +37,7 @@ from agents_orchestrator.usage_texts import (
     NOTICE_LIFTED,
     NOTICE_SOFT,
     Level,
+    window_of,
 )
 
 log = logging.getLogger(__name__)
@@ -75,18 +76,6 @@ class Active:
     session_messaging: bool
 
 
-@dataclass(frozen=True)
-class Transition:
-    session_id: uuid.UUID
-    from_state: UsageState
-    to_state: UsageState
-    resets_at: datetime  # the weekly window of the reading it was judged on
-
-    @property
-    def level(self) -> Level | None:
-        return NOTICES[self.to_state].level
-
-
 # The notice text of a transition: the breach it moved to (None: the limits lifted) and the
 # weekly window's reset.
 Compose = Callable[[Active, usage_gate.Breach | None, datetime], str]
@@ -113,6 +102,33 @@ async def _list_active(conn: psycopg.AsyncConnection) -> list[Active]:
         )
         for row in rows
     ]
+
+
+async def pending_notices(conn: psycopg.AsyncConnection) -> list[tuple[Level, datetime]]:
+    """The owner notice tasks still to post, oldest window first; those of a window that has
+    reset are marked expired (status-guarded) and left out. `window_at` is the reset truncated
+    to the minute, so the window has reset once that minute has ended."""
+    async with conn.transaction():
+        await conn.execute(
+            "UPDATE usage_notices SET status = 'expired'"
+            " WHERE status = 'pending' AND window_at + interval '1 minute' <= now()"
+        )
+        cur = await conn.execute(
+            "SELECT level, window_at FROM usage_notices WHERE status = 'pending'"
+            " ORDER BY window_at, level"
+        )
+        return await cur.fetchall()
+
+
+async def mark_notice_sent(
+    conn: psycopg.AsyncConnection, level: Level, window_at: datetime
+) -> None:
+    async with conn.transaction():
+        await conn.execute(
+            "UPDATE usage_notices SET status = 'sent'"
+            " WHERE level = %s AND window_at = %s AND status = 'pending'",
+            (level, window_at),
+        )
 
 
 def _same_window(session: Active, window: usage_gate.UsageWindow, now: datetime) -> bool:
@@ -154,7 +170,7 @@ async def apply_states(
     default_pct: int,
     now: datetime,
     compose: Compose,
-) -> list[Transition]:
+) -> None:
     """Move each active session to the usage state of the weekly window against its quota; no
     weekly window (usage unknown) changes nothing. The sessions are read in a transaction of
     their own, then each session is written in its own transaction, committed before the next:
@@ -164,30 +180,24 @@ async def apply_states(
     running) or usage_lifted (idle lane). Leaving hard clears the usage close. A session that
     stays in its state still stores a higher reading (the high-water mark of the window), so a
     limit change judged on another replica's stale lower reading cannot move it down. A session
-    that fails is logged and retried next pass; the others still move. Nothing is posted
-    here: the caller posts owner notices once the connection is released."""
+    that fails is logged and retried next pass; the others still move."""
     window = windows.get(WEEKLY) if windows else None
     if window is None:
-        return []
-    done: list[Transition] = []
+        return
     for session in await _list_active(conn):
         reading = _reading(session, window, now)
         breach = usage_gate.gate({WEEKLY: reading}, session.quota, default_pct, now)
         target = usage_gate.state_of(breach)
         try:
             if target == session.usage_state:
-                if _higher(session, reading, now):
+                # a reading of a window that has already reset is not stored: it would rewrite
+                # every session each pass until agents-usage reports the new window
+                if reading.resets_at > now and _higher(session, reading, now):
                     await _record(conn, session, reading)
                 continue
-            won = await _move(
-                conn, session, target, reading, compose(session, breach, reading.resets_at)
-            )
+            await _move(conn, session, target, reading, compose(session, breach, reading.resets_at))
         except Exception:
             log.exception("usage state of session %s not moved; retrying next poll", session.id)
-            continue
-        if won:
-            done.append(Transition(session.id, session.usage_state, target, reading.resets_at))
-    return done
 
 
 # Guards a stored reading against a lower one written concurrently (another replica's stale
@@ -242,7 +252,22 @@ async def _move(
         notice = NOTICES[target]
         await enqueue_message(conn, session.id, text, lane=notice.lane, notice=notice.notice)
         await notify(conn, sessions.CHANNEL, {"session_id": str(session.id)})
+        if notice.level is not None:
+            await _record_notice(conn, notice.level, window_of(reading.resets_at))
     return True
+
+
+async def _record_notice(conn: psycopg.AsyncConnection, level: Level, window_at: datetime) -> None:
+    """One owner notice per level and window, whichever session crosses first. Readings of one
+    window carry resets_at seconds apart, so their minutes can differ: a row of the level within
+    SAME_WINDOW already stands for the window. The lock serialises concurrent moves of a level."""
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"usage_notices:{level}",))
+    await conn.execute(
+        "INSERT INTO usage_notices (level, window_at) SELECT %(level)s, %(at)s WHERE NOT EXISTS"
+        " (SELECT 1 FROM usage_notices WHERE level = %(level)s"
+        " AND abs(extract(epoch FROM window_at - %(at)s)) <= %(window)s)",
+        {"level": level, "at": window_at, "window": SAME_WINDOW.total_seconds()},
+    )
 
 
 # The usage close of a hard session: replaces a pending inactivity or autoclose ask, never a
