@@ -99,7 +99,7 @@ def _applied(raw: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
                 "overrides_replicas_above_max",
                 f"replicas {replicas} exceeds the effective max_replicas {ceiling}",
             )
-        if not raw.get("static"):
+        if "max_replicas" in values or not raw.get("static"):
             out["max_replicas"] = ceiling
         out["replicas"] = replicas
     if "start_prompt" in values or values.get("start_prompt_append"):

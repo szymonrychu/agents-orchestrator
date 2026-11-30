@@ -56,3 +56,14 @@ async def test_overrides_replicas_keep_the_preset_ceiling(pool, dsn):
         r = await http.post(C, json={"preset_id": pid, "slug": "one", "overrides": {"replicas": 1}})
     assert r.status_code == 201, r.text
     assert (r.json()["spec"]["replicas"], r.json()["spec"]["max_replicas"]) == (1, 3)
+
+
+async def test_overrides_max_replicas_applies_on_static_preset(pool, dsn):
+    async with client_for(create_app(make_settings(dsn), pool)) as http:
+        pid = await _preset(http, "ov-static", {"replicas": 2, "max_replicas": 2, "static": True})
+        r = await http.post(
+            C,
+            json={"preset_id": pid, "slug": "st", "overrides": {"max_replicas": 3, "replicas": 3}},
+        )
+    assert r.status_code == 201, r.text
+    assert (r.json()["spec"]["replicas"], r.json()["spec"]["max_replicas"]) == (3, 3)

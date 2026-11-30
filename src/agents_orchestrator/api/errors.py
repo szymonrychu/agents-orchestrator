@@ -100,7 +100,7 @@ def _override_fields(errors) -> list[str]:
     for err in errors:
         loc = [str(p) for p in err["loc"]]
         at = next((i for i, p in enumerate(loc) if p in _OVERRIDES_KEYS), None)
-        if err["type"] == "extra_forbidden" and at is not None:
+        if err["type"] == "extra_forbidden" and at is not None and len(loc) > at + 1:
             fields.add(".".join(loc[at + 1 :]))
     return sorted(fields)
 
@@ -123,7 +123,7 @@ def install(app: FastAPI) -> None:
             return error_response(
                 422,
                 "override_field_not_allowed",
-                "not overridable, part of the preset's fixed core: " + ", ".join(fields),
+                "not overridable here: " + ", ".join(fields),
                 extra={"fields": fields},
             )
         parts = []
