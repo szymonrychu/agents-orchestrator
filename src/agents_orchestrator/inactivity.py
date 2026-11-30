@@ -168,20 +168,16 @@ def autoclose_text(
     chat: bool,
     taskboard: bool,
     workdir_saved: bool,
-    can_self_close: bool,
 ) -> str:
-    """The lifetime ask. A session that cannot self-close (a superleader) is not asked to; it
-    still learns that it is discarded once idle after the deadline."""
+    """The lifetime ask."""
     parts = [
         f"{AUTOCLOSE_PREFIX} this session reached its lifetime of {humanize(after_seconds)} set"
         " by its preset, so the orchestrator asks you to wrap up."
     ]
-    if can_self_close:
-        steps = _handoff_steps(chat, taskboard, workdir_saved)
-        parts.append(
-            f"Finish or checkpoint your work, {' and '.join(steps)}, then call"
-            " orchestrator_self_close."
-        )
+    steps = _handoff_steps(chat, taskboard, workdir_saved)
+    parts.append(
+        f"Finish or checkpoint your work, {' and '.join(steps)}, then call orchestrator_self_close."
+    )
     parts.append(
         f"The session is never closed while you work; if it is idle after {clock(deadline)}"
         f" without a self-close, it is discarded {humanize(grace_seconds)} later. Only the user"

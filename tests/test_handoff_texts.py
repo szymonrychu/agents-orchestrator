@@ -159,7 +159,6 @@ RETRO = "record what you learned (room notes, mind map, skills; volume_save for 
                 chat=True,
                 taskboard=True,
                 workdir_saved=True,
-                can_self_close=True,
             ),
             "orchestrator_self_close",
         ),

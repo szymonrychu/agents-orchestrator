@@ -19,15 +19,13 @@ def _at(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
 
 
-def soft_text(percent: float, limit: int, resets_at: datetime, *, can_self_close: bool) -> str:
-    """A session that cannot self-close (a superleader) is not asked to."""
-    close = ", then self-close (orchestrator_self_close)" if can_self_close else ""
+def soft_text(percent: float, limit: int, resets_at: datetime) -> str:
     return (
         f"Orchestrator notice (usage soft limit): weekly usage is {percent:g}%, at or above"
         f" this session's soft limit of {limit}% until {_at(resets_at)}. Take no new work:"
         " answer new requests that the usage soft limit is reached, finish the current"
         " assignment, digest pending and incoming work into taskboard tasks or specs with enough"
-        f" context to resume{close}."
+        " context to resume, then self-close (orchestrator_self_close)."
     )
 
 

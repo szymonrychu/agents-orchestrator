@@ -203,7 +203,7 @@ async def test_superleader_autoclose_notice(pool, dsn):
             c["id"]
         ]
     [(kind, _, text)] = await _notices(pool, c["id"])
-    assert kind == "autoclose" and "orchestrator_self_close" not in text
+    assert kind == "autoclose" and "orchestrator_self_close" in text
     assert text.startswith(inactivity.AUTOCLOSE_PREFIX)
     await _delivered(pool, c["id"])
     await _shift(pool, c["id"], 300 + 31)
