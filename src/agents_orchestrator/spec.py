@@ -1018,14 +1018,21 @@ class SessionSpec(BaseModel):
 
 
 def fill_resource_defaults(spec: SessionSpec, settings: Settings) -> SessionSpec:
-    """Fill each empty resources key from the settings defaults; explicit values win per key.
+    """Fill each empty resources key from the settings defaults (`resources_filled`)."""
+    filled = resources_filled(spec.resources, settings.default_resources())
+    return spec.model_copy(update={"resources": filled})
+
+
+def resources_filled(
+    current: Resources | None, defaults: Mapping[str, Mapping[str, str]]
+) -> Resources:
+    """`current` with each empty key filled from `defaults`; explicit values win per key.
 
     A default limit is skipped when below the explicit request of the same resource, and a
     default request is skipped when above the explicit limit.
     """
-    current = spec.resources or Resources()
+    current = current or Resources()
     requests, limits = dict(current.requests), dict(current.limits)
-    defaults = settings.default_resources()
     for key in ("cpu", "memory"):
         if key not in limits:
             default = defaults["limits"][key]
@@ -1035,7 +1042,7 @@ def fill_resource_defaults(spec: SessionSpec, settings: Settings) -> SessionSpec
             default = defaults["requests"][key]
             if key not in limits or _not_above(default, limits[key]):
                 requests[key] = default
-    return spec.model_copy(update={"resources": Resources(requests=requests, limits=limits)})
+    return Resources(requests=requests, limits=limits)
 
 
 def _not_above(low: str, high: str) -> bool:

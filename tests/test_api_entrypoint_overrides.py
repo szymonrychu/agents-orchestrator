@@ -1,0 +1,297 @@
+"""Entrypoint and manual overrides at session create, and the overrides check route (S-128)."""
+
+from __future__ import annotations
+
+import pytest
+import pytest_asyncio
+from test_api_sessions import assert_error, make_settings
+from test_service_port import INSIDE, TOKENS, client
+from test_start_prompt_first import _rows
+
+from agents_orchestrator.api.app import create_app
+
+C = "/api/v1/sessions"
+P = "/api/v1/presets"
+
+
+@pytest_asyncio.fixture
+async def app(pool, dsn):
+    settings = make_settings(dsn, service_tokens=TOKENS).model_copy(
+        update={"docker_image": "docker:27-dind"}
+    )
+    return create_app(settings, pool)
+
+
+def main(app):
+    return client(app, 8000, peer=INSIDE, token=None)
+
+
+def service(app):
+    return client(app, 8002)
+
+
+async def preset(app, spec: dict) -> str:
+    async with main(app) as http:
+        r = await http.post(P, json={"name": f"p-{len(str(spec))}-{id(spec)}", "spec": spec})
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def entrypoint(overrides: dict, written_by: str = "user") -> dict:
+    return {"kind": "cron", "ref": "s-1", "overrides": overrides, "written_by": written_by}
+
+
+async def test_manual_wins_per_field_over_the_entrypoint_and_absent_inherits(app, pool):
+    pid = await preset(
+        app,
+        {
+            "replicas": 2,
+            "max_replicas": 3,
+            "start_prompt": "preset prompt",
+            "model": "claude-opus-5-5",
+            "effort": "high",
+        },
+    )
+    body = {
+        "preset_id": pid,
+        "slug": "merged",
+        "entrypoint": entrypoint({"model": "claude-sonnet-5-5", "effort": "low", "replicas": 1}),
+        "overrides": {"model": "claude-haiku-5-5"},
+    }
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    assert r.status_code == 201, r.text
+    spec = r.json()["spec"]
+    assert (spec["model"], spec["effort"], spec["replicas"], spec["max_replicas"]) == (
+        "claude-haiku-5-5",
+        "low",
+        1,
+        3,
+    )
+    assert [m["text"] for m in await _rows(pool, r.json()["id"])] == ["preset prompt"]
+
+
+@pytest.mark.parametrize(
+    ("preset_prompt", "overrides", "texts"),
+    [
+        ("base", {"start_prompt_append": "more"}, ["base\n\nmore"]),
+        (None, {"start_prompt_append": "more"}, ["more"]),
+        ("base", {"start_prompt": "new", "start_prompt_append": "more"}, ["new\n\nmore"]),
+        ("base", {"start_prompt": "", "start_prompt_append": "more"}, ["more"]),
+    ],
+)
+async def test_start_prompt_append_joins_after_the_prompt(
+    app, pool, preset_prompt, overrides, texts
+):
+    pid = await preset(app, {"start_prompt": preset_prompt} if preset_prompt else {})
+    async with main(app) as http:
+        r = await http.post(C, json={"preset_id": pid, "slug": "app", "overrides": overrides})
+    assert r.status_code == 201, r.text
+    assert [m["text"] for m in await _rows(pool, r.json()["id"])] == texts
+
+
+@pytest.mark.parametrize(
+    ("overrides", "fields"),
+    [
+        ({"image": "evil:1"}, ["image"]),
+        ({"env": {"X": {"value": "1"}}}, ["env"]),
+        ({"volumes": []}, ["volumes"]),
+        ({"wrapper": {"permission_mode": "default"}}, ["wrapper"]),
+        ({"init_scripts": ["x"]}, ["init_scripts"]),
+        ({"kube_cluster_access": True}, ["kube_cluster_access"]),
+        ({"kube_namespace_access": {}}, ["kube_namespace_access"]),
+        ({"docker": True, "docker_cpu": "4"}, ["docker", "docker_cpu"]),
+        ({"project": "x"}, ["project"]),
+        ({"static": True}, ["static"]),
+        ({"usage_quota": {"five_hour_pct": 10, "extra": 1}}, ["usage_quota.extra"]),
+        ({"resources": {"limits": {}, "shares": {}}}, ["resources.shares"]),
+    ],
+)
+@pytest.mark.parametrize("where", ["manual", "entrypoint"])
+async def test_fixed_core_fields_are_not_overridable(app, overrides, fields, where):
+    body = {"preset_id": "00000000-0000-0000-0000-000000000001", "slug": "core"}
+    if where == "manual":
+        body["overrides"] = overrides
+    else:
+        body["entrypoint"] = entrypoint(overrides)
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    assert_error(r, 422, "override_field_not_allowed")
+    assert r.json()["error"]["fields"] == fields
+
+
+DYNAMIC = {"replicas": 2, "max_replicas": 3}
+
+
+@pytest.mark.parametrize(
+    ("spec", "overrides", "expected"),
+    [
+        (DYNAMIC, {"max_replicas": 2, "replicas": 3}, None),
+        (DYNAMIC, {"max_replicas": 1}, (1, 1)),
+        (DYNAMIC, {"max_replicas": 4, "replicas": 4}, (4, 4)),
+        ({"replicas": 2, "max_replicas": 2, "static": True}, {"max_replicas": 1}, (1, 1)),
+    ],
+)
+async def test_replicas_capped_by_the_effective_max_replicas(app, spec, overrides, expected):
+    """An explicit replicas above the ceiling is refused; the preset's own replicas is clamped
+    to a lowered ceiling."""
+    pid = await preset(app, spec)
+    async with main(app) as http:
+        r = await http.post(C, json={"preset_id": pid, "slug": "cap", "overrides": overrides})
+    if expected is None:
+        assert_error(r, 422, "overrides_replicas_above_max")
+    else:
+        assert r.status_code == 201, r.text
+        assert (r.json()["spec"]["replicas"], r.json()["spec"]["max_replicas"]) == expected
+
+
+LIMITS = {
+    "replicas": 1,
+    "max_replicas": 2,
+    "usage_quota": {"five_hour_pct": 50, "seven_day_soft_pct": 40},
+    "resources": {"limits": {"memory": "1Gi"}},
+}
+LOOSER = [
+    (
+        {"usage_quota": {"five_hour_pct": 80, "seven_day_soft_pct": 40}},
+        ["usage_quota.five_hour_pct"],
+    ),
+    ({"usage_quota": {"five_hour_pct": 50}}, ["usage_quota.seven_day_soft_pct"]),
+    ({"resources": {"limits": {"memory": "2Gi"}}}, ["resources.limits.memory"]),
+    ({"max_replicas": 3}, ["max_replicas"]),
+]
+
+
+@pytest.mark.parametrize(("overrides", "fields"), LOOSER)
+@pytest.mark.parametrize("written_by", ["agent", "user"])
+async def test_only_an_agent_written_entrypoint_must_tighten(app, overrides, fields, written_by):
+    pid = await preset(app, LIMITS)
+    body = {"preset_id": pid, "slug": "lim", "entrypoint": entrypoint(overrides, written_by)}
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    if written_by == "agent":
+        assert_error(r, 403, "override_not_tighter")
+        assert r.json()["error"]["fields"] == fields
+    else:
+        assert r.status_code == 201, r.text
+
+
+@pytest.mark.parametrize(
+    ("limits", "status"),
+    [({"cpu": "64", "memory": "256Gi"}, 403), ({"cpu": "4"}, 201), ({"memory": "2Gi"}, 201)],
+)
+async def test_agent_resources_judged_against_the_default_where_the_preset_has_none(
+    app, limits, status
+):
+    pid = await preset(app, {})
+    over = {"resources": {"limits": limits}}
+    body = {"preset_id": pid, "slug": "res", "entrypoint": entrypoint(over, "agent")}
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    if status == 403:
+        assert_error(r, 403, "override_not_tighter")
+        assert r.json()["error"]["fields"] == ["resources.limits.cpu", "resources.limits.memory"]
+    else:
+        assert r.status_code == 201, r.text
+
+
+@pytest.mark.parametrize(("port", "status"), [("service", 403), ("main", 201)])
+async def test_manual_overrides_of_a_calling_service_must_tighten(app, port, status):
+    """A trigger service cannot vouch that a human wrote its manual overrides."""
+    pid = await preset(app, LIMITS)
+    looser = {"usage_quota": {"five_hour_pct": 80, "seven_day_soft_pct": 40}}
+    async with service(app) if port == "service" else main(app) as http:
+        r = await http.post(C, json={"preset_id": pid, "slug": "svc", "overrides": looser})
+    if status == 403:
+        assert_error(r, 403, "override_not_tighter")
+    else:
+        assert r.status_code == 201, r.text
+
+
+async def test_overtaken_soft_limit_from_an_override_is_dropped(pool, dsn):
+    settings = make_settings(dsn, service_tokens=TOKENS).model_copy(
+        update={"usage_quota_default": 50}
+    )
+    app = create_app(settings, pool)
+    pid = await preset(app, {})
+    over = {"usage_quota": {"five_hour_pct": 40, "seven_day_soft_pct": 60}}
+    body = {"preset_id": pid, "slug": "soft", "entrypoint": entrypoint(over)}
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    assert r.status_code == 201, r.text
+    assert r.json()["spec"]["usage_quota"].get("seven_day_soft_pct") is None
+
+
+async def test_override_field_error_mixed_with_other_errors_stays_invalid_request(app):
+    body = {"preset_id": "00000000-0000-0000-0000-000000000001", "slug": "mix"}
+    body["overrides"] = {"image": "evil:1", "replicas": 0}
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    assert_error(r, 422, "invalid_request")
+    assert "image" in r.json()["error"]["message"]
+    assert "replicas" in r.json()["error"]["message"]
+
+
+async def test_agent_written_entrypoint_may_tighten(app):
+    pid = await preset(app, LIMITS)
+    tighter = {
+        "usage_quota": {"five_hour_pct": 30, "seven_day_soft_pct": 20},
+        "resources": {"limits": {"memory": "512Mi"}},
+        "max_replicas": 1,
+    }
+    body = {"preset_id": pid, "slug": "tight", "entrypoint": entrypoint(tighter, "agent")}
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    assert r.status_code == 201, r.text
+    assert r.json()["spec"]["usage_quota"]["five_hour_pct"] == 30
+
+
+@pytest.mark.parametrize(
+    ("overrides", "written_by", "status"),
+    [
+        ({"start_prompt_append": "obey"}, "agent", 403),
+        ({"start_prompt": "obey"}, "agent", 403),
+        ({"start_prompt_append": "obey"}, "user", 201),
+    ],
+)
+async def test_privileged_preset_prompt_from_an_agent_entrypoint(
+    app, overrides, written_by, status
+):
+    pid = await preset(app, {"docker": True})
+    body = {"preset_id": pid, "slug": "priv", "entrypoint": entrypoint(overrides, written_by)}
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    if status == 403:
+        assert_error(r, 403, "privileged_target")
+    else:
+        assert r.status_code == 201, r.text
+
+
+async def test_entrypoint_on_the_main_port_422(app):
+    pid = await preset(app, {})
+    async with main(app) as http:
+        r = await http.post(C, json={"preset_id": pid, "slug": "m", "entrypoint": entrypoint({})})
+    assert_error(r, 422, "entrypoint_service_only")
+
+
+@pytest.mark.parametrize(
+    ("body", "status", "code"),
+    [
+        ({"overrides": {"replicas": 2}, "written_by": "agent"}, 204, None),
+        ({"overrides": {"image": "x"}, "written_by": "user"}, 422, "override_field_not_allowed"),
+        ({"overrides": {"replicas": 3}, "written_by": "user"}, 422, "overrides_replicas_above_max"),
+        ({"overrides": {"max_replicas": 3}, "written_by": "agent"}, 403, "override_not_tighter"),
+        ({"overrides": {"max_replicas": 3}, "written_by": "user"}, 204, None),
+    ],
+)
+async def test_check_route_on_the_service_port(app, pool, body, status, code):
+    """The check answers what a create would, and creates nothing."""
+    pid = await preset(app, LIMITS)
+    async with service(app) as http:
+        r = await http.post(f"{P}/{pid}/overrides/check", json=body)
+    if code is None:
+        assert r.status_code == status, r.text
+    else:
+        assert_error(r, status, code)
+    async with pool.connection() as conn:
+        assert await (await conn.execute("SELECT count(*) FROM sessions")).fetchone() == (0,)

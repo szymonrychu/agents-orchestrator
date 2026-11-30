@@ -23,18 +23,58 @@ from agents_orchestrator.settings import (
     SWEEP_KEEP_NEWEST_MAX,
     SWEEP_RETENTION_DAYS_MAX,
 )
-from agents_orchestrator.spec import SessionSpec, UsageState
+from agents_orchestrator.spec import Resources, SessionSpec, UsageQuota, UsageState
 
 
 class SessionOverrides(BaseModel):
-    """What a trigger service may change on the preset's spec of one session (agents-common
-    `PresetBinding.overrides`): the replica count (within the preset's max_replicas) and the
-    start prompt (empty: no start message)."""
+    """The entrypoint-relevant fields a create may set over the preset's spec (S-128); every other
+    field is the preset's fixed core (422 `override_field_not_allowed`). A field left out or null
+    inherits. `start_prompt` replaces (empty: no start message), `start_prompt_append` is joined
+    after the resulting prompt with a blank line; `usage_quota` and `resources` replace the
+    preset's object whole."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    replicas: int | None = Field(default=None, ge=1)
+    max_replicas: int | None = Field(default=None, ge=1)
+    start_prompt: str | None = None
+    start_prompt_append: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    usage_quota: UsageQuota | None = None
+    resources: Resources | None = None
+
+
+class ScheduleSessionOverrides(BaseModel):
+    """`ScheduleIn.session_overrides` as agents-schedule accepts it today (relayed and proposed
+    schedules are PUT upstream whole, so a key it lacks would be refused there)."""
 
     model_config = ConfigDict(extra="forbid")
 
     replicas: int | None = Field(default=None, ge=1)
     start_prompt: str | None = None
+
+
+class EntrypointRef(BaseModel):
+    """The trigger binding a service creates the session for (service port only): its kind, its
+    id in that service, its stored overrides and who last wrote them (an agent's write may only
+    tighten the limits)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["chat", "webhook", "cron"]
+    ref: str = Field(min_length=1, max_length=200)
+    overrides: SessionOverrides
+    written_by: Literal["user", "agent"]
+
+
+class OverridesCheck(BaseModel):
+    """A binding's overrides to check against a preset before a trigger service stores them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    overrides: SessionOverrides
+    written_by: Literal["user", "agent"]
 
 
 class CreateSession(BaseModel):
@@ -45,8 +85,10 @@ class CreateSession(BaseModel):
     preset_id: uuid.UUID | None = None
     # None: the preset's project, or the default project for a spec-only session
     project: str | None = None
-    # preset_id only (422 overrides_need_preset with a spec)
+    # manual overrides, preset_id only (422 overrides_need_preset with a spec)
     overrides: SessionOverrides | None = None
+    # service port only (422 entrypoint_service_only elsewhere), preset_id only
+    entrypoint: EntrypointRef | None = None
 
 
 class PresetIn(BaseModel):
@@ -273,7 +315,7 @@ class ScheduleIn(BaseModel):
     prompt: str = Field(min_length=1, max_length=16384)
     enabled: bool = True
     then_schedule_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
-    session_overrides: SessionOverrides | None = None
+    session_overrides: ScheduleSessionOverrides | None = None
 
 
 class ProposalRevise(BaseModel):

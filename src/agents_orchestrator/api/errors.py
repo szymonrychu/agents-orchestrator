@@ -90,6 +90,27 @@ def project_error(exc: Exception) -> ApiError:
     raise TypeError(f"not a project error: {exc!r}")
 
 
+# Where an overrides object sits in a request body (S-128).
+_OVERRIDES_AT: tuple[tuple[str, ...], ...] = (
+    ("body", "overrides"),
+    ("body", "session_overrides"),
+    ("body", "entrypoint", "overrides"),
+)
+
+
+def _override_fields(errors) -> list[str]:
+    """The unknown keys under an overrides object (S-128), spelled from inside it (`image`,
+    `usage_quota.foo`), sorted; empty unless every error is one."""
+    fields = set()
+    for err in errors:
+        loc = tuple(str(p) for p in err["loc"])
+        at = next((a for a in _OVERRIDES_AT if loc[: len(a)] == a and len(loc) > len(a)), None)
+        if err["type"] != "extra_forbidden" or at is None:
+            return []
+        fields.add(".".join(loc[len(at) :]))
+    return sorted(fields)
+
+
 def install(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def _api(_: Request, exc: ApiError):
@@ -104,6 +125,13 @@ def install(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError):
+        if fields := _override_fields(exc.errors()):
+            return error_response(
+                422,
+                "override_field_not_allowed",
+                "not overridable here: " + ", ".join(fields),
+                extra={"fields": fields},
+            )
         parts = []
         for err in exc.errors():
             loc = ".".join(str(p) for p in err["loc"])

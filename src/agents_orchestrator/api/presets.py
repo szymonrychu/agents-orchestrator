@@ -11,9 +11,10 @@ from fastapi import APIRouter, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import ValidationError
 
+from agents_orchestrator.api import overrides as overrides_api
 from agents_orchestrator.api import schemas, vault_client
 from agents_orchestrator.api.errors import ApiError, not_found, project_error
-from agents_orchestrator.api.sessions import Cfg, Pool, check_spec, hold_project
+from agents_orchestrator.api.sessions import Cfg, Pool, check_spec, hold_project, preset_spec
 from agents_orchestrator.api.spec_edit import (
     guard_agent_edit,
     merged_spec,
@@ -754,6 +755,38 @@ async def create_preset(
 async def get_preset(preset_id: uuid.UUID, pool: Pool) -> schemas.PresetView:
     async with pool.connection() as conn:
         return await get_one(conn, preset_id)
+
+
+@router.post(
+    "/presets/{preset_id}/overrides/check",
+    status_code=204,
+    response_model=None,
+    responses={
+        403: {"description": "privileged_target, override_not_tighter: refused for an agent"},
+        404: {"description": "not_found: no such preset"},
+        409: {
+            "description": "preset_migration_pending: the preset still carries the removed "
+            "`backup` entries and the volume migration has not moved them yet"
+        },
+        422: {
+            "description": "override_field_not_allowed, overrides_replicas_above_max, "
+            "invalid_request: the create would refuse these overrides"
+        },
+    },
+)
+async def check_overrides(
+    preset_id: uuid.UUID, body: schemas.OverridesCheck, pool: Pool, settings: Cfg
+) -> Response:
+    """Answer what a create from the preset with these binding overrides as its entrypoint level
+    would (204 when it accepts them), so a trigger service refuses a bad binding when it is
+    saved."""
+    async with pool.connection() as conn:
+        preset = await repo.get(conn, preset_id)
+    if preset is None:
+        raise not_found("preset")
+    level = overrides_api.Level(overrides_api.ENTRYPOINT, body.overrides, body.written_by)
+    await preset_spec(preset, settings, [level])
+    return Response(status_code=204)
 
 
 @router.put("/presets/{preset_id}", response_model=schemas.PresetView)

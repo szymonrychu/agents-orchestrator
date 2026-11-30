@@ -1659,6 +1659,16 @@
       "CreateSession": {
         "additionalProperties": false,
         "properties": {
+          "entrypoint": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EntrypointRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "overrides": {
             "anyOf": [
               {
@@ -1976,6 +1986,46 @@
           "session_id"
         ],
         "title": "DialogView",
+        "type": "object"
+      },
+      "EntrypointRef": {
+        "additionalProperties": false,
+        "description": "The trigger binding a service creates the session for (service port only): its kind, its\nid in that service, its stored overrides and who last wrote them (an agent's write may only\ntighten the limits).",
+        "properties": {
+          "kind": {
+            "enum": [
+              "chat",
+              "webhook",
+              "cron"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "overrides": {
+            "$ref": "#/components/schemas/SessionOverrides"
+          },
+          "ref": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Ref",
+            "type": "string"
+          },
+          "written_by": {
+            "enum": [
+              "user",
+              "agent"
+            ],
+            "title": "Written By",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "ref",
+          "overrides",
+          "written_by"
+        ],
+        "title": "EntrypointRef",
         "type": "object"
       },
       "EnvVar-Input": {
@@ -4168,6 +4218,29 @@
         "title": "MetaUsage",
         "type": "object"
       },
+      "OverridesCheck": {
+        "additionalProperties": false,
+        "description": "A binding's overrides to check against a preset before a trigger service stores them.",
+        "properties": {
+          "overrides": {
+            "$ref": "#/components/schemas/SessionOverrides"
+          },
+          "written_by": {
+            "enum": [
+              "user",
+              "agent"
+            ],
+            "title": "Written By",
+            "type": "string"
+          }
+        },
+        "required": [
+          "overrides",
+          "written_by"
+        ],
+        "title": "OverridesCheck",
+        "type": "object"
+      },
       "PermissionModeIn": {
         "additionalProperties": false,
         "properties": {
@@ -5990,8 +6063,42 @@
       },
       "SessionOverrides": {
         "additionalProperties": false,
-        "description": "What a trigger service may change on the preset's spec of one session (agents-common\n`PresetBinding.overrides`): the replica count (within the preset's max_replicas) and the\nstart prompt (empty: no start message).",
+        "description": "The entrypoint-relevant fields a create may set over the preset's spec (S-128); every other\nfield is the preset's fixed core (422 `override_field_not_allowed`). A field left out or null\ninherits. `start_prompt` replaces (empty: no start message), `start_prompt_append` is joined\nafter the resulting prompt with a blank line; `usage_quota` and `resources` replace the\npreset's object whole.",
         "properties": {
+          "effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effort"
+          },
+          "max_replicas": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Replicas"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
           "replicas": {
             "anyOf": [
               {
@@ -6004,6 +6111,16 @@
             ],
             "title": "Replicas"
           },
+          "resources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Resources"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "start_prompt": {
             "anyOf": [
               {
@@ -6014,6 +6131,27 @@
               }
             ],
             "title": "Start Prompt"
+          },
+          "start_prompt_append": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Prompt Append"
+          },
+          "usage_quota": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsageQuota"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "title": "SessionOverrides",
@@ -22684,6 +22822,52 @@
         "tags": [
           "projects"
         ]
+      }
+    },
+    "/api/v1/presets/{preset_id}/overrides/check": {
+      "post": {
+        "description": "Answer what a create from the preset with these binding overrides as its entrypoint level\nwould (204 when it accepts them), so a trigger service refuses a bad binding when it is\nsaved.",
+        "operationId": "check_overrides_api_v1_presets__preset_id__overrides_check_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "preset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Preset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OverridesCheck"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "privileged_target, override_not_tighter: refused for an agent"
+          },
+          "404": {
+            "description": "not_found: no such preset"
+          },
+          "409": {
+            "description": "preset_migration_pending: the preset still carries the removed `backup` entries and the volume migration has not moved them yet"
+          },
+          "422": {
+            "description": "override_field_not_allowed, overrides_replicas_above_max, invalid_request: the create would refuse these overrides"
+          }
+        },
+        "summary": "Check Overrides"
       }
     },
     "/api/v1/projects": {
