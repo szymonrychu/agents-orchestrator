@@ -4218,6 +4218,24 @@
         "title": "MetaUsage",
         "type": "object"
       },
+      "OverrideOrigin": {
+        "description": "One overridden field of a session: the value the override set and where it came from\n(`manual` or `entrypoint:<kind>:<ref>`).",
+        "properties": {
+          "origin": {
+            "title": "Origin",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "required": [
+          "value",
+          "origin"
+        ],
+        "title": "OverrideOrigin",
+        "type": "object"
+      },
       "OverridesCheck": {
         "additionalProperties": false,
         "description": "A binding's overrides to check against a preset before a trigger service stores them.",
@@ -5592,6 +5610,36 @@
         "title": "ProposalView",
         "type": "object"
       },
+      "ResourceListOverride": {
+        "additionalProperties": false,
+        "description": "An override's requests or limits: cpu and memory only; any other key (gpu,\nephemeral-storage, ...) is 422 `override_field_not_allowed`.",
+        "properties": {
+          "cpu": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu"
+          },
+          "memory": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory"
+          }
+        },
+        "title": "ResourceListOverride",
+        "type": "object"
+      },
       "Resources": {
         "additionalProperties": false,
         "properties": {
@@ -5613,6 +5661,21 @@
           }
         },
         "title": "Resources",
+        "type": "object"
+      },
+      "ResourcesOverride": {
+        "additionalProperties": false,
+        "properties": {
+          "limits": {
+            "$ref": "#/components/schemas/ResourceListOverride",
+            "default": {}
+          },
+          "requests": {
+            "$ref": "#/components/schemas/ResourceListOverride",
+            "default": {}
+          }
+        },
+        "title": "ResourcesOverride",
         "type": "object"
       },
       "ReviewIn": {
@@ -6068,6 +6131,8 @@
           "effort": {
             "anyOf": [
               {
+                "maxLength": 50,
+                "minLength": 1,
                 "type": "string"
               },
               {
@@ -6091,6 +6156,8 @@
           "model": {
             "anyOf": [
               {
+                "maxLength": 200,
+                "minLength": 1,
                 "type": "string"
               },
               {
@@ -6114,7 +6181,7 @@
           "resources": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/Resources"
+                "$ref": "#/components/schemas/ResourcesOverride"
               },
               {
                 "type": "null"
@@ -6124,6 +6191,7 @@
           "start_prompt": {
             "anyOf": [
               {
+                "maxLength": 16384,
                 "type": "string"
               },
               {
@@ -6135,6 +6203,7 @@
           "start_prompt_append": {
             "anyOf": [
               {
+                "maxLength": 16384,
                 "type": "string"
               },
               {
@@ -7484,6 +7553,20 @@
           "observed_generation": {
             "title": "Observed Generation",
             "type": "integer"
+          },
+          "overrides": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/OverrideOrigin"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overrides"
           },
           "parked_at": {
             "anyOf": [
