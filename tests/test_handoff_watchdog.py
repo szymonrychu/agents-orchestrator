@@ -194,14 +194,10 @@ async def _run_listening(pool, settings, tb, *, during=None) -> tuple[list[str],
 
 
 @pytest.mark.parametrize(
-    ("rejected", "hold", "wording"),
-    [
-        (None, "not_at_boundary", "so the move can go ahead"),
-        ("no_headroom", "rejected:no_headroom", "so your context can be cleared"),
-    ],
+    ("rejected", "hold"), [(None, "not_at_boundary"), ("no_headroom", "rejected:no_headroom")]
 )
 async def test_stuck_moving_row_held_by_its_turn_steers_it_once(
-    pool, settings, tb, caplog, rejected, hold, wording
+    pool, settings, tb, caplog, rejected, hold
 ):
     # decision 1026: the watchdog names why the move (or, for a rejected request, the solo
     # clear) waits and steers the holding agent's running turn through its pressure policy:
@@ -214,8 +210,8 @@ async def test_stuck_moving_row_held_by_its_turn_steers_it_once(
                 " WHERE id = (SELECT leadership_request_id FROM agent_handoffs WHERE id = %s)",
                 (rejected, row.id),
             )
-    before = await _steering(pool, settings, lead["id"])
-    assert hold not in before
+    nudge = handoff_texts.stuck_nudge_text()
+    assert await _steering(pool, settings, lead["id"]) != nudge
     with caplog.at_level(logging.WARNING, logger="agents_orchestrator.dispatcher.handoff"):
         assert await _run_listening(pool, settings, tb) == ([f"stuck:{row.id}"], [])
         assert await _run(pool, settings, tb) == []
@@ -223,9 +219,8 @@ async def test_stuck_moving_row_held_by_its_turn_steers_it_once(
     assert line.endswith(f"hold={hold}")
     (task,) = tb.created
     assert hold in task["body"]
-    steering = await _steering(pool, settings, lead["id"])
-    assert steering == before + " " + handoff_texts.stuck_nudge_text(hold)
-    assert hold in steering and wording in steering
+    assert await _steering(pool, settings, lead["id"]) == nudge
+    assert (await _row(pool, lead["id"])).inflight[handoffs.STUCK_HOLD] == hold
     assert await _messages(pool, lead["id"]) == []
 
 
@@ -237,7 +232,7 @@ async def test_stuck_moving_row_whose_request_would_apply_reruns_the_pass(pool, 
     assert heard == [json.dumps({"session_id": str(session["id"])})]
     (task,) = tb.created
     assert "woken to retry" in task["body"] and "held: none" not in task["body"]
-    assert handoff_texts.stuck_nudge_text("none") not in await _steering(pool, settings, lead["id"])
+    assert await _steering(pool, settings, lead["id"]) != handoff_texts.stuck_nudge_text()
     assert handoffs.STUCK_HOLD not in ((await _row(pool, lead["id"])).inflight or {})
     assert await _messages(pool, lead["id"]) == []
 
@@ -288,6 +283,31 @@ async def test_stuck_nudge_never_outlives_the_move(pool, settings, tb, monkeypat
     assert got.phase == "discussing"
     assert handoffs.STUCK_HOLD not in (got.inflight or {})
     assert await _messages(pool, lead["id"]) == []
+
+
+async def test_stale_inventory_write_keeps_the_stuck_nudge(pool, settings, tb):
+    # review 3 I2: a pass that read the `moving` row before the watchdog recorded the nudge
+    # writes its new inventory from that stale row; the nudge survives the write
+    session, lead, row = await _stuck_limit_move(pool, turn=True)
+    stale = await _row(pool, lead["id"])
+    assert await _run(pool, settings, tb) == [f"stuck:{row.id}"]
+    assert (await _row(pool, lead["id"])).inflight == {handoffs.STUCK_HOLD: "not_at_boundary"}
+    async with pool.connection() as conn:
+        run = handoff._Pass(
+            conn, {"id": session["id"], "desired": "active"},
+            handoff.HandoffPolicy.from_settings(settings), settings, {},
+        )  # fmt: skip
+        assert await run.store_inflight(stale, {"subagents": 1})
+    got = await _row(pool, lead["id"])
+    assert got.inflight == {"subagents": 1, handoffs.STUCK_HOLD: "not_at_boundary"}
+    nudge = handoff_texts.stuck_nudge_text()
+    assert await _steering(pool, settings, lead["id"]) == nudge
+    async with pool.connection() as conn:  # the same inventory again is no change, no progress
+        run = handoff._Pass(
+            conn, {"id": session["id"], "desired": "active"},
+            handoff.HandoffPolicy.from_settings(settings), settings, {},
+        )  # fmt: skip
+        assert not await run.store_inflight(got, {"subagents": 1})
 
 
 def test_stuck_text_has_no_time_words():

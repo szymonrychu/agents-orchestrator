@@ -30,6 +30,7 @@ def _all_texts() -> list[str]:
         t.escalation_text("s", "agent-s-0", 2, None, [], []),
         t.escalation_title("s", "agent-s-0"),
         t.stuck_title("s", "agent-s-0"),
+        t.stuck_nudge_text(),
         t.stuck_text("s", "agent-s-0", "moving", "2026-11-16T10:00:00+00:00", None),
         t.shutdown_successor("agent-s-0", "text"),
         t.return_text(HANDOFF, cleared=True),
@@ -176,3 +177,11 @@ def test_retro_step_in_texts(text, then):
     assert RETRO in rendered
     assert rendered.index(RETRO) < rendered.index(then)
     assert not any(bad in rendered for bad in ("..", ".,", ".;"))
+
+
+@pytest.mark.parametrize("chat", [True, False])
+def test_resume_lead_after_a_clear_follows_the_profile(chat):
+    # ruling 8: a cleared leader's resume list has the room notes step only for a chat agent
+    text = t.resume_lead_text("cleared", HANDOFF, chat=chat)
+    assert t.resume_text([], "open the PR", chat=chat) in text
+    assert ("read your room notes" in text) == chat
