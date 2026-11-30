@@ -13,6 +13,7 @@ from pydantic import (
     SecretStr,
     StrictBool,
     StringConstraints,
+    field_serializer,
     field_validator,
 )
 
@@ -45,14 +46,12 @@ class SessionOverrides(BaseModel):
     resources: Resources | None = None
 
 
-class ScheduleSessionOverrides(BaseModel):
-    """`ScheduleIn.session_overrides` as agents-schedule accepts it today (relayed and proposed
-    schedules are PUT upstream whole, so a key it lacks would be refused there)."""
+class OverrideOrigin(BaseModel):
+    """One overridden field of a session: the value the override set and where it came from
+    (`manual` or `entrypoint:<kind>:<ref>`)."""
 
-    model_config = ConfigDict(extra="forbid")
-
-    replicas: int | None = Field(default=None, ge=1)
-    start_prompt: str | None = None
+    value: Any
+    origin: str
 
 
 class EntrypointRef(BaseModel):
@@ -315,7 +314,13 @@ class ScheduleIn(BaseModel):
     prompt: str = Field(min_length=1, max_length=16384)
     enabled: bool = True
     then_schedule_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
-    session_overrides: ScheduleSessionOverrides | None = None
+    session_overrides: SessionOverrides | None = None
+
+    @field_serializer("session_overrides")
+    def _set_overrides_only(self, v: SessionOverrides | None) -> dict[str, Any] | None:
+        # relayed whole: only the keys that are set, so an agents-schedule that does not know
+        # the newer override keys yet never receives them as null
+        return None if v is None else v.model_dump(mode="json", exclude_none=True)
 
 
 class ProposalRevise(BaseModel):
@@ -519,6 +524,9 @@ class SessionView(BaseModel):
     parked_detail: dict[str, Any] | None = None
     # where the session stands against the weekly usage limits (soft or hard: no starts)
     usage_state: UsageState = "ok"
+    # the create-time origin of each field a create overrode over the preset; null = none. A live
+    # spec edit does not change it
+    overrides: dict[str, OverrideOrigin] | None = None
 
 
 class InitScriptsIn(BaseModel):

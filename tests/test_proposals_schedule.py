@@ -190,7 +190,7 @@ async def test_create_records_one_classified_item_per_field_and_the_updated_at(p
         "prompt": "run the nightly checks",
         "enabled": True,
         "then_schedule_ids": [],
-        "session_overrides": {"replicas": None, "start_prompt": None},
+        "session_overrides": {},
     }
     assert rig.sched.puts() == []
 
@@ -206,7 +206,8 @@ async def test_a_preset_id_change_is_security_and_needs_a_visible_preset(pool, r
 
 
 async def test_schedule_proposal_accepts_session_overrides(pool, rig):
-    overrides = {"replicas": 1, "start_prompt": "go"}
+    overrides = {"replicas": 1, "start_prompt": "go", "model": "claude-sonnet-5-5"}
+    overrides["usage_quota"] = {"seven_day_soft_pct": 50}
     view = await _create(pool, rig, patch={"session_overrides": overrides})
     [item] = view.revisions[0].items
     assert (item.path, item.after, item.security) == ("session_overrides", overrides, True)
@@ -267,7 +268,7 @@ async def test_approve_puts_the_full_object_with_if_match_and_records_applied(po
         "prompt": "run the nightly checks twice",
         "enabled": True,
         "then_schedule_ids": [],
-        "session_overrides": {"replicas": None, "start_prompt": None},
+        "session_overrides": {},
     }
     assert done.status == "applied"
     assert await _state(pool, view.id) == ("applied", {"cron": "approved", "prompt": "approved"})

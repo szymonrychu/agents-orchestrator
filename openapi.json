@@ -4218,6 +4218,24 @@
         "title": "MetaUsage",
         "type": "object"
       },
+      "OverrideOrigin": {
+        "description": "One overridden field of a session: the value the override set and where it came from\n(`manual` or `entrypoint:<kind>:<ref>`).",
+        "properties": {
+          "origin": {
+            "title": "Origin",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "required": [
+          "value",
+          "origin"
+        ],
+        "title": "OverrideOrigin",
+        "type": "object"
+      },
       "OverridesCheck": {
         "additionalProperties": false,
         "description": "A binding's overrides to check against a preset before a trigger service stores them.",
@@ -7484,6 +7502,20 @@
           "observed_generation": {
             "title": "Observed Generation",
             "type": "integer"
+          },
+          "overrides": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/OverrideOrigin"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overrides"
           },
           "parked_at": {
             "anyOf": [

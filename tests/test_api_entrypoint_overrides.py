@@ -295,3 +295,39 @@ async def test_check_route_on_the_service_port(app, pool, body, status, code):
         assert_error(r, status, code)
     async with pool.connection() as conn:
         assert await (await conn.execute("SELECT count(*) FROM sessions")).fetchone() == (0,)
+
+
+async def test_view_shows_each_overridden_field_with_its_origin(app):
+    pid = await preset(app, {"replicas": 2, "max_replicas": 3, "model": "claude-opus-5-5"})
+    body = {
+        "preset_id": pid,
+        "slug": "origins",
+        "entrypoint": entrypoint(
+            {"model": "claude-sonnet-5-5", "start_prompt_append": "more", "replicas": 1}
+        ),
+        "overrides": {"model": "claude-haiku-5-5"},
+    }
+    async with service(app) as http:
+        created = await http.post(C, json=body)
+        assert created.status_code == 201, created.text
+        sid = created.json()["id"]
+        got = await http.get(f"{C}/{sid}")
+        listed = await http.get(C)
+    manual = {"value": "claude-haiku-5-5", "origin": "manual"}
+    wanted = {
+        "model": manual,
+        "replicas": {"value": 1, "origin": "entrypoint:cron:s-1"},
+        "start_prompt_append": {"value": "more", "origin": "entrypoint:cron:s-1"},
+    }
+    assert created.json()["overrides"] == wanted
+    assert got.json()["overrides"] == wanted
+    assert [s["overrides"] for s in listed.json() if s["id"] == sid] == [wanted]
+
+
+async def test_view_overrides_is_null_without_overrides(app):
+    pid = await preset(app, {"replicas": 1})
+    async with main(app) as http:
+        r = await http.post(C, json={"preset_id": pid, "slug": "plain"})
+        got = await http.get(f"{C}/{r.json()['id']}")
+    assert r.json()["overrides"] is None
+    assert got.json()["overrides"] is None

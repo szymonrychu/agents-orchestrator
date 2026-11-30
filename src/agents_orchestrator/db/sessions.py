@@ -119,6 +119,9 @@ class Session:
     guard_reset_at: datetime | None = None
     # where the session stands against the weekly usage limits: ok, soft or hard
     usage_state: UsageState = "ok"
+    # the create-time origin of each overridden spec field, {field: {value, origin}} (S-128);
+    # never rewritten by a live spec edit; null = no overrides
+    overrides: dict[str, Any] | None = None
 
     @property
     def projects(self) -> tuple[str, ...]:
@@ -165,6 +168,7 @@ def _from_row(row: dict[str, Any]) -> Session:
         park_notified_at=row["park_notified_at"],
         guard_reset_at=row["guard_reset_at"],
         usage_state=row["usage_state"],
+        overrides=row["overrides"],
     )
 
 
@@ -195,6 +199,7 @@ async def create(
     project: str = DEFAULT,
     session_id: uuid.UUID | None = None,
     extra_projects: list[str] | None = None,
+    overrides: dict[str, Any] | None = None,
 ) -> Session:
     validate_slug(slug)
     try:
@@ -202,8 +207,8 @@ async def create(
             rows = await _fetch(
                 conn,
                 "INSERT INTO sessions (id, slug, spec, preset_id, preset_name, created_by_service,"
-                " secret_versions, created_by_session, labels, project, extra_projects)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *",
+                " secret_versions, created_by_session, labels, project, extra_projects,"
+                " overrides) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *",
                 (
                     session_id or uuid.uuid4(),
                     slug,
@@ -216,6 +221,7 @@ async def create(
                     labels or [],
                     project,
                     sorted(set(extra_projects or [])),
+                    Jsonb(overrides) if overrides else None,
                 ),
             )
             await _notify(conn, rows[0].id)

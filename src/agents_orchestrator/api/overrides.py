@@ -99,10 +99,10 @@ def merge(
     *,
     default_quota: int,
     default_resources: Mapping[str, Mapping[str, str]],
-) -> tuple[dict[str, Any], dict[str, str]]:
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """The raw preset spec (`replicas` set) with the `levels` (lowest first: entrypoint, then
-    manual) applied, and the origin of each overridden field (a field not in the map is the
-    preset's).
+    manual) applied, and for each overridden field the winning override `value` and its
+    `origin` (a field not in the map is the preset's).
 
     `start_prompt` replaces (empty: none); `start_prompt_append` is joined after the resulting
     prompt with a blank line, or is the prompt alone. `usage_quota` and `resources` replace the
@@ -110,7 +110,7 @@ def merge(
     below (`_check_tighter`, and `_check_privileged` for an agent). See `_applied` for
     replicas."""
     values: dict[str, Any] = {}
-    origins: dict[str, str] = {}
+    origins: dict[str, dict[str, Any]] = {}
     for level in levels:
         fields = level.overrides.model_dump(mode="json", exclude_none=True)
         if level.writer == "agent":
@@ -118,7 +118,7 @@ def merge(
         if level.writer != "user":
             _check_tighter(raw, fields, default_quota, default_resources)
         values.update(fields)
-        origins.update(dict.fromkeys(fields, level.origin))
+        origins.update({f: {"value": v, "origin": level.origin} for f, v in fields.items()})
     return _applied(raw, values), origins
 
 

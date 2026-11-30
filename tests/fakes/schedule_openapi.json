@@ -126,6 +126,41 @@
         "title": "PreviewView",
         "type": "object"
       },
+      "ResourcesOverride": {
+        "additionalProperties": false,
+        "properties": {
+          "limits": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "propertyNames": {
+              "enum": [
+                "cpu",
+                "memory"
+              ]
+            },
+            "title": "Limits",
+            "type": "object"
+          },
+          "requests": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "propertyNames": {
+              "enum": [
+                "cpu",
+                "memory"
+              ]
+            },
+            "title": "Requests",
+            "type": "object"
+          }
+        },
+        "title": "ResourcesOverride",
+        "type": "object"
+      },
       "RunView": {
         "properties": {
           "chain_depth": {
@@ -523,8 +558,46 @@
       },
       "SessionOverrides": {
         "additionalProperties": false,
-        "description": "Per-schedule overrides of the preset's session, passed to the orchestrator create call.",
+        "description": "Per-schedule overrides of the preset's session (the entrypoint overrides of S-128): exactly\nthe orchestrator's whitelist; any other key is refused, never dropped. The orchestrator judges\nthe values against the preset (`check_overrides`).",
         "properties": {
+          "effort": {
+            "anyOf": [
+              {
+                "maxLength": 50,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effort"
+          },
+          "max_replicas": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Replicas"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
           "replicas": {
             "anyOf": [
               {
@@ -537,6 +610,16 @@
             ],
             "title": "Replicas"
           },
+          "resources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourcesOverride"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "start_prompt": {
             "anyOf": [
               {
@@ -548,9 +631,77 @@
               }
             ],
             "title": "Start Prompt"
+          },
+          "start_prompt_append": {
+            "anyOf": [
+              {
+                "maxLength": 16384,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Prompt Append"
+          },
+          "usage_quota": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsageQuotaOverride"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "title": "SessionOverrides",
+        "type": "object"
+      },
+      "UsageQuotaOverride": {
+        "additionalProperties": false,
+        "properties": {
+          "five_hour_pct": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Five Hour Pct"
+          },
+          "seven_day_pct": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seven Day Pct"
+          },
+          "seven_day_soft_pct": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seven Day Soft Pct"
+          }
+        },
+        "title": "UsageQuotaOverride",
         "type": "object"
       }
     }
