@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
@@ -247,11 +247,23 @@ def _when(ts: datetime | None) -> str:
     return "-" if ts is None else ts.strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _stamp(since: str) -> str:
+    """A background map stamp (an ISO wrapper stamp or a Postgres `now()::text`) as `_when`
+    prints it; the raw text when it does not parse."""
+    try:
+        parsed = datetime.fromisoformat(since)
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(UTC)
+        return _when(parsed)
+    except ValueError:
+        return _esc(since)
+
+
 def _subagent_text(m: MemberState, sid: str, since: str) -> str:
     info = m.subagents.get(sid)
     kind = f" ({_esc(info.agent_type)})" if info and info.agent_type else ""
     prompt = f": {_one_line(info.prompt_line, CALL_CHARS)}" if info and info.prompt_line else ""
-    return f"{_esc(sid)}{kind} since {_esc(since)}{prompt}"
+    return f"{_esc(sid)}{kind} since {_stamp(since)}{prompt}"
 
 
 def _member_line(m: MemberState) -> str:

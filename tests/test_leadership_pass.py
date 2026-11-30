@@ -1075,34 +1075,38 @@ async def test_limit_request_never_expires(pool):
     # a limit request exists only for its `moving` row (row-116 class)
     row_id = await open_pressure_row(pool, c["id"], a0["id"], "moving")
     rid = await own_request(pool, row_id, c["id"], a0["id"], None, 3)
-    await age_request(pool, rid, 1800 + 60)  # past the voluntary deadline, inside the cap
+    await age_request(pool, rid, 1800 + 60)  # past the voluntary deadline and the limit cap
     assert await lpass(pool, c["id"]) is None
     await age_request(pool, rid, 14400 + 60)
     assert await lpass(pool, c["id"]) is None
     got = await rows(pool, "SELECT status FROM leadership_requests WHERE id = %s", (rid,))
     assert got[0]["status"] == "queued"
-    # the cap lifts the background wait only (like rollout), the turn boundary never
+    # only the turn boundary holds it
     await status(pool, a0["id"], "idle", 10, bg=True)
     change = await lpass(pool, c["id"])
     assert change is not None and change.agent_id == a1["id"]
     assert await decided(pool, rid) == ("applied", None)
 
 
-async def test_limit_request_uses_rollout_deferral_cap(pool):
-    # I1: a limit request waits for background work as long as rollout does, not 1800 s
+@pytest.mark.parametrize(("reason", "moves"), [("limit", True), ("rollout", False)])
+async def test_limit_request_waits_for_background_only_up_to_its_short_cap(pool, reason, moves):
+    # S-114 RC1 with decision 1025: the map is resynced from the wrapper's /inflight, so an
+    # idle leader's live subagent holds its limit move again, but only for
+    # limit_background_defer_seconds (600); a rollout request keeps its own 4 h cap
     c, (a0, a1, _) = await hive(pool)
     await set_leader(pool, c["id"], a0["id"], epoch=3)
     await status(pool, a0["id"], "idle", 10, bg=True)
-    # a limit request exists only for its `moving` row (row-116 class)
     row_id = await open_pressure_row(pool, c["id"], a0["id"], "moving")
-    rid = await own_request(pool, row_id, c["id"], a0["id"], None, 3)
-    await age_request(pool, rid, 1800 + 60)
+    if reason == "limit":
+        rid = await own_request(pool, row_id, c["id"], a0["id"], a1["id"], 3)
+    else:
+        rid = await request(pool, c["id"], "handover", a0["id"], a1["id"], "rollout", 3)
     assert await lpass(pool, c["id"]) is None
-    got = await rows(pool, "SELECT status FROM leadership_requests WHERE id = %s", (rid,))
-    assert got[0]["status"] == "queued"
-    await age_request(pool, rid, 14400 + 60)
+    await age_request(pool, rid, 600 + 60)
     change = await lpass(pool, c["id"])
-    assert change is not None and change.agent_id == a1["id"]
+    assert (change is not None and change.agent_id == a1["id"]) is moves
+    got = await rows(pool, "SELECT status FROM leadership_requests WHERE id = %s", (rid,))
+    assert got[0]["status"] == ("applied" if moves else "queued")
 
 
 async def test_limit_request_is_not_voluntary(pool):
@@ -1176,10 +1180,10 @@ async def test_user_make_leader_cancels_pressure_row_not_leader(pool):
     assert row["phase"] == "discussing"
 
 
-@pytest.mark.parametrize("phase", ["pressuring", "submitted", "moving"])
+@pytest.mark.parametrize("phase", ["pressuring", "submitted"])
 async def test_rollout_move_closes_a_row_it_did_not_cause(pool, phase):
-    # decision 716: a rollout move was not caused by the row's accepted submit (its own limit
-    # request), so the row closes and the ex-leader keeps its context: no discussion, no clear
+    # decision 716: a rollout move was not caused by the row's accepted submit, so a row before
+    # `moving` closes and the ex-leader keeps its context: no discussion, no clear
     c, (a0, a1, a2) = await hive(pool)
     await set_leader(pool, c["id"], a0["id"], epoch=3)
     row_id = await open_pressure_row(pool, c["id"], a0["id"], phase)
@@ -1194,6 +1198,32 @@ async def test_rollout_move_closes_a_row_it_did_not_cause(pool, phase):
     got = await rows(pool, "SELECT status FROM messages WHERE id = %s", (nudge["id"],))
     assert got[0]["status"] == "cancelled"
     assert await commands_of(pool, a0["id"]) == []
+
+
+@pytest.mark.parametrize("move", ["user", "rollout", "scale_down", "leader_lost"])
+async def test_any_move_carries_a_moving_row_to_discussing(pool, move):
+    # S-114 (decision 716 amended): a `moving` row already holds an accepted, gate-clear
+    # submit, so any move to another agent carries out that handoff with the new leader
+    c, (a0, a1, a2) = await hive(pool)
+    await set_leader(pool, c["id"], a2["id"], epoch=3)
+    row_id = await open_pressure_row(pool, c["id"], a2["id"], "moving")
+    if move == "user":
+        await request(pool, c["id"], "user", None, a0["id"], "user", None)
+    elif move == "rollout":
+        await request(pool, c["id"], "handover", a2["id"], a0["id"], "rollout", 3)
+    elif move == "scale_down":
+        await shrink(pool, c["id"], 2)  # a2 leaves
+    else:
+        await run(pool, "UPDATE agents SET gone_at = now() WHERE id = %s", (a2["id"],))
+    change = await lpass(pool, c["id"])
+    assert change is not None and change.agent_id != a2["id"]
+    (row,) = await handoff_rows(pool, a2["id"])
+    assert (row["id"], row["phase"], row["successor_agent_id"]) == (
+        row_id,
+        "discussing",
+        change.agent_id,
+    )
+    assert row["close_reason"] is None
 
 
 async def test_forced_and_user_moves_do_not_reset(pool):
@@ -1222,25 +1252,6 @@ async def test_scale_down_does_not_reset(pool):
     await shrink(pool, c["id"], 2)
     assert (await lpass(pool, c["id"])).reason == "scale_down"
     assert await rows(pool, "SELECT * FROM commands") == []
-
-
-async def test_foreign_limit_request_does_not_carry_a_moving_row(pool):
-    # a limit request that is not the row's own (another id) is a foreign move: not_leader
-    c, (a0, a1, a2) = await hive(pool)
-    await set_leader(pool, c["id"], a0["id"], epoch=3)
-    row_id = await open_pressure_row(pool, c["id"], a0["id"], "moving")
-    # the request is live only through another `moving` row (row-116 class): a2's
-    other = await open_pressure_row(pool, c["id"], a2["id"], "moving")
-    own = await own_request(pool, other, c["id"], a0["id"], a1["id"], 3)
-    await run(
-        pool,
-        "UPDATE agent_handoffs SET leadership_request_id = %s WHERE id = %s",
-        (own + 1000, row_id),
-    )
-    assert (await lpass(pool, c["id"])).agent_id == a1["id"]
-    (row,) = await handoff_rows(pool, a0["id"])
-    assert (row["phase"], row["close_reason"]) == ("cancelled", "not_leader")
-    assert await commands_of(pool, a0["id"]) == []
 
 
 @pytest.mark.parametrize("reason", ["limit", "user"])

@@ -111,7 +111,7 @@ from agents_orchestrator import (
     taskboard_client,
 )
 from agents_orchestrator.api.scope import scope_of
-from agents_orchestrator.db import handoffs, leadership, queue
+from agents_orchestrator.db import handoffs, leadership, queue, status
 from agents_orchestrator.db import sessions as sessions_repo
 from agents_orchestrator.db.eligibility import (
     BACKGROUND_BUSY,
@@ -119,6 +119,7 @@ from agents_orchestrator.db.eligibility import (
     HOLDS_SESSION,
     background_busy,
 )
+from agents_orchestrator.db.pool import notify
 from agents_orchestrator.db.queue import _CLAIM_LOCK_NAMESPACE, StoredAttachment
 from agents_orchestrator.db.sessions import quiet_clock_sql
 from agents_orchestrator.dispatcher import hive
@@ -136,6 +137,20 @@ log = logging.getLogger(__name__)
 
 LIMIT_REASON = handoffs.LIMIT_REASON
 MAX_CLEAR_ATTEMPTS = 5
+# Clear failures that say nothing about the clear itself (the wrapper or claude restarted, or the
+# call did not get through): the clear is queued again. Exact codes, then substrings of the
+# dispatcher's `<exception>: <message>` errors.
+BOOTING = "409 booting"
+RETRYABLE_CLEAR_ERRORS = ("clear_timeout", "timeout", "claude_exited", "session_stopped")
+RETRYABLE_CLEAR_FAILURES = ("subagents_running", BOOTING, "WrapperUnreachable", "WrapperTimeout")
+# A `409 booting` refusal (the pod is being replaced) does not use up an attempt for this long
+# after the row's first clear; past it, it counts like any other retryable failure.
+CLEAR_BOOTING_GRACE_SECONDS = 1800
+# Within that grace, the uncounted retry waits at least this long after the refused clear, and
+# for the agent's status to leave `booting`.
+CLEAR_BOOTING_BACKOFF_SECONDS = 30
+# Between an earlier stop's undelivered shutdown text and a later stop's, carried together.
+LATER_SHUTDOWN_TEXT = "\n\n--- Later pod-shutdown handoff, written after the one above ---\n\n"
 BEFORE_MOVING = ("pressuring", "submitted")
 # How long the claimed tasks cached for the compaction steering stay current.
 STEERING_REFRESH_SECONDS = 60.0
@@ -248,6 +263,37 @@ LEFT JOIN agent_status s ON s.agent_id = a.id
 WHERE h.session_id = %s AND h.phase = 'pressuring' AND h.trigger <> 'shutdown'
   AND h.level >= 2 AND h.nudged_level < h.level AND a.gone_at IS NULL
   AND coalesce(s.state = 'idle' AND s.current_turn_id IS NULL AND NOT {BACKGROUND_BUSY}, false)
+"""
+
+# The session's live agents with a non-empty background map: their inventory resyncs the map
+# (decision 1025), read like a nudge candidate's (a failed or slow read only skips the resync).
+_MAPPED_AGENTS = f"""
+SELECT a.id AS agent_id, a.url, a.wrapper_session_id FROM agents a
+JOIN agent_status s ON s.agent_id = a.id
+WHERE a.session_id = %s AND {HOLDS_SESSION} AND s.background_subagents <> '{{}}'::jsonb
+"""
+
+# An ex-leader's row that a pod stop closed `cancelled shutdown`: its discussion, or the shutdown
+# row of an earlier stop with a successor (a pod stopped again before its clear). `_DELIVERED`:
+# the successor already holds the handoff (a discussion, or a delivered shutdown text).
+_STOPPED_EX_LEADER = (
+    "h.successor_agent_id IS NOT NULL AND (h.discuss_since IS NOT NULL OR h.trigger = 'shutdown')"
+    " AND h.close_reason = 'shutdown'"
+)
+_DELIVERED = "(h.discuss_since IS NOT NULL OR h.delivered_at IS NOT NULL)"
+
+# An ex-leader that still owes its clear with no shutdown row to carry it: its newest row is a
+# delivered `_STOPPED_EX_LEADER` row closed within the shutdown window, and the stop left no
+# shutdown text (S-114). It is cleared on its next live pod, once idle, through a shutdown row
+# opened delivered, unless it leads again.
+_UNCLEARED_EX_LEADERS = f"""
+SELECT h.agent_id, h.successor_agent_id FROM agent_handoffs h
+WHERE h.session_id = %(session)s AND {_STOPPED_EX_LEADER} AND {_DELIVERED}
+  AND h.closed_at > now() - make_interval(secs => %(window)s)
+  AND h.id = (SELECT max(n.id) FROM agent_handoffs n WHERE n.agent_id = h.agent_id)
+  AND NOT EXISTS (SELECT 1 FROM session_leaders l
+      WHERE l.session_id = h.session_id AND l.agent_id = h.agent_id)
+ORDER BY h.id
 """
 
 # The live superleader sessions (`spec.session_messaging`) besides `%s`, the escalated
@@ -883,11 +929,18 @@ class _Pass:
             return
         await self.clear_when_idle(row, ["moving"], facts)
 
-    async def clear(self, row: handoffs.Handoff, from_phases: list[str]) -> None:
+    async def clear(
+        self, row: handoffs.Handoff, from_phases: list[str], *, consume_attempt: bool = True
+    ) -> None:
         async def start() -> bool:
             command_id = await queue.enqueue_command(self.conn, row.agent_id, "clear")
             return await handoffs.start_clear(
-                self.conn, row.id, from_phases, command_id, seen_submit=self.seen_submit(row)
+                self.conn,
+                row.id,
+                from_phases,
+                command_id,
+                seen_submit=self.seen_submit(row),
+                consume_attempt=consume_attempt,
             )
 
         if await self.guarded(start):
@@ -942,19 +995,50 @@ class _Pass:
             return
         if error == "clear_timeout":
             await self.drop_lost_clear(row.clear_command_id)
-        retryable = "subagents_running" in error or error == "clear_timeout"
-        if retryable and row.clear_attempts < MAX_CLEAR_ATTEMPTS:
+        retryable = error in RETRYABLE_CLEAR_ERRORS or any(
+            code in error for code in RETRYABLE_CLEAR_FAILURES
+        )
+        booting = await self.booting_grace(row) if BOOTING in error else None
+        booting_free = bool(booting and booting["young"])
+        if retryable and (booting_free or row.clear_attempts < MAX_CLEAR_ATTEMPTS):
             if await self.leads_again(row):
                 await self.cancel(row, "leader_again")  # its retry would wipe the lead's context
                 return
             gate_clear = row.trigger == "shutdown" or self.gate(row).clear
-            if not facts["background_busy"] and gate_clear:
-                await self.clear(row, ["clearing"])
+            # sent only to a live pod: one still booting or stopping would refuse it again
+            ready = facts["live"] and not facts["stopping"]
+            # an uncounted retry also waits for the wrapper to boot and for its backoff
+            due = not booting_free or (booting is not None and booting["due"])
+            if ready and due and not facts["background_busy"] and gate_clear:
+                await self.clear(row, ["clearing"], consume_attempt=not booting_free)
             return
         log.info("handoff %s: clear of agent %s failed (%s)", row.id, row.agent_id, error)
         if not _hive_order(row):
             await self.send_return(row, cleared=False)  # the solo agent still gets its handoff
         await self.cancel(row, "clear_failed", messages=False)
+
+    async def booting_grace(self, row: handoffs.Handoff) -> dict | None:
+        """`young`: the row's first clear is younger than CLEAR_BOOTING_GRACE_SECONDS, so a
+        `409 booting` refusal does not use up an attempt yet (the deadline keeps it from
+        retrying forever). `due`: the uncounted retry may go now, the agent's status no longer
+        `booting` and the refused clear older than CLEAR_BOOTING_BACKOFF_SECONDS."""
+        return await _one(
+            self.conn,
+            "SELECT coalesce((SELECT min(k.created_at) > now() - make_interval(secs => %(grace)s)"
+            "  FROM commands k WHERE k.agent_id = %(agent)s AND k.kind = 'clear'"
+            "  AND k.created_at >= %(since)s), false) AS young,"
+            " NOT EXISTS (SELECT 1 FROM agent_status s"
+            "  WHERE s.agent_id = %(agent)s AND s.state = 'booting')"
+            " AND coalesce((SELECT k.created_at <= now() - make_interval(secs => %(backoff)s)"
+            "  FROM commands k WHERE k.id = %(command)s), true) AS due",
+            {
+                "grace": CLEAR_BOOTING_GRACE_SECONDS,
+                "agent": row.agent_id,
+                "since": row.created_at,
+                "backoff": CLEAR_BOOTING_BACKOFF_SECONDS,
+                "command": row.clear_command_id,
+            },
+        )
 
     async def leads_again(self, row: handoffs.Handoff) -> bool:
         """An ex-leader's discussion row whose agent leads again (a user pick, a leader_lost
@@ -1028,14 +1112,36 @@ class _Pass:
         return, which then follows this one on the next pod). The new row opens `handed` with
         the text. A member (L2) closes it at once `done member`: its next pod resumes as today.
         A leader's text goes to its successor and a solo agent's back to itself on its next pod
-        (`shutdown_handed`)."""
+        (`shutdown_handed`). An ex-leader whose discussion this stop cancelled still owes its
+        clear: its row opens with that successor recorded and delivered (the successor already
+        holds the real handoff), so its next pod is only cleared (S-114); when the earlier stop's
+        text has not reached that successor yet, the new row carries it undelivered, with this
+        stop's text appended after LATER_SHUTDOWN_TEXT."""
         row = await handoffs.open_row(self.conn, agent_id)
         if row is not None:
             await self.cancel(row, "shutdown", messages=row.phase != "returning")
-        role = await self._shutdown_role(agent_id, stopping_since)
+        earlier = await self._discussed_successor(agent_id, stopping_since)
+        successor, delivered_at, carried = None, None, text
+        if earlier is not None:
+            successor = earlier["successor_agent_id"]
+            if earlier["delivered"]:
+                delivered_at = await self._now()
+            else:
+                carried = f"{earlier['handoff_text']}{LATER_SHUTDOWN_TEXT}{text}"
         new = await handoffs.insert(
-            self.conn, self.session["id"], agent_id, "shutdown", "handed", handoff_text=text
+            self.conn,
+            self.session["id"],
+            agent_id,
+            "shutdown",
+            "handed",
+            handoff_text=carried,
+            successor_agent_id=successor,
+            delivered_at=delivered_at,
         )
+        if successor is not None:
+            role = "ex-leader"
+        else:
+            role = await self._shutdown_role(agent_id, stopping_since)
         if role == "member":
             await handoffs.close(self.conn, new.id, "done", "member")
             log.info("handoff %s: member %s shutdown handoff stored only", new.id, agent_id)
@@ -1045,9 +1151,60 @@ class _Pass:
         self.out.append(f"shutdown_handed:{agent_id}")
         await self.shutdown_handed(new, await self.facts(agent_id))
 
+    async def _discussed_successor(self, agent_id: uuid.UUID, stopping_since: Any) -> dict | None:
+        """The agent's ex-leader row that this stop closed `cancelled shutdown`, if any: its
+        discussion (`discuss_since` set), or the shutdown row of an earlier stop with a
+        successor (a pod stopped again before its clear). Its `successor_agent_id`, whether the
+        successor already holds the handoff (`delivered`: a discussion, or a delivered shutdown
+        text) and the earlier `handoff_text`."""
+        return await _one(
+            self.conn,
+            f"SELECT h.successor_agent_id, h.handoff_text, {_DELIVERED} AS delivered"
+            f" FROM agent_handoffs h WHERE h.agent_id = %s AND {_STOPPED_EX_LEADER}"
+            " AND h.closed_at >= %s ORDER BY h.id DESC LIMIT 1",
+            (agent_id, stopping_since),
+        )
+
+    async def stops(self, touched: set[uuid.UUID]) -> None:
+        """The pod-stop work of agents without an open row this pass (added to `touched`): a
+        shutdown text to store, else an ex-leader stop that left none but still owes a clear."""
+        params = {"session": self.session["id"], "window": SHUTDOWN_WINDOW_SECONDS}
+        for got in await _all(self.conn, _SHUTDOWNS, params):
+            if got["text"] is not None:
+                touched.add(got["agent_id"])
+                await self.shutdown(got["agent_id"], got["stopping_since"], got["text"])
+        for got in await _all(self.conn, _UNCLEARED_EX_LEADERS, params):
+            if got["agent_id"] not in touched:
+                touched.add(got["agent_id"])
+                await self.uncleared_ex_leader(got["agent_id"], got["successor_agent_id"])
+
+    async def uncleared_ex_leader(self, agent_id: uuid.UUID, successor: uuid.UUID) -> None:
+        """An ex-leader whose discussion a pod stop cancelled, with no shutdown text to open a
+        shutdown row (`_UNCLEARED_EX_LEADERS`): once its next pod is live and the agent idle (it
+        may work as a member meanwhile), a shutdown row opens with the successor recorded and
+        delivered, and `shutdown_handed` clears it."""
+        facts = await self.facts(agent_id)
+        if not self.active or not facts["live"] or facts["stopping"]:
+            return
+        if not facts["idle"]:
+            return  # `_FACTS` idle; no inventory is read for an agent without a row
+        new = await handoffs.insert(
+            self.conn,
+            self.session["id"],
+            agent_id,
+            "shutdown",
+            "handed",
+            successor_agent_id=successor,
+            delivered_at=await self._now(),
+        )
+        log.info("handoff %s: ex-leader %s owes its clear after a stop", new.id, agent_id)
+        await self.shutdown_handed(new, facts)
+
     async def _shutdown_role(self, agent_id: uuid.UUID, stopping_since: Any) -> str:
         """`solo` (a non-hive session), `leader` (it leads, or it led until a move made within
-        the pod grace before its stopping mark: leader_lost or scale_down) or `member`."""
+        the pod grace before its stopping mark: leader_lost or scale_down) or `member`. The
+        fourth role, `ex-leader` (a stop cancelled its discussion, `_discussed_successor`), is
+        decided before this is asked."""
         got = await _one(
             self.conn,
             f"SELECT {leadership.SOLO} AS solo,"
@@ -1166,36 +1323,77 @@ class _Pass:
             await self.cancel(row, "return_failed")
 
 
+@dataclass(frozen=True)
+class _Inventories:
+    """What `_inventories` read: the gated rows' inventories (None: no usable answer), the
+    idle-nudge candidates' and the other mapped agents' that arrived in time, and the database
+    time before any wrapper call (the resync's read time)."""
+
+    gated: dict[uuid.UUID, Inflight | None]
+    nudge: dict[uuid.UUID, Inflight | None]
+    mapped: dict[uuid.UUID, Inflight | None]
+    read_at: datetime
+
+
 async def _inventories(
     conn: psycopg.AsyncConnection, session_id: uuid.UUID, fetch: InflightFetch | None
-) -> tuple[dict[uuid.UUID, Inflight | None], dict[uuid.UUID, Inflight | None]]:
-    """The in-flight inventory of every agent with a gated row, and of every idle-nudge
-    candidate, read with no transaction or lock held across the wrapper calls. Raises
-    TimeoutError when a gated one did not answer in time; a nudge candidate that did not is
-    left out (no nudge this pass)."""
+) -> _Inventories:
+    """The in-flight inventory of every agent with a gated row, of every idle-nudge candidate
+    and of every other live agent with a non-empty background map, read with no transaction or
+    lock held across the wrapper calls. Raises TimeoutError when a gated one did not answer in
+    time; any other one that did not is left out (no nudge or resync for it this pass)."""
     async with conn.transaction():
+        read_at = (await _one(conn, "SELECT now() AS t", ()) or {})["t"]
         gated = await _all(conn, _GATED_AGENTS, (session_id, list(GATED)))
         nudges = await _all(conn, _NUDGE_AGENTS, (session_id,))
+        mapped = await _all(conn, _MAPPED_AGENTS, (session_id,))
     out: dict[uuid.UUID, Inflight | None] = {a["agent_id"]: None for a in gated}
     if fetch is None:
-        return out, {}
+        return _Inventories(out, {}, {}, read_at)
 
     def usable(agents: list[dict]) -> list[dict]:
         return [a for a in agents if a["url"] and a["wrapper_session_id"]]
 
-    async def nudge_read(a: dict) -> tuple[uuid.UUID, Inflight | None] | None:
+    async def optional_read(a: dict) -> tuple[uuid.UUID, Inflight | None] | None:
         try:
             return a["agent_id"], await fetch(session_id, a["url"], a["wrapper_session_id"])
         except TimeoutError:
             return None
 
     asked = usable(gated)
-    got, nudged = await asyncio.gather(
+    seen = {a["agent_id"] for a in gated} | {a["agent_id"] for a in nudges}
+    got, nudged, resynced = await asyncio.gather(
         asyncio.gather(*(fetch(session_id, a["url"], a["wrapper_session_id"]) for a in asked)),
-        asyncio.gather(*(nudge_read(a) for a in usable(nudges))),
+        asyncio.gather(*(optional_read(a) for a in usable(nudges))),
+        asyncio.gather(*(optional_read(a) for a in usable(mapped) if a["agent_id"] not in seen)),
     )
     out.update({a["agent_id"]: inv for a, inv in zip(asked, got, strict=True)})
-    return out, dict(n for n in nudged if n is not None)
+    return _Inventories(
+        out,
+        dict(n for n in nudged if n is not None),
+        dict(n for n in resynced if n is not None),
+        read_at,
+    )
+
+
+async def _resync_background(
+    conn: psycopg.AsyncConnection,
+    session_id: uuid.UUID,
+    inventories: dict[uuid.UUID, Inflight | None],
+    read_at: datetime,
+) -> None:
+    """Decision 1025: every inventory that arrived drops the agent's projected background
+    subagents the wrapper no longer runs (read at `read_at`); a missing one (None) leaves the
+    map alone, and so does one that counts subagents without naming them (`subagent_ids`
+    empty: nothing to match the map against). A pruned map is announced as the ingester does on
+    a subagent stop: the status view, and a leader that was only waiting on its subagents can
+    now be moved."""
+    for agent_id, got in inventories.items():
+        if got is None or (got.subagents > 0 and not got.subagent_ids):
+            continue
+        if await status.prune_background(conn, agent_id, got.subagent_ids, read_at):
+            await status.notify_status(conn, session_id, agent_id)
+            await notify(conn, leadership.CHANNEL, {"session_id": str(session_id)})
 
 
 async def handoff_pass(
@@ -1214,7 +1412,7 @@ async def handoff_pass(
     skipped this pass) or nothing changed. `fetch` reads the wrapper's in-flight inventory;
     without it every gate reads as blocked."""
     try:
-        inflight, nudge_inflight = await _inventories(conn, session_id, fetch)
+        read = await _inventories(conn, session_id, fetch)
     except TimeoutError:
         log.info("handoff pass for session %s skipped: in-flight inventory timed out", session_id)
         return []
@@ -1229,8 +1427,11 @@ async def handoff_pass(
         session = await _one(conn, "SELECT id, desired FROM sessions WHERE id = %s", (session_id,))
         if session is None:
             return []
+        await _resync_background(
+            conn, session_id, {**read.mapped, **read.nudge, **read.gated}, read.read_at
+        )
         run = _Pass(
-            conn, session, policy, settings, inflight, nudge_inflight, taskboard, chat, steering
+            conn, session, policy, settings, read.gated, read.nudge, taskboard, chat, steering
         )
         subjects = await hive._subject_rows(conn, session_id=session_id) if run.active else []
         by_agent = {s["agent_id"]: s for s in subjects}
@@ -1238,15 +1439,7 @@ async def handoff_pass(
         for row in await handoffs.open_rows(conn, session_id):
             touched.add(row.agent_id)
             await run.step(row, by_agent.get(row.agent_id))
-        async with conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(
-                _SHUTDOWNS, {"session": session_id, "window": SHUTDOWN_WINDOW_SECONDS}
-            )
-            shutdowns = await cur.fetchall()
-        for got in shutdowns:
-            if got["text"] is not None:
-                touched.add(got["agent_id"])
-                await run.shutdown(got["agent_id"], got["stopping_since"], got["text"])
+        await run.stops(touched)
         for subject in subjects:
             if subject["agent_id"] not in touched:
                 await run.open(subject)

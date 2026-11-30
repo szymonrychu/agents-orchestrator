@@ -8,6 +8,7 @@ Submits are written the way `api/agent.handoff_submit` writes them (the route ha
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import uuid
@@ -411,19 +412,18 @@ async def test_submitted_clear_solo_waits_for_idle_then_clears(env):
     c, a = await env.solo()
     assert await env.step(c["id"]) == [f"pressuring:{a['id']}"]
     await env.busy(a["id"])
-    assert await env.submit(a)
+    assert await env.submit(a, abandon=[{"item": "x", "why": "its result is not needed"}])
     assert await env.step(c["id"]) == []  # a running turn: never interrupted
     assert await env.commands(a["id"]) == []
     await env.idle_for(a["id"], 1)
+    env.inflight(a, subagents=1, subagent_ids=["x"])
     await env.run(
-        "UPDATE agent_status SET background_subagents = jsonb_build_object('x', now()::text)"
-        " WHERE agent_id = %s",
+        "UPDATE agent_status SET background_subagents ="
+        " jsonb_build_object('x', (now() - interval '5 minutes')::text) WHERE agent_id = %s",
         (a["id"],),
     )
-    assert await env.step(c["id"]) == []  # a background subagent runs
-    await env.run(
-        "UPDATE agent_status SET background_subagents = '{}' WHERE agent_id = %s", (a["id"],)
-    )
+    assert await env.step(c["id"]) == []  # an abandoned background subagent still runs
+    env.inflight(a)
     assert await env.step(c["id"]) == [f"clearing:{a['id']}"]
     (cmd,) = await env.commands(a["id"])
     row = await env.row(a["id"])
@@ -1022,15 +1022,14 @@ async def test_clear_refused_subagents_running_is_retried(env):
     await env.finish_command(
         cmd["id"], "failed", {"error": "WrapperError: 409 subagents_running: /clear is refused"}
     )
+    env.inflight(a, subagents=1, subagent_ids=["x"])
     await env.run(
-        "UPDATE agent_status SET background_subagents = jsonb_build_object('x', now()::text)"
-        " WHERE agent_id = %s",
+        "UPDATE agent_status SET background_subagents ="
+        " jsonb_build_object('x', (now() - interval '5 minutes')::text) WHERE agent_id = %s",
         (a["id"],),
     )
     assert await env.step(c["id"]) == []  # waits for the background work
-    await env.run(
-        "UPDATE agent_status SET background_subagents = '{}' WHERE agent_id = %s", (a["id"],)
-    )
+    env.inflight(a)  # it stopped: the pass resyncs the map from the inventory
     assert await env.step(c["id"]) == [f"clear_retry:{a['id']}"]
     cmds = await env.commands(a["id"])
     assert len(cmds) == 2
@@ -1760,6 +1759,355 @@ async def test_rollout_move_never_clears_the_ex_leader(env, before):
         await env.step(c["id"])
     assert await env.commands(a0["id"]) == []
     assert await env.row(a0["id"]) is None
+
+
+@pytest.mark.parametrize("phase", ["moving", "submitted"])
+async def test_user_switch_clears_only_a_moving_ex_leader(env, phase):
+    # S-114 RC2b: a `moving` row already holds an accepted, gate-clear submit, so a user
+    # switch carries out that handoff (discussion, then clear); a `submitted` row keeps 716
+    c, (a0, a1, a2) = await env.hive()
+    assert await env.step(c["id"]) == [f"pressuring:{a0['id']}"]
+    if phase == "submitted":
+        env.inflight(a0, background_tasks=[TASK])
+    assert await env.submit(a0) is (phase == "moving")
+    await env.step(c["id"])
+    await env.busy(a0["id"])  # the limit request waits for the turn: the user moves first
+    await _user_moves_lead_to(env, c, a1)
+    env.inflight(a0)
+    if phase == "submitted":
+        last = await env.last_row(a0["id"])
+        assert (last["phase"], last["close_reason"]) == ("cancelled", "not_leader")
+        assert await env.commands(a0["id"]) == []
+        return
+    row = await env.row(a0["id"])
+    assert (row.phase, row.successor_agent_id) == ("discussing", a1["id"])
+    await _quiet_hive(env, c, (a0, a1, a2))
+    await env.run("UPDATE agent_handoffs SET discuss_since = now() - interval '700 seconds'")
+    assert await env.step(c["id"]) == [f"clearing:{a0['id']}"]
+    (cmd,) = await env.commands(a0["id"])
+    await env.finish_command(cmd["id"], "done", {"response": {"id": "c1"}})
+    await env.cleared(c["id"], a0["id"])
+    assert await env.step(c["id"]) == [f"done:{a0['id']}"]
+
+
+@pytest.mark.parametrize(
+    ("posted", "error"),
+    [
+        (False, "WrapperError: 409 booting: the agent is starting"),
+        (False, "WrapperUnreachable: connection refused"),
+        (False, "WrapperTimeout: no answer in 15s"),
+        (True, "timeout"),
+        (True, "claude_exited"),
+        (True, "session_stopped"),
+    ],
+)
+async def test_clear_failing_for_a_restart_or_transport_is_retried_until_cleared(
+    env, posted, error
+):
+    # S-114 RC2c: a pod being replaced, a call that did not get through, the wrapper's own
+    # command timeout, or claude or the session restarting under the accepted clear
+    c, a, b, cmd = await _clearing_ex_leader(env)
+    if not posted:
+        await env.finish_command(cmd["id"], "failed", {"error": error})
+    else:
+        await env.finish_command(cmd["id"], "done", {"response": {"id": "w-1"}})
+        await insert_event(
+            env.pool,
+            c["id"],
+            a["id"],
+            type="command_failed",
+            data={"record": {"id": "w-1", "name": "clear", "error": error}},
+        )
+    if handoff.BOOTING in error:
+        await _past_booting_backoff(env, a["id"])
+    assert await env.step(c["id"]) == [f"clear_retry:{a['id']}"]
+    retry = (await env.commands(a["id"]))[-1]
+    await env.finish_command(retry["id"], "done", {"response": {"id": "w-2"}})
+    await env.cleared(c["id"], a["id"])
+    assert await env.step(c["id"]) == [f"done:{a['id']}"]
+    last = await env.last_row(a["id"])
+    assert (last["phase"], last["close_reason"]) == ("done", "cleared")
+
+
+async def test_discussing_ex_leader_whose_pod_stops_is_cleared_on_its_next_pod(env):
+    # S-114 RC2d: the move is older than the pod grace, so the stop alone reads as a member's;
+    # the ex-leader still owes its clear, and its successor already has the real handoff
+    c, (a, b) = await env.hive(n=2)
+    assert await env.step(c["id"]) == [f"pressuring:{a['id']}"]
+    assert await env.submit(a)
+    assert await env.step(c["id"]) == [f"moving:{a['id']}"]
+    assert (await env.lpass(c["id"])).agent_id == b["id"]
+    await env.run("UPDATE session_leaders SET since = now() - interval '1 hour'")
+    assert (await env.row(a["id"])).phase == "discussing"
+    await _shutdown(env, c["id"], a["id"], "ex-leader shutdown text")
+    assert await env.step(c["id"]) == [
+        f"cancelled:{a['id']}:shutdown",
+        f"shutdown_handed:{a['id']}",
+    ]
+    row = await env.row(a["id"])
+    assert (row.trigger, row.successor_agent_id) == ("shutdown", b["id"])
+    assert row.delivered_at is not None
+    assert await env.step(c["id"]) == []
+    await _next_pod(env, a["id"])
+    assert await env.step(c["id"]) == [f"clearing:{a['id']}"]
+    (cmd,) = await env.commands(a["id"])
+    await env.finish_command(cmd["id"], "done", {"response": {"id": "c1"}})
+    await env.cleared(c["id"], a["id"])
+    assert await env.step(c["id"]) == [f"done:{a['id']}"]
+    last = await env.last_row(a["id"])
+    assert (last["phase"], last["close_reason"]) == ("done", "cleared")
+    assert await env.messages(a["id"], "handoff_return") == []
+    await _deliver(env)
+    assert not any("ex-leader shutdown" in m["text"] for m in await env.messages(b["id"]))
+
+
+async def test_ex_leader_stopped_twice_before_its_clear_is_cleared_on_its_live_pod(env):
+    # S-114 review M1: the second stop cancels the first shutdown row (successor recorded and
+    # delivered); the ex-leader still owes its clear on the pod that finally comes up
+    c, (a, b) = await env.hive(n=2)
+    assert await env.step(c["id"]) == [f"pressuring:{a['id']}"]
+    assert await env.submit(a)
+    assert await env.step(c["id"]) == [f"moving:{a['id']}"]
+    assert (await env.lpass(c["id"])).agent_id == b["id"]
+    await env.run("UPDATE session_leaders SET since = now() - interval '1 hour'")
+    await _shutdown(env, c["id"], a["id"], "first stop text")
+    assert await env.step(c["id"]) == [
+        f"cancelled:{a['id']}:shutdown",
+        f"shutdown_handed:{a['id']}",
+    ]
+    await _shutdown(env, c["id"], a["id"], "second stop text")
+    assert await env.step(c["id"]) == [
+        f"cancelled:{a['id']}:shutdown",
+        f"shutdown_handed:{a['id']}",
+    ]
+    row = await env.row(a["id"])
+    assert (row.trigger, row.successor_agent_id) == ("shutdown", b["id"])
+    assert row.delivered_at is not None
+    await _next_pod(env, a["id"])
+    assert await env.step(c["id"]) == [f"clearing:{a['id']}"]
+    (cmd,) = await env.commands(a["id"])
+    await env.finish_command(cmd["id"], "done", {"response": {"id": "c1"}})
+    await env.cleared(c["id"], a["id"])
+    assert await env.step(c["id"]) == [f"done:{a['id']}"]
+    last = await env.last_row(a["id"])
+    assert (last["phase"], last["close_reason"]) == ("done", "cleared")
+
+
+@pytest.mark.parametrize(
+    ("inventory", "kept"),
+    [
+        ("live", {"live", "fresh"}),
+        ("unreachable", {"live", "stale", "fresh"}),
+        ("count_only", {"live", "stale", "fresh"}),
+    ],
+)
+async def test_background_map_resynced_from_the_inflight_inventory(env, inventory, kept):
+    # decision 1025: a gated row's inventory drops old map entries the wrapper no longer runs
+    # and announces it (status view, leadership pass); an entry started around or after the
+    # read (not in the inventory yet) is kept; no inventory, or one that counts subagents
+    # without naming them, leaves the map untouched
+    c, a = await env.solo()
+    await env.step(c["id"])
+    if inventory == "count_only":
+        env.inflight(a, subagents=1)
+    else:
+        env.inflight(a, subagents=1, subagent_ids=["live"])
+    assert not await env.submit(a)
+    await env.run(
+        "UPDATE agent_status SET background_subagents = jsonb_build_object("
+        " 'live', (now() - interval '1 hour')::text,"
+        " 'stale', (now() - interval '1 hour')::text, 'fresh', now()::text)"
+        " WHERE agent_id = %s",
+        (a["id"],),
+    )
+    if inventory == "unreachable":
+        await env.run("UPDATE agents SET url = 'http://127.0.0.1:1' WHERE id = %s", (a["id"],))
+    listener = await psycopg.AsyncConnection.connect(env.dsn, autocommit=True)
+    try:
+        await listener.execute(f"LISTEN {leadership.CHANNEL}")
+        await listener.execute("LISTEN status")
+        await env.step(c["id"])
+        heard = {(n.channel, n.payload) async for n in listener.notifies(timeout=1.0)}
+    finally:
+        await listener.close()
+    (got,) = await env.rows(
+        "SELECT background_subagents FROM agent_status WHERE agent_id = %s", (a["id"],)
+    )
+    assert set(got["background_subagents"]) == kept
+    pruned = {
+        (leadership.CHANNEL, json.dumps({"session_id": str(c["id"])})),
+        ("status", json.dumps({"session_id": str(c["id"]), "agent_id": str(a["id"])})),
+    }
+    assert (pruned <= heard) is (inventory == "live")
+
+
+async def test_background_map_of_an_agent_with_no_row_is_resynced(env):
+    # decision 1025: the map is kept clean for every live agent, not only gated or nudged ones
+    c, (a0, a1, a2) = await env.hive(used=LOW)
+    await env.run(
+        "UPDATE agent_status SET background_subagents ="
+        " jsonb_build_object('gone', (now() - interval '1 hour')::text) WHERE agent_id = %s",
+        (a0["id"],),
+    )
+    assert await env.step(c["id"]) == []
+    assert await env.row(a0["id"]) is None
+    (got,) = await env.rows(
+        "SELECT background_subagents FROM agent_status WHERE agent_id = %s", (a0["id"],)
+    )
+    assert got["background_subagents"] == {}
+
+
+async def test_stale_map_entry_holds_the_limit_move_only_until_the_next_resync(env):
+    # S-114 RC1 with decision 1025: the leader's limit move waits for a map entry; once the
+    # wrapper's inventory no longer lists it, the pass prunes it and the next leadership pass
+    # moves the lead
+    c, (a, b) = await env.hive(n=2)
+    assert await env.step(c["id"]) == [f"pressuring:{a['id']}"]
+    assert await env.submit(a)
+    assert await env.step(c["id"]) == [f"moving:{a['id']}"]
+    env.inflight(a, subagents=1, subagent_ids=["sub"])
+    await env.run(
+        "UPDATE agent_status SET background_subagents ="
+        " jsonb_build_object('sub', (now() - interval '5 minutes')::text) WHERE agent_id = %s",
+        (a["id"],),
+    )
+    await env.step(c["id"])  # the wrapper still runs it: kept
+    assert await env.lpass(c["id"]) is None
+    env.inflight(a)  # the subagent ended, its stop event lost
+    await env.step(c["id"])
+    assert (await env.lpass(c["id"])).agent_id == b["id"]
+    assert (await env.row(a["id"])).phase == "discussing"
+
+
+async def _past_booting_backoff(env, agent_id) -> None:
+    """Let CLEAR_BOOTING_BACKOFF_SECONDS pass (not the grace) for the agent's clear commands
+    and handoff rows."""
+    for table in ("commands", "agent_handoffs"):
+        await env.run(
+            f"UPDATE {table} SET created_at = created_at - make_interval(secs => %s)"
+            " WHERE agent_id = %s",
+            (handoff.CLEAR_BOOTING_BACKOFF_SECONDS + 1, agent_id),
+        )
+
+
+async def test_booting_refusal_waits_for_the_pod_and_uses_no_attempt_until_its_deadline(env):
+    # S-114 review: a pod being replaced refuses the clear with 409 booting; the retry goes
+    # only to the live pod, past its backoff, and does not count, until the row's first clear
+    # is older than CLEAR_BOOTING_GRACE_SECONDS
+    c, a, b, cmd = await _clearing_ex_leader(env)
+    booting = {"error": "WrapperError: 409 booting: the agent is starting"}
+    await env.finish_command(cmd["id"], "failed", booting)
+    await env.run("UPDATE agents SET ready = false WHERE id = %s", (a["id"],))
+    await _past_booting_backoff(env, a["id"])
+    assert await env.step(c["id"]) == []
+    await env.run("UPDATE agents SET ready = true WHERE id = %s", (a["id"],))
+    for _ in range(handoff.MAX_CLEAR_ATTEMPTS + 1):
+        assert await env.step(c["id"]) == [f"clear_retry:{a['id']}"]
+        await env.finish_command((await env.commands(a["id"]))[-1]["id"], "failed", booting)
+        assert await env.step(c["id"]) == []  # within the backoff
+        await _past_booting_backoff(env, a["id"])
+    assert (await env.row(a["id"])).clear_attempts == 1
+    await env.run(
+        "UPDATE commands SET created_at = now() - make_interval(secs => %s) WHERE agent_id = %s",
+        (handoff.CLEAR_BOOTING_GRACE_SECONDS + 1, a["id"]),
+    )
+    assert await env.step(c["id"]) == [f"clear_retry:{a['id']}"]
+    assert (await env.row(a["id"])).clear_attempts == 2
+
+
+async def test_ready_pod_still_booting_gets_no_new_clear_each_pass(env):
+    # S-114 review r3 M2: pod readiness is not the wrapper's boot; while the agent's status
+    # still reads `booting`, the uncounted retry is not sent, however long past its backoff
+    c, a, b, cmd = await _clearing_ex_leader(env)
+    booting = {"error": "WrapperError: 409 booting: the agent is starting"}
+    await env.finish_command(cmd["id"], "failed", booting)
+    await env.run("UPDATE agent_status SET state = 'booting' WHERE agent_id = %s", (a["id"],))
+    await _past_booting_backoff(env, a["id"])
+    for _ in range(3):
+        assert await env.step(c["id"]) == []
+    assert len(await env.commands(a["id"])) == 1
+    await env.run("UPDATE agent_status SET state = 'idle' WHERE agent_id = %s", (a["id"],))
+    assert await env.step(c["id"]) == [f"clear_retry:{a['id']}"]
+    assert len(await env.commands(a["id"])) == 2
+    assert (await env.row(a["id"])).clear_attempts == 1
+
+
+async def test_uncleared_ex_leader_busy_as_a_member_is_cleared_only_once_idle(env):
+    # S-114 review r3 M3: the ex-leader's next pod already works member turns; no clear lands
+    # on that work, it waits for the agent to be idle
+    c, (a, b) = await env.hive(n=2)
+    assert await env.step(c["id"]) == [f"pressuring:{a['id']}"]
+    assert await env.submit(a)
+    assert await env.step(c["id"]) == [f"moving:{a['id']}"]
+    assert (await env.lpass(c["id"])).agent_id == b["id"]
+    await _shutdown(env, c["id"], a["id"], None, "failed")
+    assert await env.step(c["id"]) == [f"cancelled:{a['id']}:shutdown"]
+    await _next_pod(env, a["id"])
+    await env.busy(a["id"])
+    for _ in range(2):
+        assert await env.step(c["id"]) == []
+    assert await env.commands(a["id"]) == []
+    await env.idle_for(a["id"], 1)
+    assert await env.step(c["id"]) == [f"clearing:{a['id']}"]
+    assert len(await env.commands(a["id"])) == 1
+
+
+async def test_ex_leader_stopped_without_a_shutdown_text_is_cleared_on_its_next_pod(env):
+    # S-114 review: the stop cancelled the discussion and left no text, so no shutdown row
+    # carries the clear; the ex-leader still owes it once its next pod is live
+    c, (a, b) = await env.hive(n=2)
+    assert await env.step(c["id"]) == [f"pressuring:{a['id']}"]
+    assert await env.submit(a)
+    assert await env.step(c["id"]) == [f"moving:{a['id']}"]
+    assert (await env.lpass(c["id"])).agent_id == b["id"]
+    await _shutdown(env, c["id"], a["id"], None, "failed")
+    assert await env.step(c["id"]) == [f"cancelled:{a['id']}:shutdown"]
+    assert await env.step(c["id"]) == []
+    await _next_pod(env, a["id"])
+    assert await env.step(c["id"]) == [f"clearing:{a['id']}"]
+    row = await env.row(a["id"])
+    assert (row.trigger, row.successor_agent_id) == ("shutdown", b["id"])
+    assert row.delivered_at is not None
+    (cmd,) = await env.commands(a["id"])
+    await env.finish_command(cmd["id"], "done", {"response": {"id": "c1"}})
+    await env.cleared(c["id"], a["id"])
+    assert await env.step(c["id"]) == [f"done:{a['id']}"]
+    assert await env.step(c["id"]) == []
+    assert len(await env.commands(a["id"])) == 1
+    assert await env.messages(b["id"]) == []
+
+
+async def test_leader_stopped_twice_still_delivers_its_first_text_to_the_successor(env):
+    # S-114 review: the second stop cancels the first shutdown row before its text reached the
+    # successor; the new row carries that text to it, and the next pod is only cleared
+    c, (a0, a1, a2) = await env.hive(used=LOW)
+    await env.gauge(a2["id"], 60000)
+    await env.run("UPDATE agent_status SET stopping_since = now() WHERE agent_id = %s", (a0["id"],))
+    await insert_event(env.pool, c["id"], a0["id"], type="shutdown_started", data={})
+    await env.lpass(c["id"])
+    await _shutdown_handoff(env, c["id"], a0["id"], "first stop text")
+    assert await env.step(c["id"]) == [f"shutdown_handed:{a0['id']}"]
+    await env.run("UPDATE session_leaders SET since = now() - interval '1 hour'")
+    await _shutdown(env, c["id"], a0["id"], "second stop text")
+    assert await env.step(c["id"]) == [
+        f"cancelled:{a0['id']}:shutdown",
+        f"shutdown_handed:{a0['id']}",
+    ]
+    row = await env.row(a0["id"])
+    assert (row.successor_agent_id, row.delivered_at) == (a1["id"], None)
+    assert await _deliver(env) == [c["id"]]
+    (notice,) = await env.messages(a1["id"], "handover")
+    assert notice["text"].startswith(
+        f"Handoff from {a0['pod_name']} (written by it):\nfirst stop text"
+        f"{handoff.LATER_SHUTDOWN_TEXT}second stop text\n\n"
+    )
+    await _next_pod(env, a0["id"])
+    assert await env.step(c["id"]) == [f"clearing:{a0['id']}"]
+    (cmd,) = await env.commands(a0["id"])
+    await env.finish_command(cmd["id"], "done", {"response": {"id": "c1"}})
+    await env.cleared(c["id"], a0["id"])
+    assert await env.step(c["id"]) == [f"done:{a0['id']}"]
+    assert await env.messages(a0["id"], "handoff_return") == []
 
 
 def _interleave(monkeypatch, between) -> None:

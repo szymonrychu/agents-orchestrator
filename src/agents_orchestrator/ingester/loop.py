@@ -305,10 +305,10 @@ class _AgentStream:
             await status.apply_bootstrap_step(conn, ref.agent_id, data)
             await status.notify_status(conn, ref.session_id, ref.agent_id)
         elif env.type == "subagent_started" and isinstance(data.get("agent_id"), str):
-            await status.set_background(conn, ref.agent_id, data["agent_id"], env.ts)
+            await status.set_background(conn, ref.agent_id, data["agent_id"], running=True)
             await status.notify_status(conn, ref.session_id, ref.agent_id)
         elif env.type == "subagent_stopped" and isinstance(data.get("agent_id"), str):
-            await status.set_background(conn, ref.agent_id, data["agent_id"], None)
+            await status.set_background(conn, ref.agent_id, data["agent_id"], running=False)
             await status.notify_status(conn, ref.session_id, ref.agent_id)
             # a leader that was only waiting on its subagents can now be moved
             await notify(conn, leadership.CHANNEL, {"session_id": str(ref.session_id)})

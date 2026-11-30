@@ -324,30 +324,58 @@ async def clear_background(conn: psycopg.AsyncConnection, agent_id: uuid.UUID) -
     return cur.rowcount > 0
 
 
-async def set_background(
+# A map entry this young may belong to a subagent started after the inventory was read (its
+# start event ingested before the prune), so it is kept. Both stamps are database time.
+PRUNE_MARGIN_SECONDS = 60
+
+
+async def prune_background(
     conn: psycopg.AsyncConnection,
     agent_id: uuid.UUID,
-    subagent_id: str,
-    started_at: Timestamp,
+    live_ids: list[str],
+    read_at: datetime,
+) -> bool:
+    """Drop the background map's entries the wrapper no longer runs (`live_ids`: its in-flight
+    inventory's subagent ids, the same hook agent ids the map is keyed by, read at `read_at`, the
+    database clock like the map's ingest stamps),
+    so a lost `subagent_stopped` or an abandoned subagent cannot hold the agent busy (decision
+    1025). An entry started less than PRUNE_MARGIN_SECONDS before the read is kept: the
+    inventory may predate it. True when something was dropped."""
+    keep = (
+        "k = ANY(%(live)s) OR v::timestamptz >= %(read_at)s::timestamptz"
+        " - make_interval(secs => %(margin)s)"
+    )
+    cur = await conn.execute(
+        "UPDATE agent_status SET background_subagents = coalesce((SELECT jsonb_object_agg(k, v)"
+        f"  FROM jsonb_each_text(background_subagents) e(k, v) WHERE {keep}), '{{}}'::jsonb),"
+        " updated_at=now() WHERE agent_id=%(agent)s AND EXISTS (SELECT 1"
+        f"  FROM jsonb_each_text(background_subagents) e(k, v) WHERE NOT ({keep}))",
+        {"live": live_ids, "agent": agent_id, "read_at": read_at, "margin": PRUNE_MARGIN_SECONDS},
+    )
+    return cur.rowcount > 0
+
+
+async def set_background(
+    conn: psycopg.AsyncConnection, agent_id: uuid.UUID, subagent_id: str, *, running: bool
 ) -> None:
-    """A background subagent started (`started_at` = the event's wrapper time) or, with None,
-    stopped. The map is id -> start time; the eligibility fragment ignores entries older than
+    """A background subagent started (`running`) or stopped. The map is id -> start time, the
+    database clock at ingest (never the wrapper's event time, so the resync's age margin is
+    judged on one clock); the eligibility fragment ignores entries older than
     BACKGROUND_STALE_SECONDS."""
     await _ensure_row(conn, agent_id)
-    if started_at is None:
+    if not running:
         await conn.execute(
             "UPDATE agent_status SET background_subagents = background_subagents - %s::text,"
             " updated_at=now() WHERE agent_id=%s",
             (subagent_id, agent_id),
         )
         return
-    stamp = started_at.isoformat() if isinstance(started_at, datetime) else started_at
     await conn.execute(
         "UPDATE agent_status SET"
         " background_subagents ="
-        " jsonb_set(background_subagents, ARRAY[%s::text], to_jsonb(%s::text)),"
+        " jsonb_set(background_subagents, ARRAY[%s::text], to_jsonb(now()::text)),"
         " updated_at=now() WHERE agent_id=%s",
-        (subagent_id, stamp, agent_id),
+        (subagent_id, agent_id),
     )
 
 

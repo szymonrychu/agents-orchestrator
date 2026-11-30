@@ -290,34 +290,6 @@ async def _two_agents(pool):
     return session["id"], a["id"], b["id"]
 
 
-async def test_own_limit_is_the_rows_own_request_id(pool):
-    # only the row's own limit request (by id) carries a moving row to the discussion; another
-    # limit request applied for the same agent is a foreign move and closes it not_leader
-    session_id, a, b = await _two_agents(pool)
-    async with pool.connection() as conn:
-        row = await handoffs.insert(conn, session_id, a, "pressure", "moving")
-        assert await handoffs.advance(conn, row.id, ["moving"], "moving", leadership_request_id=7)
-        await handoffs.on_leader_moved(
-            conn, session_id, a, b, {"id": 8, "kind": "handover", "reason": "limit"}
-        )
-        assert await handoffs.open_row(conn, a) is None
-        (closed,) = await (
-            await conn.execute(
-                "SELECT phase, close_reason, discuss_since FROM agent_handoffs WHERE id = %s",
-                (row.id,),
-            )
-        ).fetchall()
-    assert closed == ("cancelled", "not_leader", None)
-    async with pool.connection() as conn:
-        row = await handoffs.insert(conn, session_id, a, "pressure", "moving")
-        assert await handoffs.advance(conn, row.id, ["moving"], "moving", leadership_request_id=9)
-        await handoffs.on_leader_moved(
-            conn, session_id, a, b, {"id": 9, "kind": "handover", "reason": "limit"}
-        )
-        after = await handoffs.open_row(conn, a)
-    assert (after.phase, after.successor_agent_id) == ("discussing", b)
-
-
 @pytest.mark.parametrize("phase", ["discussing", "moving"])
 async def test_successor_leading_again_closes_its_own_row(pool, phase):
     # the ex-leader becomes leader again: its own discussing (or moving) row closes cancelled

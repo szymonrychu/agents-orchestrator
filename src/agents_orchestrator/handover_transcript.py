@@ -16,6 +16,8 @@ from typing import Any
 
 from agents_common.frames import escape_body
 
+from agents_orchestrator.db.handoffs import FORCED_REASONS
+
 NOTICE_HANDOVER = "handover"
 # The web recognises the notice in the chat log by this prefix.
 HANDOVER_PREFIX = "Orchestrator notice (leadership handover):"
@@ -28,8 +30,7 @@ CALL_CHARS = 200
 ERROR_CHARS = 200
 HANDOVER_TURNS = 3
 _VOLUNTARY = "handover:"
-_FORCED_ROLLOUT = "rollout"
-_FORCED = (_FORCED_ROLLOUT, "limit")
+_FORCED = FORCED_REASONS
 
 
 @dataclass(frozen=True)

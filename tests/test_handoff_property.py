@@ -1,7 +1,8 @@
 """Property test of the cooperative handoff (decision 716): over seeded random event orders, no
 `clear` command and no `limit` leadership request for an agent ever exists without a gate-clear
 accepted submit of the same cycle, and an ex-leader only after a move made by that submit's own
-`limit` request (a rollout or user move never leads to a clear); every `limit` request goes to
+`limit` request (a rollout or user move clears only a row already `moving`, S-114; these events
+never overtake a queued `limit` request); every `limit` request goes to
 a successor with headroom (`pressure_levels.successor_has_room` by the gauges the run set when
 it was inserted), so a 2-agent hive never bounces leadership between two full agents: with no
 such peer the leader clears itself; no row stays open past a compaction before `moving`; at
