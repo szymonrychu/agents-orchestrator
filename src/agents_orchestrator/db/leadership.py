@@ -299,7 +299,10 @@ async def hive_sessions(conn: psycopg.AsyncConnection) -> list[dict]:
     )
 
 
-async def _leader(conn: psycopg.AsyncConnection, session_id: uuid.UUID) -> dict | None:
+async def _leader(
+    conn: psycopg.AsyncConnection, session_id: uuid.UUID, *, lock: bool = True
+) -> dict | None:
+    """The session's leader with its boundary facts; `lock` takes its row FOR UPDATE (the pass)."""
     return await _one(
         conn,
         "SELECT l.agent_id, l.epoch, l.unready_since,"
@@ -317,7 +320,7 @@ async def _leader(conn: psycopg.AsyncConnection, session_id: uuid.UUID) -> dict 
         " FROM session_leaders l JOIN agents a ON a.id = l.agent_id"
         " JOIN sessions c ON c.id = l.session_id"
         " LEFT JOIN agent_status s ON s.agent_id = l.agent_id"
-        " WHERE l.session_id = %s FOR UPDATE OF l",
+        " WHERE l.session_id = %s" + (" FOR UPDATE OF l" if lock else ""),
         (LEADER_GRACE_SECONDS, session_id),
     )
 
@@ -484,6 +487,53 @@ def _waits_for_boundary(req: dict, leader: dict | None) -> bool:
     return bool(leader["background_busy"]) and not req["overdue"]
 
 
+# A request with its `overdue` flag: past its deadline (_waits_for_boundary) by reason.
+_REQUESTS = (
+    "SELECT id, session_id, kind, from_agent_id, to_agent_id, reason, epoch, status,"
+    " reject_reason, created_at < now() - make_interval(secs => CASE reason"
+    "  WHEN %(rollout)s THEN %(rollout_cap)s WHEN %(limit)s THEN %(limit_cap)s"
+    "  ELSE %(max_wait)s END) AS overdue"
+    " FROM leadership_requests WHERE "
+)
+
+
+def _request_params(policy: PassPolicy, key: Any) -> dict[str, Any]:
+    return {
+        "rollout": handoffs.ROLLOUT_REASON,
+        "rollout_cap": policy.rollout_max_defer_seconds,
+        "limit": handoffs.LIMIT_REASON,
+        "limit_cap": policy.limit_background_defer_seconds,
+        "max_wait": policy.handover_max_wait_seconds,
+        "key": key,
+    }
+
+
+# hold_reason: the next pass would apply the request (or it is gone or applied).
+NO_HOLD = "none"
+
+
+async def hold_reason(
+    conn: psycopg.AsyncConnection, request_id: int, policy: PassPolicy = DEFAULT_POLICY
+) -> str:
+    """Why the leadership pass has not applied the request, judged as the pass judges it:
+    `not_at_boundary` (the leader's turn), `background_busy` (its background subagents, within
+    the request's cap), `rejected:<reason>` (decided so, or the next pass would), NO_HOLD when
+    the next pass would apply it (or it is gone or applied). Reads only, without locks: a pass
+    running meanwhile may change the answer, so a caller acting on it recomputes it there."""
+    req = await _one(conn, _REQUESTS + "id = %(key)s", _request_params(policy, request_id))
+    if req is None or req["status"] == "applied":
+        return NO_HOLD
+    if req["status"] == "rejected":
+        return f"rejected:{req['reject_reason']}"
+    leader = await _leader(conn, req["session_id"], lock=False)
+    if leader is not None and _waits_for_boundary(req, leader):
+        if _expired(req):
+            return "rejected:expired"
+        return "background_busy" if leader["at_boundary"] else "not_at_boundary"
+    reject, _, _ = await _judge(conn, req["session_id"], req, leader, policy)
+    return NO_HOLD if reject is None else f"rejected:{reject}"
+
+
 def _expired(req: dict) -> bool:
     """A voluntary handover still waiting past its deadline (only the leader's turn can hold it
     then) is rejected `expired`. The forced `rollout` and `limit` requests never expire: they wait
@@ -539,19 +589,8 @@ async def leadership_pass(  # noqa: C901, PLR0912, PLR0915
         # one past its deadline is rejected `expired` instead (_expired).
         for req in await _all(
             conn,
-            "SELECT id, kind, from_agent_id, to_agent_id, reason, epoch,"
-            " created_at < now() - make_interval(secs => CASE reason WHEN %s THEN %s"
-            "  WHEN %s THEN %s ELSE %s END) AS overdue"
-            " FROM leadership_requests WHERE session_id = %s AND status = 'queued'"
-            " ORDER BY id FOR UPDATE",
-            (
-                handoffs.ROLLOUT_REASON,
-                policy.rollout_max_defer_seconds,
-                handoffs.LIMIT_REASON,
-                policy.limit_background_defer_seconds,
-                policy.handover_max_wait_seconds,
-                session_id,
-            ),
+            _REQUESTS + "session_id = %(key)s AND status = 'queued' ORDER BY id FOR UPDATE",
+            _request_params(policy, session_id),
         ):
             if req["kind"] == "handover" and req["reason"] == handoffs.LIMIT_REASON:
                 live = await _one(conn, f"SELECT {_LIMIT_LIVE} AS live", (req["id"],))

@@ -239,7 +239,9 @@ class Dispatcher:
             log.exception("handoff escalation notices failed")  # retried on the next drain
             await conn.rollback()
         try:
-            await handoff.watchdog(conn, self.settings)  # reports a stuck row, changes nothing
+            # reports a stuck row; for a stuck move it wakes the leadership pass or records a
+            # nudge on the row that the next pressure push carries (decision 1026)
+            await handoff.watchdog(conn, self.settings)
             if self._chat_pruned_at is None or now - self._chat_pruned_at >= CHAT_PRUNE_SECONDS:
                 self._chat_pruned_at = now
                 async with conn.transaction():

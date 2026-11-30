@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from agents_orchestrator import handoff_texts
-from agents_orchestrator.db.handoffs import Handoff
+from agents_orchestrator.db.handoffs import STUCK_HOLD, Handoff
 from agents_orchestrator.pressure_levels import Levels, critical_tokens, l1_tokens, strong_tokens
 from agents_orchestrator.wrapper.models import blocking_items
 
@@ -44,6 +44,14 @@ def waiting_on(row: Handoff | None) -> list[str]:
     if row.inflight and "waiting_on" in row.inflight:  # the gate's own list (abandoned dropped)
         return [str(i)[:MAX_WAITING_ON_CHARS] for i in row.inflight["waiting_on"]][:MAX_WAITING_ON]
     return [i[:MAX_WAITING_ON_CHARS] for i in blocking_items(row.inflight)][:MAX_WAITING_ON]
+
+
+def stuck_hold(row: Handoff | None) -> str | None:
+    """The watchdog's nudge recorded on a `moving` row (`handoffs.STUCK_HOLD`), else None."""
+    if row is None or row.phase != "moving":
+        return None
+    hold = (row.inflight or {}).get(STUCK_HOLD)
+    return str(hold) if hold else None
 
 
 def handoff_state(row: Handoff | None) -> HandoffState:
@@ -86,15 +94,19 @@ def build(
     state = handoff_state(row)
     texts = handoff_texts.level_texts(profile, hive)
     if not window_tokens or window_tokens <= 0:
-        extra = " " + handoff_texts.window_unknown_text()
-        texts = {k: {f: t + extra for f, t in v.items()} for k, v in texts.items()}
+        texts = _append(texts, handoff_texts.window_unknown_text())
     waiting = waiting_on(row)
     if state == "blocked":
-        extra = " " + handoff_texts.waiting_on_text()
-        texts = {k: {f: t + extra for f, t in v.items()} for k, v in texts.items()}
+        texts = _append(texts, handoff_texts.waiting_on_text())
     elif extras.resubmit:
-        extra = " " + handoff_texts.resubmit_text()
-        texts = {k: {f: t + extra for f, t in v.items()} for k, v in texts.items()}
+        texts = _append(texts, handoff_texts.resubmit_text())
+    if stuck_hold(row) is not None:
+        # the watchdog's nudge (decision 1026) is every level's text, the agent's handoff being
+        # accepted already, and from level 1 at any context (`l1_*` = 0), so it reaches an agent
+        # below L1 or without L1 (a voluntary handoff, short tenure, pending rollout) too
+        thresholds["l1_tokens"], thresholds["l1_pct"] = 0, 0.0
+        nudge = handoff_texts.stuck_nudge_text()
+        texts = {k: {"full": nudge, "short": nudge} for k in texts}
     return {
         "version": version,
         "thresholds": thresholds,
@@ -107,6 +119,10 @@ def build(
         "compact_instructions": extras.compact_instructions,
         "reinject_text": extras.reinject_text,
     }
+
+
+def _append(texts: dict[str, dict[str, str]], extra: str) -> dict[str, dict[str, str]]:
+    return {k: {f: t + " " + extra for f, t in v.items()} for k, v in texts.items()}
 
 
 def policy_hash(body: dict[str, Any]) -> str:

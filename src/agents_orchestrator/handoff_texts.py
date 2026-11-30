@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
+from agents_orchestrator.db.leadership import NO_HOLD
 from agents_orchestrator.wrapper.models import blocking_items
 
 Profile = Literal["work", "chat"]
@@ -159,12 +160,46 @@ def stuck_title(slug: str, pod: str) -> str:
     return f"Context handoff of agent {pod} of session {slug} is stuck"
 
 
-def stuck_text(slug: str, pod: str, phase: str, since: str) -> str:
-    """The human-facing report of an open handoff row that makes no progress."""
+def stuck_text(slug: str, pod: str, phase: str, since: str, hold: str | None) -> str:
+    """The human-facing report of an open handoff row that makes no progress; `hold`: why its
+    move waits (a `moving` row; NO_HOLD: nothing holds it, the pass is woken to retry)."""
+    if hold == NO_HOLD:
+        held = " Nothing holds its move; the leadership pass was woken to retry it."
+    else:
+        held = f" Its move is held: {hold}." if hold else ""
     return (
         f"The context handoff of agent {pod} of session {slug} is stuck in phase {phase}: "
-        f"no progress since {since}. Nothing was cleared or moved; it needs a person to look."
+        f"no progress since {since}.{held} Nothing was cleared or moved; it needs a person to "
+        "look."
     )
+
+
+def stuck_nudge_text() -> str:
+    """Every level text of an agent whose accepted handoff has not completed for a while, held
+    by something it ends by finishing its turn (the move, or for a rejected request the clear
+    the solo order waits to run). Worded for any such hold: it is recorded once, and the hold
+    can change while the row waits."""
+    return (
+        "Your accepted handoff has not completed yet. Finish your current turn and any "
+        "background subagents so it can complete; do not submit it again."
+    )
+
+
+def resume_lead_text(reason: str, handoff: Mapping[str, Any], *, chat: bool) -> str:
+    """Sent to a leader whose accepted handoff closed without moving the lead (S-114 RC3). After
+    a clear (`cleared`) its context is empty, so it leads with the resume list as `return_text`
+    does (`chat`: a chat-profile agent, as `resume_text`); after a compaction the handoff is
+    quoted for reference."""
+    head = f"Your handoff did not move the lead ({reason}). You still lead"
+    if reason == "cleared":
+        nxt = handoff.get("next") or []
+        return (
+            f"{head} and your context was cleared. "
+            + resume_text([], str(nxt[0]) if nxt else None, chat=chat)
+            + "\n\n"
+            + render_handoff(handoff)
+        )
+    return f"{head}; continue from it.\n\nYour handoff, for reference:\n\n{render_handoff(handoff)}"
 
 
 def waiting_on_text() -> str:

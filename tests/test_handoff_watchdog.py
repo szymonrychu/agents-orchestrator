@@ -4,19 +4,21 @@ and the chat_activity pruning that runs with it."""
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import psycopg
 import pytest
-from factories import insert_agent, insert_session
+from factories import insert_agent, insert_session, set_agent_status
 from fakes.fake_taskboard import FakeTaskboard
 from test_handoff_pass import KEY
 
 from agents_orchestrator import handoff_texts
-from agents_orchestrator.db import chat_activity, handoffs
-from agents_orchestrator.dispatcher import handoff
+from agents_orchestrator.db import chat_activity, handoffs, leadership
+from agents_orchestrator.dispatcher import handoff, hive
 from agents_orchestrator.settings import Settings
 
 TB_TOKEN = "tb-test-token"
@@ -131,8 +133,185 @@ async def test_stuck_without_taskboard_still_logged_and_marked(pool, dsn, tb, ca
     assert (await _row(pool, agent["id"])).stuck_reported_at is not None
 
 
+async def _stuck_limit_move(pool, *, turn: bool):
+    """A two-agent hive whose leader's `moving` row (with its queued `limit` request) made no
+    progress; the leader in a turn or idle, the peer idle with room."""
+    session = await insert_session(pool, spec={"replicas": 2, "max_replicas": 2})
+    lead, peer = [
+        await insert_agent(
+            pool,
+            session["id"],
+            ordinal=i,
+            ready=True,
+            wrapper_session_id=f"s{i}",
+            url=f"http://agent-{i}",
+        )
+        for i in range(2)
+    ]
+    for a in (lead, peer):
+        await set_agent_status(pool, a["id"], state="idle")
+    async with pool.connection() as conn:
+        await leadership.leadership_pass(conn, session["id"])
+        request = await leadership.insert_request(
+            conn, session["id"], "handover", lead["id"], None, handoffs.LIMIT_REASON, 1
+        )
+        row = await handoffs.insert(conn, session["id"], lead["id"], "pressure", "moving")
+        await conn.execute(
+            "UPDATE agent_handoffs SET leadership_request_id = %s, progress_at = %s WHERE id = %s",
+            (request, datetime.now(UTC) - OLD, row.id),
+        )
+    if turn:
+        await set_agent_status(pool, lead["id"], state="busy", current_turn_id="t1")
+    return session, lead, row
+
+
+async def _messages(pool, agent_id) -> list[str]:
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT text FROM messages WHERE target_agent_id = %s ORDER BY id", (agent_id,)
+        )
+        return [t for (t,) in await cur.fetchall()]
+
+
+async def _steering(pool, settings, agent_id) -> str:
+    """The level-2 text of the pressure policy the next push puts to the agent's wrapper."""
+    async with pool.connection() as conn:
+        targets = await hive._pressure_targets(conn, settings, hive.HiveState())
+    (body,) = [t.body for t in targets if t.agent_id == agent_id]
+    return body["texts"]["l2"]["full"]
+
+
+async def _run_listening(pool, settings, tb, *, during=None) -> tuple[list[str], list[str]]:
+    """One watchdog call, with the `leadership_requested` NOTIFYs it sent."""
+    listener = await psycopg.AsyncConnection.connect(settings.database_url, autocommit=True)
+    try:
+        await listener.execute(f"LISTEN {leadership.CHANNEL}")
+        out = await _run(pool, settings, tb)
+        heard = [n.payload async for n in listener.notifies(timeout=1.0)]
+    finally:
+        await listener.close()
+    return out, heard
+
+
+@pytest.mark.parametrize(
+    ("rejected", "hold"), [(None, "not_at_boundary"), ("no_headroom", "rejected:no_headroom")]
+)
+async def test_stuck_moving_row_held_by_its_turn_steers_it_once(
+    pool, settings, tb, caplog, rejected, hold
+):
+    # decision 1026: the watchdog names why the move (or, for a rejected request, the solo
+    # clear) waits and steers the holding agent's running turn through its pressure policy:
+    # no message is queued, no NOTIFY sent, nothing on the next call
+    _, lead, row = await _stuck_limit_move(pool, turn=True)
+    if rejected:
+        async with pool.connection() as conn:
+            await conn.execute(
+                "UPDATE leadership_requests SET status = 'rejected', reject_reason = %s"
+                " WHERE id = (SELECT leadership_request_id FROM agent_handoffs WHERE id = %s)",
+                (rejected, row.id),
+            )
+    nudge = handoff_texts.stuck_nudge_text()
+    assert await _steering(pool, settings, lead["id"]) != nudge
+    with caplog.at_level(logging.WARNING, logger="agents_orchestrator.dispatcher.handoff"):
+        assert await _run_listening(pool, settings, tb) == ([f"stuck:{row.id}"], [])
+        assert await _run(pool, settings, tb) == []
+    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("handoff_")]
+    assert line.endswith(f"hold={hold}")
+    (task,) = tb.created
+    assert hold in task["body"]
+    assert await _steering(pool, settings, lead["id"]) == nudge
+    assert (await _row(pool, lead["id"])).inflight[handoffs.STUCK_HOLD] == hold
+    assert await _messages(pool, lead["id"]) == []
+
+
+async def test_stuck_moving_row_whose_request_would_apply_reruns_the_pass(pool, settings, tb):
+    # a request the next pass would apply is a missed wake: NOTIFY, never a nudge
+    session, lead, row = await _stuck_limit_move(pool, turn=False)
+    out, heard = await _run_listening(pool, settings, tb)
+    assert out == [f"stuck:{row.id}"]
+    assert heard == [json.dumps({"session_id": str(session["id"])})]
+    (task,) = tb.created
+    assert "woken to retry" in task["body"] and "held: none" not in task["body"]
+    assert await _steering(pool, settings, lead["id"]) != handoff_texts.stuck_nudge_text()
+    assert handoffs.STUCK_HOLD not in ((await _row(pool, lead["id"])).inflight or {})
+    assert await _messages(pool, lead["id"]) == []
+
+
+async def test_stuck_move_acts_on_the_hold_as_of_the_act(pool, settings, tb, monkeypatch):
+    # the hold is judged again where the watchdog acts: a turn that ended while the notice was
+    # posted is no hold any more, so the pass is woken and the agent is not steered
+    session, lead, row = await _stuck_limit_move(pool, turn=True)
+    post = handoff._post_user_notice
+
+    async def post_then_idle(*args, **kwargs):
+        key = await post(*args, **kwargs)
+        await set_agent_status(pool, lead["id"], state="idle", current_turn_id=None)
+        return key
+
+    monkeypatch.setattr(handoff, "_post_user_notice", post_then_idle)
+    out, heard = await _run_listening(pool, settings, tb)
+    assert out == [f"stuck:{row.id}"]
+    assert heard == [json.dumps({"session_id": str(session["id"])})]
+    assert handoffs.STUCK_HOLD not in ((await _row(pool, lead["id"])).inflight or {})
+
+
+@pytest.mark.parametrize("lands", ["before_the_act", "after_the_nudge"])
+async def test_stuck_nudge_never_outlives_the_move(pool, settings, tb, monkeypatch, lands):
+    # I1: the move lands after the hold was computed, either before the watchdog acts (it then
+    # records nothing) or after the nudge was recorded (leaving `moving` drops it)
+    session, lead, row = await _stuck_limit_move(pool, turn=True)
+
+    async def move() -> None:
+        await set_agent_status(pool, lead["id"], state="idle")
+        async with pool.connection() as conn:
+            await leadership.leadership_pass(conn, session["id"])
+
+    if lands == "before_the_act":
+        post = handoff._post_user_notice
+
+        async def post_then_move(*args, **kwargs):
+            key = await post(*args, **kwargs)
+            await move()
+            return key
+
+        monkeypatch.setattr(handoff, "_post_user_notice", post_then_move)
+    assert await _run(pool, settings, tb) == [f"stuck:{row.id}"]
+    if lands == "after_the_nudge":
+        assert (await _row(pool, lead["id"])).inflight == {handoffs.STUCK_HOLD: "not_at_boundary"}
+        await move()
+    got = await _row(pool, lead["id"])
+    assert got.phase == "discussing"
+    assert handoffs.STUCK_HOLD not in (got.inflight or {})
+    assert await _messages(pool, lead["id"]) == []
+
+
+async def test_stale_inventory_write_keeps_the_stuck_nudge(pool, settings, tb):
+    # review 3 I2: a pass that read the `moving` row before the watchdog recorded the nudge
+    # writes its new inventory from that stale row; the nudge survives the write
+    session, lead, row = await _stuck_limit_move(pool, turn=True)
+    stale = await _row(pool, lead["id"])
+    assert await _run(pool, settings, tb) == [f"stuck:{row.id}"]
+    assert (await _row(pool, lead["id"])).inflight == {handoffs.STUCK_HOLD: "not_at_boundary"}
+    async with pool.connection() as conn:
+        run = handoff._Pass(
+            conn, {"id": session["id"], "desired": "active"},
+            handoff.HandoffPolicy.from_settings(settings), settings, {},
+        )  # fmt: skip
+        assert await run.store_inflight(stale, {"subagents": 1})
+    got = await _row(pool, lead["id"])
+    assert got.inflight == {"subagents": 1, handoffs.STUCK_HOLD: "not_at_boundary"}
+    nudge = handoff_texts.stuck_nudge_text()
+    assert await _steering(pool, settings, lead["id"]) == nudge
+    async with pool.connection() as conn:  # the same inventory again is no change, no progress
+        run = handoff._Pass(
+            conn, {"id": session["id"], "desired": "active"},
+            handoff.HandoffPolicy.from_settings(settings), settings, {},
+        )  # fmt: skip
+        assert not await run.store_inflight(got, {"subagents": 1})
+
+
 def test_stuck_text_has_no_time_words():
-    text = handoff_texts.stuck_text("s", "agent-s-0", "moving", "2026-11-16T10:00:00+00:00")
+    text = handoff_texts.stuck_text("s", "agent-s-0", "moving", "2026-11-16T10:00:00+00:00", None)
     assert "agent-s-0" in text and "nothing was cleared or moved" in text.lower()
     assert not re.search(r"minute|deadline|second", text, re.I)
     assert text.isascii() and handoff_texts.stuck_title("s", "agent-s-0").isascii()

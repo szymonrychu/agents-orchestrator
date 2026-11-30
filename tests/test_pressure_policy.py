@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
-from claude_code_wrapper.pressure import PressurePolicy
+from claude_code_wrapper.pressure import PressurePolicy, Thresholds, evaluate_level
 
 from agents_orchestrator import handoff_texts, pressure_levels
 from agents_orchestrator import pressure_policy as pp
@@ -80,6 +80,31 @@ def test_policy_blocked_texts_carry_waiting_on_placeholder_and_extras():
     assert "{waiting_on}" in body["texts"]["l2"]["full"]
     assert body["resume_pending"] is True and body["resume_text"] == "Resume now: 1."
     assert "{waiting_on}" not in _build()["texts"]["l2"]["full"]
+
+
+@pytest.mark.parametrize("phase", ["moving", "discussing"])
+def test_policy_texts_carry_the_watchdog_nudge_while_moving(phase):
+    # decision 1026: the stuck move's nudge reaches the running turn through the texts
+    row = _row(phase, {"stuck_hold": "not_at_boundary"})
+    full = _build(row)["texts"]["l2"]["full"]
+    assert (full == handoff_texts.stuck_nudge_text()) == (phase == "moving")
+    PressurePolicy.model_validate(_build(row))
+
+
+@pytest.mark.parametrize("hold", ["background_busy", "rejected:no_headroom"])
+def test_policy_stuck_nudge_reaches_an_agent_below_l1(hold):
+    # review 3 I1: the wrapper delivers only from level 1, so the nudge zeroes L1 and is every
+    # level's text alone; an agent at 5% with L1 off (no window) is then at level 1
+    row = _row("moving", {"subagents": 0, "stuck_hold": hold})
+    plain = _build(_row("moving", {"subagents": 0}), l1_on=False, window=None)
+    assert evaluate_level(Thresholds(**plain["thresholds"]), {"used_percentage": 5}) == 0
+    body = _build(row, l1_on=False, window=None)
+    th = body["thresholds"]
+    assert (th["l1_tokens"], th["l1_pct"]) == (0, 0.0)
+    assert evaluate_level(Thresholds(**th), {"used_percentage": 5}) == 1
+    nudge = handoff_texts.stuck_nudge_text()
+    assert body["texts"] == {lv: {"full": nudge, "short": nudge} for lv in ("l1", "l2", "l3")}
+    PressurePolicy.model_validate(body)
 
 
 def test_policy_hash_ignores_version():

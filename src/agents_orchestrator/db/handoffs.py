@@ -76,6 +76,15 @@ _SETTABLE = frozenset(
     }
 )
 _JSON_FIELDS = frozenset({"handoff", "inflight"})
+# The watchdog's nudge of a `moving` row (decision 1026), in its stored inventory: the hold its
+# agent can end, which turns the pressure policy's texts into the nudge while the row is `moving`.
+STUCK_HOLD = "stuck_hold"
+# A new inventory written over a `moving` row keeps the nudge in the same UPDATE (the old row's
+# values): a pass that read the row before the watchdog recorded it cannot erase it.
+_INFLIGHT_SET = (
+    "%s || CASE WHEN phase = 'moving' AND inflight ? 'stuck_hold'"
+    " THEN jsonb_build_object('stuck_hold', inflight -> 'stuck_hold') ELSE '{}'::jsonb END"
+)
 # The submit a transition was judged on is still the row's latest (`seen_submit`).
 _SUBMIT_GUARD = " AND submitted_at = %s"
 
@@ -306,12 +315,25 @@ async def mark_nudged(conn: psycopg.AsyncConnection, row_id: int, level: int) ->
     return cur.rowcount == 1
 
 
-async def mark_stuck_reported(conn: psycopg.AsyncConnection, row_id: int) -> bool:
-    """Stamp the stuck report once (leaves `progress_at` alone: a report is no progress)."""
+async def mark_stuck_reported(conn: psycopg.AsyncConnection, row_id: int) -> str | None:
+    """Stamp the stuck report once (leaves `progress_at` alone: a report is no progress); the
+    row's phase as of the stamp (the row stays locked until the transaction ends), None when it
+    was closed or reported already."""
     cur = await conn.execute(
         "UPDATE agent_handoffs SET stuck_reported_at = now()"
-        " WHERE id = %s AND stuck_reported_at IS NULL AND phase = ANY(%s)",
+        " WHERE id = %s AND stuck_reported_at IS NULL AND phase = ANY(%s) RETURNING phase",
         (row_id, list(OPEN_PHASES)),
+    )
+    row = await cur.fetchone()
+    return None if row is None else row[0]
+
+
+async def set_stuck_hold(conn: psycopg.AsyncConnection, row_id: int, hold: str) -> bool:
+    """Record the watchdog's nudge on a still-`moving` row (no progress: the row stays stuck)."""
+    cur = await conn.execute(
+        "UPDATE agent_handoffs SET inflight = coalesce(inflight, '{}'::jsonb) || %s"
+        " WHERE id = %s AND phase = 'moving'",
+        (Jsonb({STUCK_HOLD: hold}), row_id),
     )
     return cur.rowcount == 1
 
@@ -335,7 +357,7 @@ async def advance(
     unknown = set(fields) - _SETTABLE
     if unknown:
         raise ValueError(f"unknown agent_handoffs fields: {sorted(unknown)}")
-    sets = "".join(f", {name} = %s" for name in fields)
+    sets = "".join(f", {name} = {_INFLIGHT_SET if name == 'inflight' else '%s'}" for name in fields)
     values = [Jsonb(v) if k in _JSON_FIELDS and v is not None else v for k, v in fields.items()]
     cur = await conn.execute(
         f"UPDATE agent_handoffs SET phase = %s, progress_at = now(){sets}"
@@ -343,18 +365,24 @@ async def advance(
         " RETURNING leadership_request_id",
         (to_phase, *values, row_id, list(from_phases), *([seen_submit] if seen_submit else [])),
     )
-    return await _left_moving(conn, cur, to_phase)
+    return await _left_moving(conn, cur, to_phase, row_id)
 
 
 async def _left_moving(
-    conn: psycopg.AsyncConnection, cur: psycopg.AsyncCursor, to_phase: str
+    conn: psycopg.AsyncConnection, cur: psycopg.AsyncCursor, to_phase: str, row_id: int
 ) -> bool:
     """After a guarded UPDATE ... RETURNING leadership_request_id: True when a row changed. A
     row now in any phase but `moving` keeps no queued `limit` request: a still-queued one is
-    rejected `superseded` in the same transaction (an applied or decided one is left alone)."""
+    rejected `superseded` in the same transaction (an applied or decided one is left alone),
+    and no watchdog nudge (`STUCK_HOLD`)."""
     got = await cur.fetchone()
     if got is None:
         return False
+    if to_phase != "moving":
+        await conn.execute(
+            "UPDATE agent_handoffs SET inflight = inflight - %s WHERE id = %s AND inflight ? %s",
+            (STUCK_HOLD, row_id, STUCK_HOLD),
+        )
     if to_phase != "moving" and got[0] is not None:
         # leadership imports this module; the decision belongs to db/leadership.py
         from agents_orchestrator.db import leadership
@@ -390,7 +418,7 @@ async def start_clear(
             *([seen_submit] if seen_submit else []),
         ),
     )
-    return await _left_moving(conn, cur, "clearing")
+    return await _left_moving(conn, cur, "clearing", row_id)
 
 
 async def close(
@@ -407,7 +435,7 @@ async def close(
         " progress_at = now() WHERE id = %s AND phase = ANY(%s) RETURNING leadership_request_id",
         (phase, reason, row_id, list(from_phases)),
     )
-    return await _left_moving(conn, cur, phase)
+    return await _left_moving(conn, cur, phase, row_id)
 
 
 async def mark_delivered(conn: psycopg.AsyncConnection, row_id: int) -> bool:
@@ -502,6 +530,14 @@ async def unapplied_compacted(conn: psycopg.AsyncConnection) -> dict[uuid.UUID, 
             (REMINDER_WINDOW_SECONDS,),
         )
         return {row["agent_id"]: Handoff(**row) for row in await cur.fetchall()}
+
+
+async def set_return_message(conn: psycopg.AsyncConnection, row_id: int, message_id: int) -> None:
+    """Record the resume message of a `moving` row closed without a move as its return, so the
+    compaction reminder (`unapplied_compacted`) does not bring the same handoff back again."""
+    await conn.execute(
+        "UPDATE agent_handoffs SET return_message_id = %s WHERE id = %s", (message_id, row_id)
+    )
 
 
 async def queued_messages(
