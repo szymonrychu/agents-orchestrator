@@ -434,6 +434,22 @@ async def test_a_cron_with_extra_whitespace_is_normalised_and_the_retry_is_appli
     assert await _state(pool, view.id) == ("applied", {"cron": "approved"})
 
 
+async def test_a_proposal_stored_with_null_override_keys_still_reads_as_landed(
+    pool, rig, monkeypatch
+):
+    view = await _create(pool, rig, patch={"cron": "0 4 * * *"})
+    old = {"replicas": None, "start_prompt": None}
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE change_proposal_revisions SET base = jsonb_set(base, '{session_overrides}', %s)"
+            " WHERE proposal_id = %s",
+            (Jsonb(old), view.id),
+        )
+    done = await _fail_commit_then_retry(pool, rig, view, monkeypatch)
+    assert done.status == "applied"
+    assert len(rig.sched.puts()) == 1
+
+
 async def test_a_null_timezone_in_the_patch_is_refused_with_422(pool, rig):
     with pytest.raises(proposals.ApiError) as exc:
         await _create(pool, rig, patch={"timezone": None})

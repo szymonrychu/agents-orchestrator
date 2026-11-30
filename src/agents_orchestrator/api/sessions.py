@@ -198,8 +198,21 @@ def _view(session: repo.Session, agg: dict | None, settings: Settings) -> schema
         parked_reason=session.parked_reason,
         parked_detail=session.parked_detail,
         usage_state=session.usage_state,
-        overrides=session.overrides,
+        overrides=_override_origins(session),
     )
+
+
+def _override_origins(session: repo.Session) -> dict[str, schemas.OverrideOrigin] | None:
+    """The session's stored override origins; a malformed entry is skipped, never a failed view."""
+    if not session.overrides:
+        return None
+    out: dict[str, schemas.OverrideOrigin] = {}
+    for field, entry in session.overrides.items():
+        try:
+            out[field] = schemas.OverrideOrigin.model_validate(entry)
+        except ValidationError:
+            log.warning("session %s: malformed override origin for %s skipped", session.slug, field)
+    return out or None
 
 
 def agent_view(r: dict) -> schemas.AgentView:
@@ -698,6 +711,11 @@ async def preset_spec(
         default_resources=settings.default_resources(),
     )
     raw = _drop_overtaken_soft(raw, preset.name, settings)
+    if "usage_quota" in origins:  # the origin states what the session runs with
+        if raw.get("usage_quota"):
+            origins["usage_quota"]["value"] = raw["usage_quota"]
+        else:
+            del origins["usage_quota"]
     try:
         spec = await run_in_threadpool(check_spec, SessionSpec.model_validate(raw), settings)
     except ValidationError as exc:
@@ -748,7 +766,7 @@ async def _create_from_preset(
         "labels": preset.labels,
         "project": project,
         "extra_projects": extras,
-        "overrides": origins or None,
+        "overrides": origins,
     }
     if slug is not None:
         return await _insert(conn, slug, spec, **provenance)

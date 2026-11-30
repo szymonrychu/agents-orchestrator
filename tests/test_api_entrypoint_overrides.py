@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 import pytest_asyncio
+from psycopg.types.json import Jsonb
 from test_api_sessions import assert_error, make_settings
 from test_service_port import INSIDE, TOKENS, client
 from test_start_prompt_first import _rows
@@ -220,6 +221,83 @@ async def test_overtaken_soft_limit_from_an_override_is_dropped(pool, dsn):
         r = await http.post(C, json=body)
     assert r.status_code == 201, r.text
     assert r.json()["spec"]["usage_quota"].get("seven_day_soft_pct") is None
+    assert r.json()["overrides"]["usage_quota"]["value"] == {"five_hour_pct": 40}
+
+
+async def test_override_origin_of_a_quota_with_nothing_left_is_removed(pool, dsn):
+    settings = make_settings(dsn, service_tokens=TOKENS).model_copy(
+        update={"usage_quota_default": 50}
+    )
+    app = create_app(settings, pool)
+    pid = await preset(app, {})
+    over = {"usage_quota": {"seven_day_soft_pct": 60}}
+    body = {"preset_id": pid, "slug": "soft-only", "entrypoint": entrypoint(over)}
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    assert r.status_code == 201, r.text
+    assert r.json()["overrides"] is None
+
+
+async def test_origins_record_only_fields_that_changed_the_spec(app):
+    pid = await preset(app, {"replicas": 2, "model": "claude-opus-5-5"})
+    over = {"start_prompt_append": "", "model": "claude-opus-5-5", "replicas": 1}
+    async with main(app) as http:
+        r = await http.post(C, json={"preset_id": pid, "slug": "noop", "overrides": over})
+    assert r.status_code == 201, r.text
+    assert r.json()["overrides"] == {"replicas": {"value": 1, "origin": "manual"}}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"model": ""},
+        {"model": "m" * 201},
+        {"effort": ""},
+        {"effort": "e" * 51},
+        {"start_prompt": "p" * 16385},
+        {"start_prompt_append": "p" * 16385},
+    ],
+)
+async def test_override_values_the_upstream_would_refuse_fail_validation(app, overrides):
+    body = {"preset_id": "00000000-0000-0000-0000-000000000001", "slug": "big"}
+    async with main(app) as http:
+        r = await http.post(C, json={**body, "overrides": overrides})
+    assert_error(r, 422, "invalid_request")
+
+
+async def test_a_malformed_stored_origin_is_skipped_not_a_500_for_the_list(app, pool):
+    pid = await preset(app, {"replicas": 2})
+    async with main(app) as http:
+        good = await http.post(
+            C, json={"preset_id": pid, "slug": "good", "overrides": {"replicas": 1}}
+        )
+        bad = await http.post(
+            C, json={"preset_id": pid, "slug": "bad", "overrides": {"replicas": 1}}
+        )
+        async with pool.connection() as conn:
+            await conn.execute(
+                "UPDATE sessions SET overrides = %s WHERE id = %s",
+                (
+                    Jsonb({"replicas": "junk", "model": {"value": "m", "origin": "manual"}}),
+                    bad.json()["id"],
+                ),
+            )
+        listed = await http.get(C)
+    by_id = {s["id"]: s["overrides"] for s in listed.json()}
+    assert by_id[good.json()["id"]] == {"replicas": {"value": 1, "origin": "manual"}}
+    assert by_id[bad.json()["id"]] == {"model": {"value": "m", "origin": "manual"}}
+
+
+async def test_a_session_created_before_the_overrides_column_reads_null(app, pool):
+    pid = await preset(app, {"replicas": 1})
+    async with main(app) as http:
+        r = await http.post(C, json={"preset_id": pid, "slug": "old", "overrides": {"replicas": 1}})
+        async with pool.connection() as conn:
+            await conn.execute("UPDATE sessions SET overrides = NULL WHERE slug = 'old'")
+        got = await http.get(f"{C}/{r.json()['id']}")
+        listed = await http.get(C)
+    assert got.json()["overrides"] is None
+    assert [s["overrides"] for s in listed.json() if s["slug"] == "old"] == [None]
 
 
 async def test_override_field_error_mixed_with_other_errors_stays_invalid_request(app):

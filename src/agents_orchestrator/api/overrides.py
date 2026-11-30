@@ -119,7 +119,16 @@ def merge(
             _check_tighter(raw, fields, default_quota, default_resources)
         values.update(fields)
         origins.update({f: {"value": v, "origin": level.origin} for f, v in fields.items()})
-    return _applied(raw, values), origins
+    return _applied(raw, values), {f: o for f, o in origins.items() if _changes(raw, f, o["value"])}
+
+
+def _changes(raw: dict[str, Any], field: str, value: Any) -> bool:
+    """Whether setting `field` to `value` differs from the preset's spec `raw`."""
+    if field == "start_prompt_append":
+        return bool(value)
+    if field == "start_prompt":
+        return (value or None) != (raw.get("start_prompt") or None)
+    return raw.get(field) != value
 
 
 def _applied(raw: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:

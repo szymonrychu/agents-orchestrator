@@ -6086,6 +6086,8 @@
           "effort": {
             "anyOf": [
               {
+                "maxLength": 50,
+                "minLength": 1,
                 "type": "string"
               },
               {
@@ -6109,6 +6111,8 @@
           "model": {
             "anyOf": [
               {
+                "maxLength": 200,
+                "minLength": 1,
                 "type": "string"
               },
               {
@@ -6142,6 +6146,7 @@
           "start_prompt": {
             "anyOf": [
               {
+                "maxLength": 16384,
                 "type": "string"
               },
               {
@@ -6153,6 +6158,7 @@
           "start_prompt_append": {
             "anyOf": [
               {
+                "maxLength": 16384,
                 "type": "string"
               },
               {
