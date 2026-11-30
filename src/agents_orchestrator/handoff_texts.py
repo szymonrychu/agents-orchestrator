@@ -174,18 +174,14 @@ def stuck_text(slug: str, pod: str, phase: str, since: str, hold: str | None) ->
     )
 
 
-def stuck_nudge_text(hold: str) -> str:
-    """Appended to the pressure texts of an agent whose accepted handoff has not moved the lead
-    for a while, held by something it ends by finishing its turn: the move itself, or for a
-    rejected request (`rejected:<reason>`) the clear the solo order waits to run."""
-    if hold.startswith("rejected:"):
-        return (
-            f"Your handoff did not move the lead ({hold}). Finish your current turn and any "
-            "background subagents so your context can be cleared."
-        )
+def stuck_nudge_text() -> str:
+    """Every level text of an agent whose accepted handoff has not completed for a while, held
+    by something it ends by finishing its turn (the move, or for a rejected request the clear
+    the solo order waits to run). Worded for any such hold: it is recorded once, and the hold
+    can change while the row waits."""
     return (
-        f"Your accepted handoff has not moved the lead yet (held: {hold}). Finish your current "
-        "turn and any background subagents so the move can go ahead."
+        "Your accepted handoff has not completed yet. Finish your current turn and any "
+        "background subagents so it can complete; do not submit it again."
     )
 
 

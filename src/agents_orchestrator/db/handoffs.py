@@ -76,6 +76,15 @@ _SETTABLE = frozenset(
     }
 )
 _JSON_FIELDS = frozenset({"handoff", "inflight"})
+# The watchdog's nudge of a `moving` row (decision 1026), in its stored inventory: the hold its
+# agent can end, which turns the pressure policy's texts into the nudge while the row is `moving`.
+STUCK_HOLD = "stuck_hold"
+# A new inventory written over a `moving` row keeps the nudge in the same UPDATE (the old row's
+# values): a pass that read the row before the watchdog recorded it cannot erase it.
+_INFLIGHT_SET = (
+    "%s || CASE WHEN phase = 'moving' AND inflight ? 'stuck_hold'"
+    " THEN jsonb_build_object('stuck_hold', inflight -> 'stuck_hold') ELSE '{}'::jsonb END"
+)
 # The submit a transition was judged on is still the row's latest (`seen_submit`).
 _SUBMIT_GUARD = " AND submitted_at = %s"
 
@@ -319,11 +328,6 @@ async def mark_stuck_reported(conn: psycopg.AsyncConnection, row_id: int) -> str
     return None if row is None else row[0]
 
 
-# The watchdog's nudge of a `moving` row (decision 1026), in its stored inventory: the hold its
-# agent can end, which the pressure policy appends to its texts while the row is `moving`.
-STUCK_HOLD = "stuck_hold"
-
-
 async def set_stuck_hold(conn: psycopg.AsyncConnection, row_id: int, hold: str) -> bool:
     """Record the watchdog's nudge on a still-`moving` row (no progress: the row stays stuck)."""
     cur = await conn.execute(
@@ -353,7 +357,7 @@ async def advance(
     unknown = set(fields) - _SETTABLE
     if unknown:
         raise ValueError(f"unknown agent_handoffs fields: {sorted(unknown)}")
-    sets = "".join(f", {name} = %s" for name in fields)
+    sets = "".join(f", {name} = {_INFLIGHT_SET if name == 'inflight' else '%s'}" for name in fields)
     values = [Jsonb(v) if k in _JSON_FIELDS and v is not None else v for k, v in fields.items()]
     cur = await conn.execute(
         f"UPDATE agent_handoffs SET phase = %s, progress_at = now(){sets}"
@@ -528,7 +532,7 @@ async def unapplied_compacted(conn: psycopg.AsyncConnection) -> dict[uuid.UUID, 
         return {row["agent_id"]: Handoff(**row) for row in await cur.fetchall()}
 
 
-async def set_resume_message(conn: psycopg.AsyncConnection, row_id: int, message_id: int) -> None:
+async def set_return_message(conn: psycopg.AsyncConnection, row_id: int, message_id: int) -> None:
     """Record the resume message of a `moving` row closed without a move as its return, so the
     compaction reminder (`unapplied_compacted`) does not bring the same handoff back again."""
     await conn.execute(
