@@ -48,7 +48,7 @@ SUPERLEADER_ONLY = [
 MATRIX = {
     "M": set(MEMBER),
     "L": {*MEMBER, *LEADER_ONLY},
-    "S": {*MEMBER, *LEADER_ONLY, *SUPERLEADER_ONLY} - {"self_close"},
+    "S": {*MEMBER, *LEADER_ONLY, *SUPERLEADER_ONLY},
 }
 MINDMAP = [
     "mindmap_map", "mindmap_node", "mindmap_edge", "mindmap_direction", "mindmap_search",

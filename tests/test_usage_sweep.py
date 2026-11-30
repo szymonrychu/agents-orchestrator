@@ -438,12 +438,12 @@ async def test_expired_window_notices_pruned(pool):
 
 
 @pytest.mark.parametrize("superleader", [False, True], ids=["leader", "superleader"])
-async def test_soft_notice_asks_self_close_only_if_able(pool, superleader):
+async def test_soft_notice_asks_self_close_for_leader_and_superleader(pool, superleader):
     s = await insert_session(pool, spec={**SOFT_SPEC, "session_messaging": superleader})
     await _pass(pool, FakeUsage(weekly(PERCENT["soft"])))
     [(notice, _, text)] = await _notices(pool, s["id"])
     assert notice == "usage_soft"
-    assert ("orchestrator_self_close" in text) is not superleader
+    assert "orchestrator_self_close" in text
 
 
 async def test_high_water_reading_kept_across_limit_change(pool):

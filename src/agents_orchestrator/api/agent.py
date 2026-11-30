@@ -362,23 +362,16 @@ def _unhandled_error(pending: list[session_messaging.Unhandled], passed: list[in
     summary="Close the caller's session once idle (leader only)",
 )
 async def close(agent: Caller, body: CloseRequest, pool: Pool, settings: Cfg) -> CloseRequested:
-    """Checks in order: leader (403 `not_leader`), not a superleader session (422 `own_session`),
-    `handled` names only the session's own incoming session messages (422 `invalid_request`;
-    they are marked handled first), no unhandled incoming session message it received
-    (409 `unhandled_messages`, the error lists them in `messages` as `{id, from}`), not being
-    discarded (409 `session_deleting`). The sweeper
+    """Checks in order: leader (403 `not_leader`), `handled` names only the session's own
+    incoming session messages (422 `invalid_request`; they are marked handled first), no
+    unhandled incoming session message it received (409 `unhandled_messages`, the error lists
+    them in `messages` as `{id, from}`), not being discarded (409 `session_deleting`). The sweeper
     discards the session `ORCH_CLOSE_GRACE_SECONDS` after the request; a repeat call keeps the
     first request."""
     async with pool.connection() as conn:
         session = await _session(conn, agent)
         if not await _leads(conn, agent, session):
             raise ApiError(403, "not_leader", "only the leader can close its session")
-        if session.spec.session_messaging:
-            raise ApiError(
-                422,
-                "own_session",
-                "a superleader session cannot close itself; the user discards it",
-            )
         if foreign := await session_messaging.not_inbound(conn, agent.session_id, body.handled):
             raise ApiError(
                 422,

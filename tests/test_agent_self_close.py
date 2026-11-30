@@ -67,13 +67,13 @@ async def test_alone_session_agent_may_close(pool, dsn):
     assert (await close_columns(pool, c["id"]))[1] == "done"
 
 
-async def test_superleader_refused_own_session(pool, dsn):
+async def test_superleader_may_close(pool, dsn):
     c = await insert_session(pool, spec={"replicas": 1, "session_messaging": True})
     a0 = await insert_agent(pool, c["id"], ordinal=0, ready=True)
     await set_ip(pool, a0["id"], IP0)
     r = await post_close(pool, dsn, c["id"], {"reason": "done"})
-    assert_error(r, 422, "own_session")
-    assert (await close_columns(pool, c["id"]))[:2] == (None, None)
+    assert r.status_code == 202, r.text
+    assert (await close_columns(pool, c["id"]))[1] == "done"
 
 
 async def test_deleting_session_refused_409(pool, dsn):

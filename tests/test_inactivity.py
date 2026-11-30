@@ -199,7 +199,6 @@ def _autoclose(**overrides) -> str:
         "chat": True,
         "taskboard": True,
         "workdir_saved": True,
-        "can_self_close": True,
     }
     kwargs.update(overrides)
     return inactivity.autoclose_text(**kwargs)
@@ -217,9 +216,6 @@ def test_autoclose_text():
     )
     plain = _autoclose(chat=False, taskboard=False, workdir_saved=False)
     assert "Finish or checkpoint your work, record what you learned" in plain
-    text = _autoclose(can_self_close=False)
-    assert "orchestrator_self_close" not in text and "Finish or checkpoint" not in text
-    assert "it is discarded 30 s later" in text
 
 
 def test_autoclose_reason():
@@ -235,7 +231,6 @@ def test_texts_are_ascii():
         _close(),
         _close(chat=False, taskboard=False, workdir_saved=False),
         _autoclose(),
-        _autoclose(can_self_close=False),
         inactivity.close_reason(14400, 14400),
         inactivity.autoclose_reason(3600),
     ]

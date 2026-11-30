@@ -188,7 +188,6 @@ def _usage_notice(settings: Settings) -> usage_limits.Compose:
                 breach.percent,
                 breach.limit,
                 breach.resets_at,
-                can_self_close=not session.session_messaging,
             )
         return usage_texts.hard_text(
             breach.percent, breach.limit, breach.resets_at, settings.usage_hard_handoff_seconds
@@ -239,7 +238,6 @@ def _autoclose_notice(settings: Settings) -> Callable[[sessions.Session, datetim
             chat=settings.chat_available,
             taskboard=settings.taskboard_available,
             workdir_saved=sessions_api.session_backup(session, settings).workdir,
-            can_self_close=not session.spec.session_messaging,
         )
 
     return compose

@@ -51,10 +51,10 @@ LEADER_TOOLS = [
     "session_discard", "chat_rooms", "chat_attachment", "project_chat_read", "proposal_put",
     "proposal_get", "preset_get", "usage", "self_close",
 ]  # fmt: skip
-# S: the leader of a superleader session (`session_messaging`) gets every leader tool but
-# self_close, plus the admin tools; a member pod of a superleader session gets MEMBER_TOOLS (919).
+# S: the leader of a superleader session (`session_messaging`) gets every leader tool plus
+# the admin tools; a member pod of a superleader session gets MEMBER_TOOLS (919).
 SUPERLEADER_TOOLS = [
-    *(t for t in LEADER_TOOLS if t != "self_close"),
+    *LEADER_TOOLS,
     "leadership_withdraw", "spec_delete", "volume_attach", "volume_create", "vault_list",
     "vault_attach", "preset_create", "preset_patch", "preset_delete", "preset_copy",
     "preset_manageable_request", "session_create", "session_restart", "session_message_cancel",
