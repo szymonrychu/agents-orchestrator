@@ -62,9 +62,16 @@ def _effective_resources(spec: dict[str, Any], defaults: Mapping[str, Mapping[st
 
 def _merged_resources(base: Mapping[str, Any] | None, over: Mapping[str, Any]) -> dict:
     """`base` resources with the cpu and memory entries of `over` set per key; every other key
-    of `base` is kept. An empty section is left out."""
+    of `base` is kept. An empty section is left out. A request of `base` that a limit of `over`
+    undercuts (and `over` does not set the request) is clamped down to that limit, so lowering
+    a limit never ends in a request above it."""
     base = base or {}
     merged = {s: {**(base.get(s) or {}), **(over.get(s) or {})} for s in _SECTIONS}
+    over_requests = over.get("requests") or {}
+    for key, limit in (over.get("limits") or {}).items():
+        request = merged["requests"].get(key)
+        if key not in over_requests and request and parse_quantity(request) > parse_quantity(limit):
+            merged["requests"][key] = limit
     return {s: v for s, v in merged.items() if v}
 
 
@@ -125,6 +132,20 @@ def _check_privileged(raw: dict[str, Any], fields: dict[str, Any]) -> None:
         )
 
 
+def _without_overtaken_soft(spec: dict[str, Any], default_quota: int, what: str) -> dict[str, Any]:
+    """`spec` without a soft limit the default hard limit has overtaken (it never fires before
+    the hard one), logged once; the one place the drop happens for the preset and its overrides."""
+    kept = drop_overtaken_soft(spec, default_quota)
+    if kept is not spec:
+        log.info(
+            "%s: soft limit %s%% dropped, not below the default hard limit %s%%",
+            what,
+            spec["usage_quota"]["seven_day_soft_pct"],
+            default_quota,
+        )
+    return kept
+
+
 def _fields(raw: dict[str, Any], level: Level, default_quota: int) -> dict[str, Any]:
     """The fields `level` sets, normalised: a soft limit the default hard limit has overtaken is
     dropped from its usage_quota (nothing left: the quota inherits; an explicit empty quota
@@ -133,17 +154,9 @@ def _fields(raw: dict[str, Any], level: Level, default_quota: int) -> dict[str, 
     max_replicas move together (one given sets both)."""
     fields = level.overrides.model_dump(mode="json", exclude_none=True)
     if "usage_quota" in fields:
-        kept = drop_overtaken_soft(fields, default_quota)
-        if kept is not fields:
-            log.info(
-                "override %s: soft limit %s%% dropped, not below the default hard limit %s%%",
-                level.origin,
-                fields["usage_quota"]["seven_day_soft_pct"],
-                default_quota,
-            )
-            fields = kept
-            if not fields["usage_quota"]:
-                del fields["usage_quota"]
+        fields = _without_overtaken_soft(fields, default_quota, f"override {level.origin}")
+        if not fields["usage_quota"]:
+            del fields["usage_quota"]
     if "resources" in fields:
         fields["resources"] = {s: v for s, v in fields["resources"].items() if v}
         if not fields["resources"]:
@@ -172,6 +185,7 @@ def merge(
     non-user level is checked against the preset, not the level below (`_check_tighter`, and
     `_check_privileged` for an agent); see `_fields` for the normalisation and `_applied` for
     replicas."""
+    raw = _without_overtaken_soft(raw, default_quota, "preset")
     values: dict[str, Any] = {}
     origins: dict[str, str] = {}
     ranks: dict[str, int] = {}

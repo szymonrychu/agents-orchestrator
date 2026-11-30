@@ -42,7 +42,6 @@ from agents_orchestrator.spec import (
     Ref,
     SessionSpec,
     SpecInvalid,
-    drop_overtaken_soft,
     fill_resource_defaults,
     generated_slug,
     init_scripts_hash,
@@ -669,20 +668,6 @@ async def _placed_preset(
     raise ApiError(409, "conflict", "the preset moved to another project meanwhile; retry")
 
 
-def _drop_overtaken_soft(raw: dict, preset_name: str, settings: Settings) -> dict:
-    """A soft limit the lowered default hard limit has overtaken never fires before the hard one:
-    treated as unset, so the preset still starts sessions."""
-    kept = drop_overtaken_soft(raw, settings.usage_quota_default)
-    if kept is not raw:
-        log.info(
-            "preset '%s': soft limit %s%% dropped, not below the default hard limit %s%%",
-            preset_name,
-            raw["usage_quota"]["seven_day_soft_pct"],
-            settings.usage_quota_default,
-        )
-    return kept
-
-
 async def preset_spec(
     preset: presets.Preset,
     settings: Settings,
@@ -690,7 +675,7 @@ async def preset_spec(
 ) -> tuple[SessionSpec, dict[str, dict[str, Any]]]:
     """The session spec a create from `preset` gets with these override levels, checked against
     the current settings, and the value and origin of each overridden field (`overrides.merge`). An
-    overtaken soft limit is dropped from the preset here and from each override in the merge."""
+    overtaken soft limit is dropped from the preset and from each override in the merge."""
     raw = dict(preset.spec)
     if not raw.get("backup"):  # an empty or null key is leftover, never a pending migration
         raw.pop("backup", None)
@@ -702,7 +687,6 @@ async def preset_spec(
             "moved them yet",
         )
     raw.setdefault("replicas", settings.default_replicas)
-    raw = _drop_overtaken_soft(raw, preset.name, settings)
     raw, origins = overrides_api.merge(
         raw,
         levels,

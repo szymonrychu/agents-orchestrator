@@ -435,6 +435,25 @@ async def test_a_resources_override_keeps_the_preset_keys_it_leaves_out(app, wri
     )
 
 
+@pytest.mark.parametrize(
+    ("key", "preset_values", "limit"), [("cpu", ("2", "4"), "1"), ("memory", ("2Gi", "4Gi"), "1Gi")]
+)
+async def test_a_limit_below_the_preset_request_clamps_the_request(app, key, preset_values, limit):
+    """Without the clamp the kept preset request exceeds the new limit and validate_spec
+    answers a generic 422 invalid_request."""
+    request, preset_limit = preset_values
+    pid = await preset(
+        app, {"resources": {"requests": {key: request}, "limits": {key: preset_limit}}}
+    )
+    over = {"resources": {"limits": {key: limit}}}
+    body = {"preset_id": pid, "slug": "res-clamp", "entrypoint": entrypoint(over, "agent")}
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    assert r.status_code == 201, r.text
+    resources = r.json()["spec"]["resources"]
+    assert (resources["requests"][key], resources["limits"][key]) == (limit, limit)
+
+
 async def test_a_higher_level_max_replicas_clamps_a_lower_level_replicas(app):
     pid = await preset(app, {"replicas": 1, "max_replicas": 4})
     body = {
