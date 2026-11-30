@@ -6126,7 +6126,7 @@
       },
       "SessionOverrides": {
         "additionalProperties": false,
-        "description": "The entrypoint-relevant fields a create may set over the preset's spec (S-128); every other\nfield is the preset's fixed core (422 `override_field_not_allowed`). A field left out or null\ninherits. `start_prompt` replaces (empty: no start message), `start_prompt_append` is joined\nafter the resulting prompt with a blank line; `usage_quota` and `resources` replace the\npreset's object whole.",
+        "description": "The entrypoint-relevant fields a create may set over the preset's spec (S-128); every other\nfield is the preset's fixed core (422 `override_field_not_allowed`). A field left out or null\ninherits. `start_prompt` replaces (empty: no start message), `start_prompt_append` is joined\nafter the resulting prompt with a blank line; `usage_quota` replaces the preset's object\nwhole, `resources` sets only the cpu and memory entries it gives.",
         "properties": {
           "effort": {
             "anyOf": [
@@ -22947,7 +22947,7 @@
             "description": "preset_migration_pending: the preset still carries the removed `backup` entries and the volume migration has not moved them yet"
           },
           "422": {
-            "description": "override_field_not_allowed, overrides_replicas_above_max, invalid_request: the create would refuse these overrides"
+            "description": "override_field_not_allowed, overrides_replicas_above_max, overrides_static_replicas, invalid_request: the create would refuse these overrides"
           }
         },
         "summary": "Check Overrides"

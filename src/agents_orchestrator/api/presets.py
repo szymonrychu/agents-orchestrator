@@ -770,7 +770,8 @@ async def get_preset(preset_id: uuid.UUID, pool: Pool) -> schemas.PresetView:
         },
         422: {
             "description": "override_field_not_allowed, overrides_replicas_above_max, "
-            "invalid_request: the create would refuse these overrides"
+            "overrides_static_replicas, invalid_request: the create would refuse these "
+            "overrides"
         },
     },
 )

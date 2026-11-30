@@ -690,8 +690,7 @@ async def preset_spec(
 ) -> tuple[SessionSpec, dict[str, dict[str, Any]]]:
     """The session spec a create from `preset` gets with these override levels, checked against
     the current settings, and the value and origin of each overridden field (`overrides.merge`). An
-    overtaken soft limit is dropped from the preset before the merge and from the result after
-    it, so an override cannot bring one back."""
+    overtaken soft limit is dropped from the preset here and from each override in the merge."""
     raw = dict(preset.spec)
     if not raw.get("backup"):  # an empty or null key is leftover, never a pending migration
         raw.pop("backup", None)
@@ -710,12 +709,6 @@ async def preset_spec(
         default_quota=settings.usage_quota_default,
         default_resources=settings.default_resources(),
     )
-    raw = _drop_overtaken_soft(raw, preset.name, settings)
-    if "usage_quota" in origins:  # the origin states what the session runs with
-        if raw.get("usage_quota"):
-            origins["usage_quota"]["value"] = raw["usage_quota"]
-        else:
-            del origins["usage_quota"]
     try:
         spec = await run_in_threadpool(check_spec, SessionSpec.model_validate(raw), settings)
     except ValidationError as exc:

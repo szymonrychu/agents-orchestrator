@@ -25,6 +25,8 @@ from agents_orchestrator.api import admin_relay, proposals, schemas
 
 HOST = "http://schedule.test"
 ONE = admin_relay.SERVICES["schedule"][1] + "/schedules/{schedule_id}"
+# the full shape: relayed and stored with every key, null when unset
+NO_OVERRIDES = schemas.SessionOverrides().model_dump(mode="json")
 GET, PUT = ("GET", ONE), ("PUT", ONE)
 
 
@@ -190,7 +192,7 @@ async def test_create_records_one_classified_item_per_field_and_the_updated_at(p
         "prompt": "run the nightly checks",
         "enabled": True,
         "then_schedule_ids": [],
-        "session_overrides": {},
+        "session_overrides": NO_OVERRIDES,
     }
     assert rig.sched.puts() == []
 
@@ -210,7 +212,8 @@ async def test_schedule_proposal_accepts_session_overrides(pool, rig):
     overrides["usage_quota"] = {"seven_day_soft_pct": 50}
     view = await _create(pool, rig, patch={"session_overrides": overrides})
     [item] = view.revisions[0].items
-    assert (item.path, item.after, item.security) == ("session_overrides", overrides, True)
+    full = schemas.SessionOverrides.model_validate(overrides).model_dump(mode="json")
+    assert (item.path, item.after, item.security) == ("session_overrides", full, True)
 
 
 async def test_a_key_outside_schedule_in_is_422(pool, rig):
@@ -268,7 +271,7 @@ async def test_approve_puts_the_full_object_with_if_match_and_records_applied(po
         "prompt": "run the nightly checks twice",
         "enabled": True,
         "then_schedule_ids": [],
-        "session_overrides": {},
+        "session_overrides": NO_OVERRIDES,
     }
     assert done.status == "applied"
     assert await _state(pool, view.id) == ("applied", {"cron": "approved", "prompt": "approved"})

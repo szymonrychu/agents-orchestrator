@@ -13,7 +13,6 @@ from pydantic import (
     SecretStr,
     StrictBool,
     StringConstraints,
-    field_serializer,
     field_validator,
 )
 
@@ -53,8 +52,8 @@ class SessionOverrides(BaseModel):
     """The entrypoint-relevant fields a create may set over the preset's spec (S-128); every other
     field is the preset's fixed core (422 `override_field_not_allowed`). A field left out or null
     inherits. `start_prompt` replaces (empty: no start message), `start_prompt_append` is joined
-    after the resulting prompt with a blank line; `usage_quota` and `resources` replace the
-    preset's object whole."""
+    after the resulting prompt with a blank line; `usage_quota` replaces the preset's object
+    whole, `resources` sets only the cpu and memory entries it gives."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -337,12 +336,6 @@ class ScheduleIn(BaseModel):
     enabled: bool = True
     then_schedule_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
     session_overrides: SessionOverrides | None = None
-
-    @field_serializer("session_overrides")
-    def _set_overrides_only(self, v: SessionOverrides | None) -> dict[str, Any] | None:
-        # relayed whole: only the keys that are set, so an agents-schedule that does not know
-        # the newer override keys yet never receives them as null
-        return None if v is None else v.model_dump(mode="json", exclude_none=True)
 
 
 class ProposalRevise(BaseModel):

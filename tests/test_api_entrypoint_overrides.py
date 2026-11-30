@@ -414,3 +414,117 @@ async def test_view_overrides_is_null_without_overrides(app):
         got = await http.get(f"{C}/{r.json()['id']}")
     assert r.json()["overrides"] is None
     assert got.json()["overrides"] is None
+
+
+@pytest.mark.parametrize("written_by", ["user", "agent"])
+async def test_a_resources_override_keeps_the_preset_keys_it_leaves_out(app, written_by):
+    """Only the overridden cpu or memory entries change; an agent tightening cpu is judged on
+    cpu alone."""
+    pid = await preset(
+        app, {"resources": {"requests": {"memory": "1Gi"}, "limits": {"cpu": "2", "memory": "2Gi"}}}
+    )
+    over = {"resources": {"limits": {"cpu": "1"}}}
+    body = {"preset_id": pid, "slug": "res-merge", "entrypoint": entrypoint(over, written_by)}
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    assert r.status_code == 201, r.text
+    resources = r.json()["spec"]["resources"]
+    assert (resources["limits"], resources["requests"]["memory"]) == (
+        {"cpu": "1", "memory": "2Gi"},
+        "1Gi",
+    )
+
+
+async def test_a_higher_level_max_replicas_clamps_a_lower_level_replicas(app):
+    pid = await preset(app, {"replicas": 1, "max_replicas": 4})
+    body = {
+        "preset_id": pid,
+        "slug": "clamp",
+        "entrypoint": entrypoint({"replicas": 3}),
+        "overrides": {"max_replicas": 1},
+    }
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    assert r.status_code == 201, r.text
+    assert (r.json()["spec"]["replicas"], r.json()["spec"]["max_replicas"]) == (1, 1)
+
+
+async def test_replicas_above_a_lower_level_ceiling_is_refused(app):
+    pid = await preset(app, {"replicas": 1, "max_replicas": 4})
+    body = {
+        "preset_id": pid,
+        "slug": "above",
+        "entrypoint": entrypoint({"max_replicas": 2}),
+        "overrides": {"replicas": 3},
+    }
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    assert_error(r, 422, "overrides_replicas_above_max")
+
+
+async def test_an_override_quota_left_empty_by_the_soft_drop_inherits_the_preset_quota(pool, dsn):
+    settings = make_settings(dsn, service_tokens=TOKENS).model_copy(
+        update={"usage_quota_default": 50}
+    )
+    app = create_app(settings, pool)
+    pid = await preset(app, {"usage_quota": {"five_hour_pct": 40}})
+    over = {"usage_quota": {"seven_day_soft_pct": 60}}
+    body = {"preset_id": pid, "slug": "soft-empty", "entrypoint": entrypoint(over)}
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    assert r.status_code == 201, r.text
+    quota = {k: v for k, v in r.json()["spec"]["usage_quota"].items() if v is not None}
+    assert quota == {"five_hour_pct": 40}
+    assert r.json()["overrides"] is None
+
+
+@pytest.mark.parametrize(
+    ("spec", "overrides"),
+    [
+        ({"resources": {"limits": {"cpu": "2"}}}, {"resources": {"limits": {"cpu": "2000m"}}}),
+        ({"resources": {"limits": {"memory": "1Gi"}}}, {"resources": {"requests": {}}}),
+        ({"usage_quota": {"five_hour_pct": 40}}, {"usage_quota": {"five_hour_pct": 40}}),
+    ],
+)
+async def test_an_override_equal_to_the_preset_records_no_origin(app, spec, overrides):
+    pid = await preset(app, spec)
+    async with main(app) as http:
+        r = await http.post(C, json={"preset_id": pid, "slug": "same", "overrides": overrides})
+    assert r.status_code == 201, r.text
+    assert r.json()["overrides"] is None
+
+
+async def test_an_agent_empty_start_prompt_on_a_privileged_preset_with_an_empty_one(app):
+    pid = await preset(app, {"docker": True, "start_prompt": ""})
+    over = {"start_prompt": ""}
+    body = {"preset_id": pid, "slug": "priv-empty", "entrypoint": entrypoint(over, "agent")}
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    assert r.status_code == 201, r.text
+
+
+STATIC = {"replicas": 2, "max_replicas": 2, "static": True}
+
+
+@pytest.mark.parametrize(
+    ("overrides", "written_by", "expected"),
+    [
+        ({"replicas": 1}, "user", (1, 1)),
+        ({"replicas": 3}, "user", (3, 3)),
+        ({"max_replicas": 1}, "agent", (1, 1)),
+        ({"replicas": 3}, "agent", "override_not_tighter"),
+        ({"replicas": 1, "max_replicas": 2}, "user", "overrides_static_replicas"),
+    ],
+)
+async def test_a_static_preset_moves_replicas_and_max_replicas_together(
+    app, overrides, written_by, expected
+):
+    pid = await preset(app, STATIC)
+    body = {"preset_id": pid, "slug": "static", "entrypoint": entrypoint(overrides, written_by)}
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    if isinstance(expected, str):
+        assert_error(r, 403 if expected == "override_not_tighter" else 422, expected)
+    else:
+        assert r.status_code == 201, r.text
+        assert (r.json()["spec"]["replicas"], r.json()["spec"]["max_replicas"]) == expected
