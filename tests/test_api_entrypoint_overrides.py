@@ -761,6 +761,15 @@ async def test_override_not_tighter_names_the_sent_fields_looser_than_the_ceilin
     assert "agent or service overrides may only tighten these preset limits" in err["message"]
 
 
+async def test_check_route_names_replicas_for_a_static_preset_above_the_ceiling(app):
+    pid = await preset(app, STATIC)
+    body = {"overrides": {"replicas": 3}, "written_by": "agent"}
+    async with service(app) as http:
+        r = await http.post(f"{P}/{pid}/overrides/check", json=body)
+    assert_error(r, 403, "override_not_tighter")
+    assert r.json()["error"]["fields"] == ["replicas"]
+
+
 async def test_static_preset_sent_replicas_above_sent_max_stays_422(app):
     """The gate is the normalised max_replicas above the ceiling, so a user-style 422 stays
     one for an agent: the sent values only pick the names of a 403."""
