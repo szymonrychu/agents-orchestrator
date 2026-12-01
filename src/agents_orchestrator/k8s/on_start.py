@@ -36,7 +36,7 @@ MEMBER_TOOLS = [
     "session_events", "sessions_admin_list", "chat_history", "chat_notes",
     "task_create", "task_update", "task_list", "task_get", "task_comment",
     "decision_ask", "decision_withdraw", "approval_ask", "approval_list", "todo", "project",
-    "spec_list", "spec_get", "spec_create", "spec_update", "spec_pull", "spec_push",
+    "spec_list", "spec_get", "spec_update", "spec_pull", "spec_push",
     "spec_comment", "spec_comments", "spec_queue",
     "plan_get", "plan_set", "plan_step_next", "plan_steps_push", "plan_export",
     "plan_questions_ask", "volumes", "volume_save", "history_search", "history_get", "handoffs",
