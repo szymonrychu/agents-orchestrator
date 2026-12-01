@@ -48,15 +48,9 @@ class ResourcesOverride(BaseModel):
     limits: ResourceListOverride = ResourceListOverride()
 
 
-class SessionOverrides(BaseModel):
-    """The entrypoint-relevant fields a create may set over the preset's spec (S-128); every other
-    field is the preset's fixed core (422 `override_field_not_allowed`). A field left out or null
-    inherits. `start_prompt` replaces (empty: no start message), `start_prompt_append` is joined
-    after the resulting prompt with a blank line. `usage_quota` replaces the preset's object whole
-    (an empty one inherits; a final `seven_day_soft_pct` the default hard limit has overtaken is
-    dropped). `resources` sets per key only the cpu and memory entries
-    it gives and keeps the rest; a request above a limit it lowers is clamped down to that limit.
-    `questions` sets where the session asks the user (S-181, a chat room binding sets "chat")."""
+class ScheduleOverrides(BaseModel):
+    """agents-schedule's `SessionOverrides`: the overrides a schedule stores and its `ScheduleIn`
+    accepts (any other key is refused there), so `SessionOverrides` without `questions`."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -68,6 +62,18 @@ class SessionOverrides(BaseModel):
     effort: str | None = Field(default=None, min_length=1, max_length=50)
     usage_quota: UsageQuota | None = None
     resources: ResourcesOverride | None = None
+
+
+class SessionOverrides(ScheduleOverrides):
+    """The entrypoint-relevant fields a create may set over the preset's spec (S-128); every other
+    field is the preset's fixed core (422 `override_field_not_allowed`). A field left out or null
+    inherits. `start_prompt` replaces (empty: no start message), `start_prompt_append` is joined
+    after the resulting prompt with a blank line. `usage_quota` replaces the preset's object whole
+    (an empty one inherits; a final `seven_day_soft_pct` the default hard limit has overtaken is
+    dropped). `resources` sets per key only the cpu and memory entries
+    it gives and keeps the rest; a request above a limit it lowers is clamped down to that limit.
+    `questions` sets where the session asks the user (S-181, a chat room binding sets "chat")."""
+
     questions: Literal["tasks", "chat"] | None = None
 
 
@@ -339,7 +345,7 @@ class ScheduleIn(BaseModel):
     prompt: str = Field(min_length=1, max_length=16384)
     enabled: bool = True
     then_schedule_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
-    session_overrides: SessionOverrides | None = None
+    session_overrides: ScheduleOverrides | None = None
 
 
 class ProposalRevise(BaseModel):
