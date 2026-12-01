@@ -195,18 +195,15 @@ async def link_refusals(
     settings: Settings,
     session: sessions_repo.Session | None,
     text: str,
-    http: httpx.AsyncClient | None = None,
+    http: httpx.AsyncClient,
 ) -> frozenset[int]:
     """Envelope indexes of the `<chat-send>` envelopes in `text` the chat link guard refuses.
-    Holds no database connection; one HTTP client serves the whole evaluation."""
+    Holds no database connection; the caller's HTTP client serves every taskboard read."""
     if session is None or not link_guard_on(settings, session) or not has_marker(text):
         return frozenset()
     sends = [e for e in parse(text, REGISTRY).envelopes if e.tag == "chat-send" and e.body]
     if not sends:
         return frozenset()
-    if http is None:
-        async with httpx.AsyncClient(timeout=taskboard_client.TIMEOUT_SECONDS) as own:
-            return await link_refusals(settings, session, text, own)
     return frozenset(
         [e.index for e in sends if await link_not_allowed(settings, session, e.body, http)]
     )
@@ -215,6 +212,7 @@ async def link_refusals(
 async def assistant_link_refusals(
     pool: AsyncConnectionPool,
     settings: Settings,
+    http: httpx.AsyncClient,
     session_id: uuid.UUID,
     agent_id: uuid.UUID,
     data: dict[str, Any],
@@ -233,7 +231,7 @@ async def assistant_link_refusals(
             return frozenset()
         if not await leadership.leads(conn, session_id, agent_id, alone=session.spec.alone):
             return frozenset()
-    return await link_refusals(settings, session, text)
+    return await link_refusals(settings, session, text, http)
 
 
 def _link_checked(r: Row, tag: str, refused: frozenset[int]) -> Row:

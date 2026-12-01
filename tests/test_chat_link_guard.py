@@ -65,11 +65,12 @@ async def stop_with(dsn, pool, c, text, *, hosts=HOSTS, own=frozenset(), fail=Fa
             "taskboard_token": "tb-token",
         }
     )
+    blocks = [text] if isinstance(text, str) else text
     app = create_app(settings, pool)
     handler, seen = taskboard(c, set(own), fail=fail)
     app.state.taskboard_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     async with client_for(app, IP0) as http:
-        r = await http.post(URL, headers=headers(c["id"]), json=payload(turn, texts(text)))
+        r = await http.post(URL, headers=headers(c["id"]), json=payload(turn, texts(*blocks)))
     assert r.status_code == 200, r.text
     return r.json(), seen
 
@@ -142,3 +143,27 @@ async def test_taskboard_error_fails_open_with_a_warning(dsn, pool, caplog):
     out, seen = await stop_with(dsn, pool, c, send(f"{WEB}/tasks/T-7"), own={"T-7"}, fail=True)
     assert out == {"decision": "allow"} and seen
     assert "chat link guard" in caplog.text
+
+
+async def notices(pool):
+    async with pool.connection() as conn:
+        cur = await conn.execute("SELECT turn_id FROM envelope_outbox WHERE kind = 'notice'")
+        return [r[0] for r in await cur.fetchall()]
+
+
+@pytest.mark.parametrize(
+    ("resend", "told"),
+    [
+        (send(f"still {WEB}/tasks/T-7"), True),
+        ("sorry, fixing it", True),
+        (send("Which option do you pick, A or B?"), False),
+    ],
+)
+async def test_failed_link_retry_queues_the_apology_notice(dsn, pool, resend, told):
+    c = await chat_session(pool)
+    first = send(f"Please answer on {WEB}/tasks/T-7")
+    out, _ = await stop_with(dsn, pool, c, first, own={"T-7"})
+    assert out["decision"] == "block"
+    again, _ = await stop_with(dsn, pool, c, [first, resend], own={"T-7"})
+    assert again == {"decision": "allow"}
+    assert await notices(pool) == (["t1"] if told else [])

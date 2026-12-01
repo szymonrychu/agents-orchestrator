@@ -89,9 +89,9 @@ _TAG = re.compile(r"<([a-z]+-[a-z]+)")
 async def _link_refusals(
     pool: Pool, settings: Settings, http: httpx.AsyncClient, agent: Caller, body: dict[str, Any]
 ) -> set[tuple[str, int]]:
-    """(message id, index) of each `<chat-send>` the chat link guard refuses, read before the
-    Stop takes its connection. Only the first Stop of a turn of the leader can be blocked, so
-    every other Stop skips the taskboard reads."""
+    """(message id, index) of each `<chat-send>` of the leader the chat link guard refuses, read
+    before the Stop takes its connection. A later Stop reads them too: a refused link counts as
+    a chat failure of the turn when the retry is judged."""
     turn_id, blocks = _turn(body)
     if turn_id is None or not blocks:
         return set()
@@ -100,9 +100,6 @@ async def _link_refusals(
         if session is None or not link_guard_on(settings, session):
             return set()
         if not await leadership.leads(conn, agent.session_id, agent.id, alone=session.spec.alone):
-            return set()
-        check = await _check(conn, agent.id, turn_id)
-        if check is not None and check[0] is not None:
             return set()
     out: set[tuple[str, int]] = set()
     for message_id, text in blocks:
@@ -277,7 +274,12 @@ async def decide(
     later, later_valid = _parse(blocks[seen:], leads, links)
     first_chat = [p for p in first if p.tag == "chat-send"]
     later_chat = [p for p in later if p.tag == "chat-send"]
-    refused_chat = [r for r in refused if r["kind"] == "send"]
+    # a link the ingester refused is a chat failure even when the taskboard is unreadable now
+    refused_chat = [
+        r
+        for r in rows
+        if r["kind"] == "send" and (r["status"] == "refused" or r["error_code"] == LINK_NOT_ALLOWED)
+    ]
     later_valid_chat = [t for t in later_valid if t.startswith("chat-")]
     failed = bool(later_chat) or (bool(first_chat or refused_chat) and not later_valid_chat)
     await _record_allowed(conn, agent_id, turn_id)
