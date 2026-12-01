@@ -212,3 +212,14 @@ def test_unchanged_soft_below_lowered_default_is_exempt() -> None:
         ):
             with pytest.raises(SpecInvalid):
                 validate_spec(new, lowered, stored=old)
+
+
+async def test_soft_drop_is_not_logged_when_the_usage_gate_refuses(pool, dsn, caplog):
+    caplog.set_level("INFO")
+    async with client_for(gated(make_settings(dsn), pool, Upstream())) as http:
+        preset = await make_preset(http, "gated-soft", {"usage_quota": {"seven_day_soft_pct": 95}})
+    lowered = gated(make_settings(dsn, usage_quota_default=90), pool, Upstream(windows(95.0)))
+    async with client_for(lowered) as http:
+        r = await http.post(C, json={"preset_id": preset["id"], "slug": "gated"})
+    assert_error(r, 409, "usage_quota")
+    assert not [rec for rec in caplog.records if "soft limit" in rec.getMessage()]

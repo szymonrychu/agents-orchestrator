@@ -243,31 +243,107 @@ async def test_manual_overrides_of_a_calling_service_must_tighten(app, port, sta
         assert r.status_code == 201, r.text
 
 
-@pytest.mark.parametrize(
-    "quota", [{"seven_day_soft_pct": 60}, {"five_hour_pct": 40, "seven_day_soft_pct": 60}]
-)
-@pytest.mark.parametrize("route", ["create", "check"])
-async def test_an_override_soft_limit_overtaken_by_the_default_hard_limit_is_refused(
-    pool, dsn, quota, route
-):
-    """Only the preset's own overtaken soft limit is dropped (the default was lowered after it
-    was written); an override sets it now, so it is refused like any soft >= hard."""
+def soft_drops(caplog) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "INFO" and "soft limit" in r.getMessage()
+    ]
+
+
+def lowered_default(pool, dsn):
     settings = make_settings(dsn, service_tokens=TOKENS).model_copy(
         update={"usage_quota_default": 50}
     )
-    app = create_app(settings, pool)
-    pid = await preset(app, {"usage_quota": {"five_hour_pct": 40}})
-    over = {"usage_quota": quota}
+    return create_app(settings, pool)
+
+
+@pytest.mark.parametrize(
+    ("quota", "expected"),
+    [
+        ({"seven_day_soft_pct": 60}, {}),
+        ({"five_hour_pct": 40, "seven_day_soft_pct": 60}, {"five_hour_pct": 40}),
+    ],
+)
+async def test_an_override_soft_limit_overtaken_by_the_default_hard_limit_is_dropped(
+    pool, dsn, caplog, quota, expected
+):
+    """A stored binding outlives a lowered ORCH_USAGE_QUOTA_DEFAULT: its soft limit is dropped
+    from the final quota, the rest kept (nothing left: the default quota), logged once after
+    the insert naming the level it came from."""
+    caplog.set_level("INFO")
+    app = lowered_default(pool, dsn)
+    pid = await preset(app, {"usage_quota": {"five_hour_pct": 30}})
+    body = {"preset_id": pid, "slug": "soft", "entrypoint": entrypoint({"usage_quota": quota})}
     async with service(app) as http:
-        if route == "create":
-            body = {"preset_id": pid, "slug": "soft", "entrypoint": entrypoint(over)}
-            r = await http.post(C, json=body)
-        else:
-            r = await http.post(
-                f"{P}/{pid}/overrides/check", json={"overrides": over, "written_by": "user"}
-            )
+        r = await http.post(C, json=body)
+    assert r.status_code == 201, r.text
+    got = {k: v for k, v in (r.json()["spec"]["usage_quota"] or {}).items() if v is not None}
+    assert got == expected
+    [message] = soft_drops(caplog)
+    assert "60" in message and "entrypoint:cron:s-1" in message, message
+
+
+async def test_a_preset_soft_limit_replaced_by_an_override_quota_is_not_logged(pool, dsn, caplog):
+    caplog.set_level("INFO")
+    app = lowered_default(pool, dsn)
+    async with main(app) as http:
+        made = await http.post(
+            P, json={"name": "old-soft", "spec": {"usage_quota": {"five_hour_pct": 30}}}
+        )
+    async with pool.connection() as conn:  # written before the default was lowered
+        await conn.execute(
+            "UPDATE presets SET spec = %s WHERE id = %s",
+            (Jsonb({"usage_quota": {"seven_day_soft_pct": 60}}), made.json()["id"]),
+        )
+    over = {"usage_quota": {"five_hour_pct": 40}}
+    body = {"preset_id": made.json()["id"], "slug": "rep", "overrides": over}
+    async with main(app) as http:
+        r = await http.post(C, json=body)
+    assert r.status_code == 201, r.text
+    assert r.json()["spec"]["usage_quota"]["five_hour_pct"] == 40
+    assert soft_drops(caplog) == []
+
+
+async def test_the_soft_drop_is_logged_only_for_a_stored_session(pool, dsn, caplog):
+    """The check route and a create refused after the merge (slug conflict) log nothing."""
+    caplog.set_level("INFO")
+    app = lowered_default(pool, dsn)
+    pid = await preset(app, {"usage_quota": {"five_hour_pct": 30}})
+    over = {"usage_quota": {"seven_day_soft_pct": 60}}
+    async with service(app) as http:
+        check = await http.post(
+            f"{P}/{pid}/overrides/check", json={"overrides": over, "written_by": "user"}
+        )
+        assert check.status_code == 204, check.text
+        assert soft_drops(caplog) == []
+        body = {"preset_id": pid, "slug": "once", "entrypoint": entrypoint(over)}
+        first = await http.post(C, json=body)
+        again = await http.post(C, json=body)
+    assert first.status_code == 201, first.text
+    assert_error(again, 409, "conflict")
+    assert len(soft_drops(caplog)) == 1
+
+
+@pytest.mark.parametrize("where", ["manual", "entrypoint"])
+async def test_a_soft_above_the_hard_limit_of_an_override_names_the_override(app, where):
+    """usage_quota replaces whole, so soft and hard come from one level: the override's own body
+    validation refuses it, naming the override, never the preset."""
+    pid = await preset(app, {"usage_quota": {"five_hour_pct": 30}})
+    over = {"usage_quota": {"seven_day_pct": 50, "seven_day_soft_pct": 60}}
+    body = {"preset_id": pid, "slug": "blame"}
+    if where == "manual":
+        body["overrides"] = over
+    else:
+        body["entrypoint"] = entrypoint(over)
+    async with main(app) if where == "manual" else service(app) as http:
+        r = await http.post(C, json=body)
     assert_error(r, 422, "invalid_request")
-    assert "usage_quota.seven_day_soft_pct" in r.json()["error"]["message"], r.text
+    message = r.json()["error"]["message"]
+    assert "seven_day_soft_pct" in message, message
+    assert "preset '" not in message, message
+    prefix = "body.overrides." if where == "manual" else "body.entrypoint.overrides."
+    assert message.startswith(prefix), message
 
 
 async def test_origins_record_only_fields_that_changed_the_spec(app):

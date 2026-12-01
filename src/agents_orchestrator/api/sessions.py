@@ -480,6 +480,7 @@ async def create(  # noqa: C901, PLR0912
             raise ApiError(422, "invalid_request", str(exc)) from None
     windows = await usage.current() if usage is not None else None
     pinned = await _pin_preset(pool, vault, body.preset_id, created_by_session)
+    soft_drops: list[tuple[str, int]] = []
     async with pool.connection() as conn:
         try:
             async with conn.transaction():
@@ -513,6 +514,7 @@ async def create(  # noqa: C901, PLR0912
                         pinned=pinned,
                         overrides=body.overrides,
                         entrypoint=body.entrypoint,
+                        soft_drops=soft_drops,
                     )
                 usage_gate.check(
                     windows,
@@ -526,6 +528,16 @@ async def create(  # noqa: C901, PLR0912
             if pinned is not None and vault is not None:
                 await vault.release(pinned.session_id)
             raise
+        for origin, soft in soft_drops:  # only once the session is stored
+            log.info(
+                "session %s (preset %s): soft limit %s%% of %s dropped, not below the default"
+                " hard limit %s%%",
+                session.slug,
+                session.preset_name,
+                soft,
+                origin,
+                settings.usage_quota_default,
+            )
         return await one_view(conn, session, settings)
 
 
@@ -672,10 +684,11 @@ async def preset_spec(
     preset: presets.Preset,
     settings: Settings,
     levels: list[overrides_api.Level],
-) -> tuple[SessionSpec, dict[str, dict[str, Any]], int | None]:
+    soft_drops: list[tuple[str, int]] | None = None,
+) -> tuple[SessionSpec, dict[str, dict[str, Any]]]:
     """The session spec a create from `preset` gets with these override levels, checked against
-    the current settings, the value and origin of each overridden field, and the preset's
-    overtaken soft limit the merge dropped, if any (`overrides.merge`)."""
+    the current settings, and the value and origin of each overridden field (`overrides.merge`,
+    which appends an overtaken soft limit it dropped to `soft_drops`)."""
     raw = dict(preset.spec)
     if not raw.get("backup"):  # an empty or null key is leftover, never a pending migration
         raw.pop("backup", None)
@@ -687,11 +700,12 @@ async def preset_spec(
             "moved them yet",
         )
     raw.setdefault("replicas", settings.default_replicas)
-    raw, origins, dropped = overrides_api.merge(
+    raw, origins = overrides_api.merge(
         raw,
         levels,
         default_quota=settings.usage_quota_default,
         default_resources=settings.default_resources(),
+        soft_drops=soft_drops,
     )
     try:
         spec = await run_in_threadpool(check_spec, SessionSpec.model_validate(raw), settings)
@@ -699,7 +713,7 @@ async def preset_spec(
         raise ApiError(422, "invalid_request", f"preset '{preset.name}': {exc}") from None
     except ApiError as exc:
         raise ApiError(422, "invalid_request", f"preset '{preset.name}': {exc.message}") from None
-    return spec, origins, dropped
+    return spec, origins
 
 
 async def _create_from_preset(
@@ -714,12 +728,14 @@ async def _create_from_preset(
     pinned: Pinned | None = None,
     overrides: schemas.SessionOverrides | None = None,
     entrypoint: schemas.EntrypointRef | None = None,
+    soft_drops: list[tuple[str, int]] | None = None,
 ) -> repo.Session:
     """Snapshot the preset's spec, filled and validated against the current settings. The
     session goes into `project`, else the preset's project (`_placed_preset`). `pinned` is what
     the vault pinned for it; a preset whose refs or effective labels moved since is 409.
     `entrypoint` and `overrides` change the snapshot before it is validated (`preset_spec`), so
-    before the policy and the usage gate see it."""
+    before the policy and the usage gate see it; an overtaken soft limit dropped from it is
+    appended to `soft_drops`."""
     preset, project, extras = await _placed_preset(conn, preset_id, project, created_by_session)
     refs = vault_refs.refs_in(preset.spec)
     if refs != (pinned.refs if pinned else {}) or (
@@ -732,14 +748,7 @@ async def _create_from_preset(
         if created_by_session is not None:
             writer = "agent"
         levels.append(overrides_api.Level(overrides_api.MANUAL, overrides, writer))
-    spec, origins, dropped = await preset_spec(preset, settings, levels)
-    if dropped is not None:
-        log.info(
-            "preset %s: soft limit %s%% dropped, not below the default hard limit %s%%",
-            preset.name,
-            dropped,
-            settings.usage_quota_default,
-        )
+    spec, origins = await preset_spec(preset, settings, levels, soft_drops)
     provenance = {
         "preset_id": preset.id,
         "preset_name": preset.name,
