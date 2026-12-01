@@ -566,10 +566,14 @@ async def _queue_start_prompt(conn, session: repo.Session) -> None:
     status_code=201,
     response_model=schemas.SessionView,
     responses={
+        403: {
+            "description": "override_not_tighter: an agent or service writer's overrides "
+            "loosen the preset's usage_quota, resources or replica ceiling"
+        },
         409: {
             "description": "preset_migration_pending: the preset still carries the removed "
             "`backup` entries and the volume migration has not moved them yet"
-        }
+        },
     },
 )
 async def create_session(

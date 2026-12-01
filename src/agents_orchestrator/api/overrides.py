@@ -80,9 +80,11 @@ def _check_tighter(
     default_resources: Mapping[str, Mapping[str, str]],
     sent: schemas.SessionOverrides,
 ) -> None:
-    """usage_quota, resources and max_replicas may only be tightened relative to the preset,
-    each judged by its effective value (deploy defaults filled in; 403 `override_not_tighter`).
-    Of the resources only the keys the level overrides are judged."""
+    """Judges usage_quota, resources and the replica ceiling: each may only be tightened relative
+    to the preset, by its effective value (deploy defaults filled in; 403 `override_not_tighter`).
+    Of the resources only the keys the level overrides are judged. The ceiling is the normalised
+    max_replicas; on a static preset `_fields` mirrors replicas into it, so `replicas` may be
+    named too."""
     candidate = dict(raw)
     if "usage_quota" in fields:
         candidate["usage_quota"] = fields["usage_quota"]
@@ -100,15 +102,17 @@ def _check_tighter(
         if not path.startswith("resources.") or path in overridden
     ]
     ceiling = preset_ceiling(raw)
-    # name the sent fields whose own value is above the ceiling; replicas counts only on a
-    # static preset, where it is the ceiling too (elsewhere it is checked against max_replicas)
-    looser += [
-        name
-        for name in ("replicas", "max_replicas")
-        if getattr(sent, name) is not None
-        and (name == "max_replicas" or raw.get("static"))
-        and getattr(sent, name) > ceiling
-    ]
+    # the gate is the normalised max_replicas (`_fields` mirrors replicas on a static preset);
+    # the sent values only choose the names reported
+    if fields.get("max_replicas", 0) > ceiling:
+        named = [
+            name
+            for name in ("replicas", "max_replicas")
+            if getattr(sent, name) is not None
+            and (name == "max_replicas" or raw.get("static"))
+            and getattr(sent, name) > ceiling
+        ]
+        looser += named or ["replicas"]
     if looser:
         raise ApiError(
             403,
