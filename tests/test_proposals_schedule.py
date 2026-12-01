@@ -26,7 +26,7 @@ from agents_orchestrator.api import admin_relay, proposals, schemas
 HOST = "http://schedule.test"
 ONE = admin_relay.SERVICES["schedule"][1] + "/schedules/{schedule_id}"
 # the full shape: relayed and stored with every key, null when unset
-NO_OVERRIDES = schemas.SessionOverrides().model_dump(mode="json")
+NO_OVERRIDES = schemas.ScheduleOverrides().model_dump(mode="json")
 GET, PUT = ("GET", ONE), ("PUT", ONE)
 
 
@@ -212,8 +212,16 @@ async def test_schedule_proposal_accepts_session_overrides(pool, rig):
     overrides["usage_quota"] = {"seven_day_soft_pct": 50}
     view = await _create(pool, rig, patch={"session_overrides": overrides})
     [item] = view.revisions[0].items
-    full = schemas.SessionOverrides.model_validate(overrides).model_dump(mode="json")
+    full = schemas.ScheduleOverrides.model_validate(overrides).model_dump(mode="json")
     assert (item.path, item.after, item.security) == ("session_overrides", full, True)
+
+
+async def test_a_questions_override_is_not_a_schedule_override(pool, rig):
+    # agents-schedule refuses any key outside its whitelist; questions is chat-binding only
+    with pytest.raises(RequestValidationError) as exc:
+        await _create(pool, rig, patch={"session_overrides": {"questions": "chat"}})
+    [err] = exc.value.errors()
+    assert err["loc"] == ("body", "patch", "session_overrides", "questions")
 
 
 async def test_a_key_outside_schedule_in_is_422(pool, rig):
