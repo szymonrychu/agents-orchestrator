@@ -692,6 +692,7 @@ async def preset_spec(
         levels,
         default_quota=settings.usage_quota_default,
         default_resources=settings.default_resources(),
+        preset_name=preset.name,
     )
     try:
         spec = await run_in_threadpool(check_spec, SessionSpec.model_validate(raw), settings)

@@ -153,7 +153,7 @@ def _fields(raw: dict[str, Any], level: Level, default_quota: int) -> dict[str, 
     are left out (nothing left: the resources inherit), and on a static preset replicas and
     max_replicas move together (one given sets both)."""
     fields = level.overrides.model_dump(mode="json", exclude_none=True)
-    if "usage_quota" in fields:
+    if fields.get("usage_quota"):
         fields = _without_overtaken_soft(fields, default_quota, f"override {level.origin}")
         if not fields["usage_quota"]:
             del fields["usage_quota"]
@@ -173,6 +173,7 @@ def merge(
     *,
     default_quota: int,
     default_resources: Mapping[str, Mapping[str, str]],
+    preset_name: str,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """The raw preset spec (`replicas` set) with the `levels` (lowest first: entrypoint, then
     manual) applied, and for each field that differs from the preset the `value` the session
@@ -185,7 +186,7 @@ def merge(
     non-user level is checked against the preset, not the level below (`_check_tighter`, and
     `_check_privileged` for an agent); see `_fields` for the normalisation and `_applied` for
     replicas."""
-    raw = _without_overtaken_soft(raw, default_quota, "preset")
+    raw = _without_overtaken_soft(raw, default_quota, f"preset {preset_name}")
     values: dict[str, Any] = {}
     origins: dict[str, str] = {}
     ranks: dict[str, int] = {}

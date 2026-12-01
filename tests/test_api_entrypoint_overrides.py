@@ -201,6 +201,27 @@ async def test_agent_resources_judged_against_the_default_where_the_preset_has_n
         assert r.status_code == 201, r.text
 
 
+@pytest.mark.parametrize(
+    ("limits", "status", "fields"),
+    [
+        ({"memory": "4Gi"}, 403, ["resources.limits.memory"]),
+        ({"cpu": "4", "memory": "1Gi"}, 403, ["resources.limits.cpu"]),
+        ({"cpu": "1"}, 201, None),
+    ],
+)
+async def test_agent_loosening_one_key_of_a_two_key_preset_is_refused(app, limits, status, fields):
+    pid = await preset(app, {"resources": {"limits": {"cpu": "2", "memory": "2Gi"}}})
+    over = {"resources": {"limits": limits}}
+    body = {"preset_id": pid, "slug": "res-one", "entrypoint": entrypoint(over, "agent")}
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    if status == 403:
+        assert_error(r, 403, "override_not_tighter")
+        assert r.json()["error"]["fields"] == fields
+    else:
+        assert r.status_code == 201, r.text
+
+
 @pytest.mark.parametrize(("port", "status"), [("service", 403), ("main", 201)])
 async def test_manual_overrides_of_a_calling_service_must_tighten(app, port, status):
     """A trigger service cannot vouch that a human wrote its manual overrides."""
