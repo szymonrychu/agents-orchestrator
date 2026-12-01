@@ -7,6 +7,7 @@ null at a level inheriting from the level below. It never mutates its inputs.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple
 
 from agents_orchestrator import preset_policy
@@ -147,13 +148,20 @@ def _fields(raw: dict[str, Any], level: Level) -> dict[str, Any]:
     return fields
 
 
+@dataclass
+class SoftDrop:
+    """Where `merge` reports the overtaken soft limit it dropped: (origin, soft limit)."""
+
+    drop: tuple[str, int] | None = None
+
+
 def merge(
     raw: dict[str, Any],
     levels: list[Level],
     *,
     default_quota: int,
     default_resources: Mapping[str, Mapping[str, str]],
-    soft_drops: list[tuple[str, int]] | None = None,
+    dropped: SoftDrop | None = None,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """The raw preset spec (`replicas` set) with the `levels` (lowest first: entrypoint, then
     manual) applied, and for each field that differs from the preset the `value` the session
@@ -165,7 +173,8 @@ def merge(
     whole unless empty (then it inherits). A weekly soft limit of the final quota that the
     default hard limit has overtaken is dropped once, whichever level set it (stored bindings
     and presets outlive a lowered default); nothing left runs on the default quota. The drop is
-    appended to `soft_drops` as (origin, soft limit), the origin `preset` for the preset's own.
+    recorded in `dropped.drop` as (origin, soft limit), the origin `preset` for the preset's own.
+    Each non-user level is judged against the preset with its own overtaken soft limit dropped.
     `resources` sets the overridden cpu and memory entries and keeps the rest. Each non-user
     level is checked against the preset, not the level below (`_check_tighter`, and
     `_check_privileged` for an agent). See `_fields` for the normalisation and `_applied` for
@@ -173,12 +182,13 @@ def merge(
     values: dict[str, Any] = {}
     origins: dict[str, str] = {}
     ranks: dict[str, int] = {}
+    base = drop_overtaken_soft(raw, default_quota)
     for rank, level in enumerate(levels, 1):
         fields = _fields(raw, level)
         if level.writer == "agent":
             _check_privileged(raw, fields)
         if level.writer != "user" and any(f in fields for f in _TIGHTEN):
-            _check_tighter(raw, fields, default_quota, default_resources)
+            _check_tighter(base, fields, default_quota, default_resources)
         if "resources" in fields:
             fields["resources"] = _merged_resources(values.get("resources"), fields["resources"])
         values.update(fields)
@@ -186,14 +196,14 @@ def merge(
         ranks.update(dict.fromkeys(fields, rank))
     applied = _applied(raw, values, ranks)
     out = drop_overtaken_soft(applied, default_quota)
-    if out is not applied and soft_drops is not None:
+    if out is not applied and dropped is not None:
         soft = applied["usage_quota"]["seven_day_soft_pct"]
-        soft_drops.append((origins.get("usage_quota", "preset"), soft))
+        dropped.drop = (origins.get("usage_quota", "preset"), soft)
     ran = {f: values[f] if f.startswith("start_prompt") else out[f] for f in origins}
     changed = {
         f: {"value": ran[f], "origin": origin}
         for f, origin in origins.items()
-        if _changes(raw, f, ran[f])
+        if _changes(base, f, ran[f])
     }
     return out, changed
 

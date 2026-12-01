@@ -305,6 +305,45 @@ async def test_a_preset_soft_limit_replaced_by_an_override_quota_is_not_logged(p
     assert soft_drops(caplog) == []
 
 
+async def old_soft_preset(app, pool) -> str:
+    """A preset written before the default was lowered: its soft limit 60 is overtaken by 50."""
+    pid = await preset(app, {"usage_quota": {"five_hour_pct": 30}})
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE presets SET spec = %s WHERE id = %s",
+            (Jsonb({"usage_quota": {"five_hour_pct": 40, "seven_day_soft_pct": 60}}), pid),
+        )
+    return pid
+
+
+async def test_tighten_check_judges_against_the_preset_without_its_overtaken_soft(pool, dsn):
+    """The same quota minus the dead soft limit is no looser than what the preset runs with."""
+    app = lowered_default(pool, dsn)
+    pid = await old_soft_preset(app, pool)
+    over = {"usage_quota": {"five_hour_pct": 40}}
+    async with service(app) as http:
+        made = await http.post(C, json={"preset_id": pid, "slug": "svc", "overrides": over})
+        assert made.status_code == 201, made.text
+        agent = await http.post(
+            C, json={"preset_id": pid, "slug": "ag", "entrypoint": entrypoint(over, "agent")}
+        )
+        assert agent.status_code == 201, agent.text
+        check = await http.post(
+            f"{P}/{pid}/overrides/check", json={"overrides": over, "written_by": "agent"}
+        )
+        assert check.status_code == 204, check.text
+
+
+async def test_no_origin_for_a_quota_equal_to_the_preset_without_its_overtaken_soft(pool, dsn):
+    app = lowered_default(pool, dsn)
+    pid = await old_soft_preset(app, pool)
+    over = {"usage_quota": {"five_hour_pct": 40}}
+    async with main(app) as http:
+        r = await http.post(C, json={"preset_id": pid, "slug": "usr", "overrides": over})
+    assert r.status_code == 201, r.text
+    assert "usage_quota" not in (r.json()["overrides"] or {})
+
+
 async def test_the_soft_drop_is_logged_only_for_a_stored_session(pool, dsn, caplog):
     """The check route and a create refused after the merge (slug conflict) log nothing."""
     caplog.set_level("INFO")
