@@ -25,6 +25,8 @@ ENTRYPOINT = "entrypoint"
 _SECTIONS = ("requests", "limits")
 # the fields an agent or service level may only tighten (`_check_tighter`)
 _TIGHTEN = ("usage_quota", "resources", "max_replicas")
+# the value an unset preset field runs with, where it is not None
+_UNSET_AS = {"questions": "tasks"}
 
 # user: free; service: a calling service's manual overrides, it cannot vouch that a human wrote
 # them, so tighten-only; agent: tighten-only and no other start prompt on a privileged preset.
@@ -256,7 +258,8 @@ def _changes(raw: dict[str, Any], field: str, value: Any) -> bool:
         return _quantities(value) != _quantities(raw.get(field))
     if field == "max_replicas":
         return value != preset_ceiling(raw)
-    return raw.get(field) != value
+    stored = raw.get(field)
+    return (_UNSET_AS.get(field) if stored is None else stored) != value
 
 
 def _applied(raw: dict[str, Any], values: dict[str, Any], ranks: dict[str, int]) -> dict[str, Any]:
@@ -267,7 +270,10 @@ def _applied(raw: dict[str, Any], values: dict[str, Any], ranks: dict[str, int])
     session's max_replicas. A replicas above it is 422 `overrides_replicas_above_max` when set at
     the same or a higher level than the ceiling, else clamped to it. On a static preset both
     must end equal (422 `overrides_static_replicas`)."""
-    out = {**raw, **{f: values[f] for f in ("model", "effort", "usage_quota") if f in values}}
+    out = {
+        **raw,
+        **{f: values[f] for f in ("model", "effort", "usage_quota", "questions") if f in values},
+    }
     if "resources" in values:
         out["resources"] = _merged_resources(raw.get("resources"), values["resources"])
     if "replicas" in values or "max_replicas" in values:
