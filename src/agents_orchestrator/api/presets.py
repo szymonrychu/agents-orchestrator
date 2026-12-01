@@ -762,7 +762,10 @@ async def get_preset(preset_id: uuid.UUID, pool: Pool) -> schemas.PresetView:
     status_code=204,
     response_model=None,
     responses={
-        403: {"description": "privileged_target, override_not_tighter: refused for an agent"},
+        403: {
+            "description": "privileged_target, override_not_tighter: refused for an agent or "
+            "a service writer"
+        },
         404: {"description": "not_found: no such preset"},
         409: {
             "description": "preset_migration_pending: the preset still carries the removed "

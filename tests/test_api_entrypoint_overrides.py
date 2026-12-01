@@ -739,23 +739,23 @@ async def test_overtaken_soft_limit_from_an_override_is_logged_with_its_level(po
     assert "of entrypoint:cron:s-1 dropped" in msgs[0]
 
 
-async def test_static_replicas_only_override_names_the_field_the_agent_sent(app):
-    pid = await preset(app, STATIC)
-    over = entrypoint({"replicas": 3}, "agent")
-    body = {"preset_id": pid, "slug": "static-name", "entrypoint": over}
-    async with service(app) as http:
-        r = await http.post(C, json=body)
-    assert_error(r, 403, "override_not_tighter")
-    assert r.json()["error"]["fields"] == ["replicas"]
-
-
-async def test_static_replicas_and_max_replicas_override_names_both_fields_the_agent_sent(app):
-    pid = await preset(app, STATIC)
-    over = entrypoint({"replicas": 3, "max_replicas": 3}, "agent")
-    body = {"preset_id": pid, "slug": "static-both", "entrypoint": over}
+@pytest.mark.parametrize(
+    ("spec", "overrides", "fields"),
+    [
+        (STATIC, {"replicas": 3}, ["replicas"]),
+        (STATIC, {"replicas": 3, "max_replicas": 3}, ["replicas", "max_replicas"]),
+        (STATIC, {"replicas": 1, "max_replicas": 3}, ["max_replicas"]),
+        ({"replicas": 1, "max_replicas": 2}, {"replicas": 1, "max_replicas": 5}, ["max_replicas"]),
+    ],
+)
+async def test_override_not_tighter_names_the_sent_fields_looser_than_the_ceiling(
+    app, spec, overrides, fields
+):
+    pid = await preset(app, spec)
+    body = {"preset_id": pid, "slug": "names", "entrypoint": entrypoint(overrides, "agent")}
     async with service(app) as http:
         r = await http.post(C, json=body)
     assert_error(r, 403, "override_not_tighter")
     err = r.json()["error"]
-    assert err["fields"] == ["replicas", "max_replicas"]
+    assert err["fields"] == fields
     assert "agent or service overrides may only tighten these preset limits" in err["message"]

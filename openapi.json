@@ -22938,7 +22938,7 @@
             "description": "Successful Response"
           },
           "403": {
-            "description": "privileged_target, override_not_tighter: refused for an agent"
+            "description": "privileged_target, override_not_tighter: refused for an agent or a service writer"
           },
           "404": {
             "description": "not_found: no such preset"

@@ -78,8 +78,7 @@ def _check_tighter(
     fields: dict[str, Any],
     default_quota: int,
     default_resources: Mapping[str, Mapping[str, str]],
-    max_replicas_sent: bool,
-    replicas_sent: bool,
+    sent: schemas.SessionOverrides,
 ) -> None:
     """usage_quota, resources and max_replicas may only be tightened relative to the preset,
     each judged by its effective value (deploy defaults filled in; 403 `override_not_tighter`).
@@ -100,13 +99,16 @@ def _check_tighter(
         )
         if not path.startswith("resources.") or path in overridden
     ]
-    if fields.get("max_replicas", 0) > preset_ceiling(raw):
-        # on a static preset `_fields` mirrors replicas into max_replicas: name what was sent
-        looser += [
-            name
-            for name, was_sent in (("replicas", replicas_sent), ("max_replicas", max_replicas_sent))
-            if was_sent
-        ]
+    ceiling = preset_ceiling(raw)
+    # name the sent fields whose own value is above the ceiling; replicas counts only on a
+    # static preset, where it is the ceiling too (elsewhere it is checked against max_replicas)
+    looser += [
+        name
+        for name in ("replicas", "max_replicas")
+        if getattr(sent, name) is not None
+        and (name == "max_replicas" or raw.get("static"))
+        and getattr(sent, name) > ceiling
+    ]
     if looser:
         raise ApiError(
             403,
@@ -201,8 +203,7 @@ def merge(
                 fields,
                 default_quota,
                 default_resources,
-                max_replicas_sent=level.overrides.max_replicas is not None,
-                replicas_sent=level.overrides.replicas is not None,
+                level.overrides,
             )
         if "resources" in fields:
             fields["resources"] = _merged_resources(values.get("resources"), fields["resources"])
