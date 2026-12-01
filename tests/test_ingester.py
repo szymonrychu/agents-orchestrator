@@ -1828,6 +1828,29 @@ async def test_parse_error_before_valid_envelope_shares_index_space(harness, poo
     assert len({r["envelope_index"] for r in rows}) == 2
 
 
+async def test_chat_session_link_to_approvals_page_is_invalid(harness, pool, monkeypatch) -> None:
+    h = await harness()
+    async with pool.connection() as conn:
+        await conn.execute(
+            'UPDATE sessions SET spec = spec || \'{"questions": "chat"}\' WHERE id = %s',
+            (h.session_id,),
+        )
+    hosts = Settings(database_url=h.dsn, master_key=MASTER_KEY, chat_link_hosts="lab.example.org")
+    monkeypatch.setattr(h, "settings", lambda: hosts)
+    await h.start()
+    text = (
+        "<chat-send>open https://lab.example.org/approvals</chat-send>\n"
+        "<chat-send>PR https://github.com/o/r/pull/1</chat-send>\n"
+    )
+    h.fake.emit("assistant_text", {"text": text, "turn_id": "t-1"})
+    await h.stored_through(h.last_fake_seq())
+    rows = await outbox_rows(pool, h.agent_id)
+    assert [(r["status"], r["error_code"]) for r in rows] == [
+        ("invalid", "link_not_allowed"),
+        ("queued", None),
+    ]
+
+
 async def test_invalid_envelope_without_turn_id_logs_warning(harness, pool, caplog) -> None:
     h = await harness()
     await h.start()

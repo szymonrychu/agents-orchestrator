@@ -389,6 +389,7 @@ class _AgentStream:
                 wrapper_session_id=ref.wrapper_session_id,
                 event_seq=env.seq,
                 data=data,
+                settings=self.ing.settings,
             )
         # user_message and every other type: stored as an events row only
         return _Projected()

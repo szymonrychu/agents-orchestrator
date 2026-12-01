@@ -4,12 +4,13 @@ The onStop webhook of the claude-code-wrapper: before the agent's turn ends, its
 of the turn are parsed for envelopes (`ingester.envelopes.REGISTRY`, chat and hive tags). A
 malformed envelope, one the caller may not send (`only the leader may send <tag>`; any agent may
 send `<agent-send>`), or one the relay refused (an `<agent-send>` to an unknown agent, itself,
-over its rate or into a full queue included) blocks the Stop once with a numbered reason so the
-agent resends only the corrected ones. Every later Stop of the turn is allowed. When the retry
-did not repair a `<chat-send>` failure of the leader and nothing was delivered to the target
-room, one `notice` row queues the fixed apology the user sees (`chat_protocol_failed`; a member
-posts none). The endpoint never fails on a body it cannot use: the hook answers allow on any
-error (`on_error: allow`).
+over its rate or into a full queue included), or a `questions: chat` session's `<chat-send>`
+linking a web UI page about its own questions (`link_not_allowed`, S-181) blocks the Stop once
+with a numbered reason so the agent resends only the corrected ones. Every later Stop of the
+turn is allowed. When the retry did not repair a `<chat-send>` failure of the leader and nothing
+was delivered to the target room, one `notice` row queues the fixed apology the user sees
+(`chat_protocol_failed`; a member posts none). The endpoint never fails on a body it cannot use:
+the hook answers allow on any error (`on_error: allow`).
 """
 
 from __future__ import annotations
@@ -20,11 +21,13 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 import psycopg
 from agents_common.envelope import parse
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
+from agents_orchestrator.api import tasks as tasks_api
 from agents_orchestrator.api.agent import Caller
 from agents_orchestrator.api.sessions import Pool
 from agents_orchestrator.db import envelope_outbox, leadership
@@ -32,11 +35,15 @@ from agents_orchestrator.db import sessions as sessions_repo
 from agents_orchestrator.db.envelope_outbox import Row
 from agents_orchestrator.envelope_outbox.worker import tell_row
 from agents_orchestrator.ingester.envelopes import (
+    LINK_NOT_ALLOWED,
     REGISTRY,
     has_marker,
     kind_of,
+    link_guard_on,
+    link_not_allowed,
     needs_leader,
 )
+from agents_orchestrator.settings import Settings
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +51,11 @@ router = APIRouter(prefix="/agent/v1/envelope", tags=["agent"])
 
 _ROOM = re.compile(r'\broom="([^"]*)"')
 _DELIVERING = ("queued", "sending", "accepted")
+_LINK_REASON = (
+    f"{LINK_NOT_ALLOWED}: this chat session may not link its own session, a task or spec carrying"
+    " its own questions, or the approvals page; resend the message without the link and ask the"
+    " question in plain text"
+)
 
 
 class StopOut(BaseModel):
@@ -74,8 +86,32 @@ class Problem:
 _TAG = re.compile(r"<([a-z]+-[a-z]+)")
 
 
-def _parse(blocks: list[tuple[str, str]], leads: bool) -> tuple[list[Problem], list[str]]:
-    """(problems, tags of the deliverable envelopes) over the blocks."""
+async def _link_refusals(
+    blocks: list[tuple[str, str]],
+    session: sessions_repo.Session | None,
+    settings: Settings,
+    http: httpx.AsyncClient | None,
+) -> set[tuple[str, int]]:
+    """(message id, index) of each `<chat-send>` the chat link guard refuses."""
+    if session is None or not link_guard_on(settings, session):
+        return set()
+    out: set[tuple[str, int]] = set()
+    for message_id, text in blocks:
+        if not has_marker(text):
+            continue
+        for env in parse(text, REGISTRY).envelopes:
+            if env.tag == "chat-send" and await link_not_allowed(
+                settings, session, env.body, http=http
+            ):
+                out.add((message_id, env.index))
+    return out
+
+
+def _parse(
+    blocks: list[tuple[str, str]], leads: bool, links: set[tuple[str, int]]
+) -> tuple[list[Problem], list[str]]:
+    """(problems, tags of the deliverable envelopes) over the blocks; `links` are the
+    envelopes the chat link guard refused."""
     problems: list[Problem] = []
     valid: list[str] = []
     for message_id, text in blocks:
@@ -89,6 +125,8 @@ def _parse(blocks: list[tuple[str, str]], leads: bool) -> tuple[list[Problem], l
         for env in parsed.envelopes:
             if needs_leader(env.tag) and not leads:
                 msg = f"only the leader may send <{env.tag}>"
+            elif (message_id, env.index) in links:
+                msg = _LINK_REASON
             else:
                 valid.append(env.tag)
                 continue
@@ -198,6 +236,8 @@ async def decide(
     session_id: uuid.UUID,
     agent_id: uuid.UUID,
     body: dict[str, Any],
+    settings: Settings,
+    http: httpx.AsyncClient | None = None,
 ) -> StopOut:
     data = body.get("data") if isinstance(body.get("data"), dict) else {}
     turn = data.get("turn_id") or body.get("turn_id")
@@ -212,11 +252,12 @@ async def decide(
     if not blocks:
         await _record_allowed(conn, agent_id, turn_id)
         return StopOut()
+    links = await _link_refusals(blocks, session, settings, http) if leads else set()
     check = await _check(conn, agent_id, turn_id)
     rows = await envelope_outbox.rows_for_turn(conn, agent_id, turn_id)
     refused = [r for r in rows if r["status"] == "refused"]
     if check is None or check[0] is None:
-        problems, _ = _parse(blocks, leads)
+        problems, _ = _parse(blocks, leads, links)
         if not problems and not refused:
             await _record_allowed(conn, agent_id, turn_id)
             await _tell_missed(conn, agent_id, turn_id, rows)
@@ -225,8 +266,8 @@ async def decide(
         return StopOut(decision="block", reason=_reason(problems, refused, rows))
     # a later Stop of the turn: always allowed; judge the chat retry
     seen = check[1]
-    first, _ = _parse(blocks[:seen], leads)
-    later, later_valid = _parse(blocks[seen:], leads)
+    first, _ = _parse(blocks[:seen], leads, links)
+    later, later_valid = _parse(blocks[seen:], leads, links)
     first_chat = [p for p in first if p.tag == "chat-send"]
     later_chat = [p for p in later if p.tag == "chat-send"]
     refused_chat = [r for r in refused if r["kind"] == "send"]
@@ -277,5 +318,7 @@ async def stop(request: Request, agent: Caller, pool: Pool) -> StopOut:
         return StopOut()
     if not isinstance(body, dict):
         return StopOut()
+    settings: Settings = request.app.state.settings
+    http = tasks_api.client(request.app) if settings.chat_link_hosts else None
     async with pool.connection() as conn:
-        return await decide(conn, agent.session_id, agent.id, body)
+        return await decide(conn, agent.session_id, agent.id, body, settings, http)

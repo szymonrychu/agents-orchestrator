@@ -414,6 +414,8 @@ class Settings(BaseSettings):
     # taskboard relay (agents-taskboard): url and token come as a pair, or neither
     taskboard_url: str = ""
     taskboard_token: str = Field(default="", repr=False)
+    # web UI hosts whose links a `questions: chat` session may not send about itself (S-181)
+    chat_link_hosts: CsvList = []
 
     # mindmap relay (agents-mindmap): url and token come as a pair, or neither
     mindmap_url: str = ""
@@ -484,8 +486,14 @@ class Settings(BaseSettings):
         "agent_images",
         "kube_namespace_access_namespaces",
         "kube_namespace_access_tiers",
+        "chat_link_hosts",
         mode="before",
     )(lambda cls, v: _csv(v))
+
+    @field_validator("chat_link_hosts")
+    @classmethod
+    def _lower_hosts(cls, v: list[str]) -> list[str]:
+        return [h.lower() for h in v]
 
     # Checks are field validators (not one mode="after" model validator) so they still run
     # when an unrelated field fails type or required checks; cross-field checks skip
