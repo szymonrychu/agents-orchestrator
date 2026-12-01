@@ -152,7 +152,7 @@ def _fields(raw: dict[str, Any], level: Level) -> dict[str, Any]:
 class SoftDrop:
     """Where `merge` reports the overtaken soft limit it dropped: (origin, soft limit)."""
 
-    drop: tuple[str, int] | None = None
+    limit: tuple[str, int] | None = None
 
 
 def merge(
@@ -161,7 +161,7 @@ def merge(
     *,
     default_quota: int,
     default_resources: Mapping[str, Mapping[str, str]],
-    dropped: SoftDrop | None = None,
+    soft_drop: SoftDrop | None = None,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """The raw preset spec (`replicas` set) with the `levels` (lowest first: entrypoint, then
     manual) applied, and for each field that differs from the preset the `value` the session
@@ -173,8 +173,9 @@ def merge(
     whole unless empty (then it inherits). A weekly soft limit of the final quota that the
     default hard limit has overtaken is dropped once, whichever level set it (stored bindings
     and presets outlive a lowered default); nothing left runs on the default quota. The drop is
-    recorded in `dropped.drop` as (origin, soft limit), the origin `preset` for the preset's own.
-    Each non-user level is judged against the preset with its own overtaken soft limit dropped.
+    recorded in `soft_drop.limit` as (origin, soft limit), the origin `preset` for the preset's
+    own. The tighten check of each non-user level and the origins map both compare against the
+    preset without its overtaken soft limit.
     `resources` sets the overridden cpu and memory entries and keeps the rest. Each non-user
     level is checked against the preset, not the level below (`_check_tighter`, and
     `_check_privileged` for an agent). See `_fields` for the normalisation and `_applied` for
@@ -196,15 +197,17 @@ def merge(
         ranks.update(dict.fromkeys(fields, rank))
     applied = _applied(raw, values, ranks)
     out = drop_overtaken_soft(applied, default_quota)
-    if out is not applied and dropped is not None:
-        soft = applied["usage_quota"]["seven_day_soft_pct"]
-        dropped.drop = (origins.get("usage_quota", "preset"), soft)
     ran = {f: values[f] if f.startswith("start_prompt") else out[f] for f in origins}
     changed = {
         f: {"value": ran[f], "origin": origin}
         for f, origin in origins.items()
         if _changes(base, f, ran[f])
     }
+    if out is not applied and soft_drop is not None:
+        soft = applied["usage_quota"]["seven_day_soft_pct"]
+        # a quota equal to the base is not in `changed`: the soft limit is the preset's
+        level = changed["usage_quota"]["origin"] if "usage_quota" in changed else "preset"
+        soft_drop.limit = (level, soft)
     return out, changed
 
 

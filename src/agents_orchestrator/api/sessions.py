@@ -528,8 +528,8 @@ async def create(  # noqa: C901, PLR0912
             if pinned is not None and vault is not None:
                 await vault.release(pinned.session_id)
             raise
-        if soft_drop.drop is not None:  # only once the session is stored
-            origin, soft = soft_drop.drop
+        if soft_drop.limit is not None:  # only once the session is stored
+            origin, soft = soft_drop.limit
             log.info(
                 "session %s (preset %s): soft limit %s%% of %s dropped, not below the default"
                 " hard limit %s%%",
@@ -706,7 +706,7 @@ async def preset_spec(
         levels,
         default_quota=settings.usage_quota_default,
         default_resources=settings.default_resources(),
-        dropped=soft_drop,
+        soft_drop=soft_drop,
     )
     try:
         spec = await run_in_threadpool(check_spec, SessionSpec.model_validate(raw), settings)

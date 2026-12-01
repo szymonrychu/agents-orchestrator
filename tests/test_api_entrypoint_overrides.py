@@ -334,6 +334,25 @@ async def test_tighten_check_judges_against_the_preset_without_its_overtaken_sof
         assert check.status_code == 204, check.text
 
 
+@pytest.mark.parametrize("route", ["create-agent", "create-service", "check-agent"])
+async def test_a_looser_quota_is_still_refused_on_a_preset_with_an_overtaken_soft(pool, dsn, route):
+    """Dropping the dead soft limit from the base does not loosen the tighten check."""
+    app = lowered_default(pool, dsn)
+    pid = await old_soft_preset(app, pool)
+    over = {"usage_quota": {"five_hour_pct": 45}}
+    agent = route.endswith("agent")
+    async with service(app) as http:
+        if route.startswith("create"):
+            body = {"preset_id": pid, "slug": "loose"}
+            body.update({"entrypoint": entrypoint(over, "agent")} if agent else {"overrides": over})
+            r = await http.post(C, json=body)
+        else:
+            r = await http.post(
+                f"{P}/{pid}/overrides/check", json={"overrides": over, "written_by": "agent"}
+            )
+    assert_error(r, 403, "override_not_tighter")
+
+
 async def test_no_origin_for_a_quota_equal_to_the_preset_without_its_overtaken_soft(pool, dsn):
     app = lowered_default(pool, dsn)
     pid = await old_soft_preset(app, pool)
