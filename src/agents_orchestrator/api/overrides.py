@@ -6,7 +6,6 @@ null at a level inheriting from the level below. It never mutates its inputs.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Mapping
 from typing import Any, Literal, NamedTuple
 
@@ -18,10 +17,7 @@ from agents_orchestrator.spec import (
     drop_overtaken_soft,
     parse_quantity,
     resources_filled,
-    soft_overtaken,
 )
-
-log = logging.getLogger(__name__)
 
 MANUAL = "manual"
 ENTRYPOINT = "entrypoint"
@@ -133,28 +129,13 @@ def _check_privileged(raw: dict[str, Any], fields: dict[str, Any]) -> None:
         )
 
 
-def _log_soft_drop(what: str, soft: int, default_quota: int, quiet: bool) -> None:
-    log.log(
-        logging.DEBUG if quiet else logging.INFO,
-        "%s: soft limit %s%% dropped, not below the default hard limit %s%%",
-        what,
-        soft,
-        default_quota,
-    )
-
-
-def _fields(raw: dict[str, Any], level: Level, default_quota: int, quiet: bool) -> dict[str, Any]:
-    """The fields `level` sets, normalised: a soft limit the default hard limit has overtaken is
-    dropped from its usage_quota, a usage_quota left empty (explicit {}, all-null keys or emptied
-    by that drop) inherits like an absent one, empty resources sections are left out (nothing
-    left: the resources inherit), and on a static preset replicas and max_replicas move together
-    (one given sets both)."""
+def _fields(raw: dict[str, Any], level: Level) -> dict[str, Any]:
+    """The fields `level` sets, normalised: a usage_quota left empty (explicit {} or all-null
+    keys) inherits like an absent one, empty resources sections are left out (nothing left: the
+    resources inherit), and on a static preset replicas and max_replicas move together (one
+    given sets both)."""
     fields = level.overrides.model_dump(mode="json", exclude_none=True)
-    quota = level.overrides.usage_quota
-    if soft_overtaken(quota, default_quota):
-        _log_soft_drop(f"override {level.origin}", quota.seven_day_soft_pct, default_quota, quiet)
-        del fields["usage_quota"]["seven_day_soft_pct"]
-    if not fields.get("usage_quota", True):
+    if fields.get("usage_quota") == {}:
         del fields["usage_quota"]
     if "resources" in fields:
         fields["resources"] = {s: v for s, v in fields["resources"].items() if v}
@@ -172,32 +153,29 @@ def merge(
     *,
     default_quota: int,
     default_resources: Mapping[str, Mapping[str, str]],
-    preset_name: str,
-    quiet: bool = False,
-) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]], int | None]:
     """The raw preset spec (`replicas` set) with the `levels` (lowest first: entrypoint, then
     manual) applied, and for each field that differs from the preset the `value` the session
     runs with (for start_prompt and start_prompt_append the winning override's) and the
-    `origin` of the winning override (a field not in the map is the preset's).
+    `origin` of the winning override (a field not in the map is the preset's), and the preset's
+    own weekly soft limit when it was dropped (else None).
 
     `start_prompt` replaces (empty: none); `start_prompt_append` is joined after the resulting
     prompt with a blank line, or is the prompt alone. `usage_quota` replaces the preset's object
-    whole unless empty (then it inherits); the preset's overtaken soft limit is dropped here too.
-    `resources` sets the overridden cpu and memory entries and keeps the rest. Each non-user
-    level is checked against the preset, not the level below (`_check_tighter`, and
-    `_check_privileged` for an agent). `quiet` logs the soft-limit drops at DEBUG (the check
-    route). See `_fields` for the normalisation and `_applied` for replicas."""
+    whole unless empty (then it inherits). Only the preset's own soft limit is dropped when the
+    default hard limit has overtaken it (the default was lowered after the preset was written);
+    an override's is left for the spec validation to refuse. `resources` sets the overridden cpu
+    and memory entries and keeps the rest. Each non-user level is checked against the preset,
+    not the level below (`_check_tighter`, and `_check_privileged` for an agent). See `_fields`
+    for the normalisation and `_applied` for replicas."""
     kept = drop_overtaken_soft(raw, default_quota)
-    if kept is not raw:
-        _log_soft_drop(
-            f"preset {preset_name}", raw["usage_quota"]["seven_day_soft_pct"], default_quota, quiet
-        )
-        raw = kept
+    dropped = None if kept is raw else raw["usage_quota"]["seven_day_soft_pct"]
+    raw = kept
     values: dict[str, Any] = {}
     origins: dict[str, str] = {}
     ranks: dict[str, int] = {}
     for rank, level in enumerate(levels, 1):
-        fields = _fields(raw, level, default_quota, quiet)
+        fields = _fields(raw, level)
         if level.writer == "agent":
             _check_privileged(raw, fields)
         if level.writer != "user" and any(f in fields for f in _TIGHTEN):
@@ -209,11 +187,12 @@ def merge(
         ranks.update(dict.fromkeys(fields, rank))
     out = _applied(raw, values, ranks)
     ran = {f: values[f] if f.startswith("start_prompt") else out[f] for f in origins}
-    return out, {
+    changed = {
         f: {"value": ran[f], "origin": origin}
         for f, origin in origins.items()
         if _changes(raw, f, ran[f])
     }
+    return out, changed, dropped
 
 
 def _set_keys(quota: Mapping[str, Any] | None) -> dict[str, Any]:

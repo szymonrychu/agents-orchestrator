@@ -52,8 +52,10 @@ class SessionOverrides(BaseModel):
     """The entrypoint-relevant fields a create may set over the preset's spec (S-128); every other
     field is the preset's fixed core (422 `override_field_not_allowed`). A field left out or null
     inherits. `start_prompt` replaces (empty: no start message), `start_prompt_append` is joined
-    after the resulting prompt with a blank line; `usage_quota` replaces the preset's object
-    whole, `resources` sets only the cpu and memory entries it gives."""
+    after the resulting prompt with a blank line. `usage_quota` replaces the preset's object whole
+    (an empty one inherits; a `seven_day_soft_pct` not below the effective hard limit is 422
+    `invalid_request` naming the field). `resources` sets per key only the cpu and memory entries
+    it gives and keeps the rest; a request above a limit it lowers is clamped down to that limit."""
 
     model_config = ConfigDict(extra="forbid")
 

@@ -6126,7 +6126,7 @@
       },
       "SessionOverrides": {
         "additionalProperties": false,
-        "description": "The entrypoint-relevant fields a create may set over the preset's spec (S-128); every other\nfield is the preset's fixed core (422 `override_field_not_allowed`). A field left out or null\ninherits. `start_prompt` replaces (empty: no start message), `start_prompt_append` is joined\nafter the resulting prompt with a blank line; `usage_quota` replaces the preset's object\nwhole, `resources` sets only the cpu and memory entries it gives.",
+        "description": "The entrypoint-relevant fields a create may set over the preset's spec (S-128); every other\nfield is the preset's fixed core (422 `override_field_not_allowed`). A field left out or null\ninherits. `start_prompt` replaces (empty: no start message), `start_prompt_append` is joined\nafter the resulting prompt with a blank line. `usage_quota` replaces the preset's object whole\n(an empty one inherits; a `seven_day_soft_pct` not below the effective hard limit is 422\n`invalid_request` naming the field). `resources` sets per key only the cpu and memory entries\nit gives and keeps the rest; a request above a limit it lowers is clamped down to that limit.",
         "properties": {
           "effort": {
             "anyOf": [

@@ -672,12 +672,10 @@ async def preset_spec(
     preset: presets.Preset,
     settings: Settings,
     levels: list[overrides_api.Level],
-    *,
-    quiet: bool = False,
-) -> tuple[SessionSpec, dict[str, dict[str, Any]]]:
+) -> tuple[SessionSpec, dict[str, dict[str, Any]], int | None]:
     """The session spec a create from `preset` gets with these override levels, checked against
-    the current settings, and the value and origin of each overridden field (`overrides.merge`). An
-    overtaken soft limit is dropped from the preset and from each override in the merge."""
+    the current settings, the value and origin of each overridden field, and the preset's
+    overtaken soft limit the merge dropped, if any (`overrides.merge`)."""
     raw = dict(preset.spec)
     if not raw.get("backup"):  # an empty or null key is leftover, never a pending migration
         raw.pop("backup", None)
@@ -689,13 +687,11 @@ async def preset_spec(
             "moved them yet",
         )
     raw.setdefault("replicas", settings.default_replicas)
-    raw, origins = overrides_api.merge(
+    raw, origins, dropped = overrides_api.merge(
         raw,
         levels,
         default_quota=settings.usage_quota_default,
         default_resources=settings.default_resources(),
-        preset_name=preset.name,
-        quiet=quiet,
     )
     try:
         spec = await run_in_threadpool(check_spec, SessionSpec.model_validate(raw), settings)
@@ -703,7 +699,7 @@ async def preset_spec(
         raise ApiError(422, "invalid_request", f"preset '{preset.name}': {exc}") from None
     except ApiError as exc:
         raise ApiError(422, "invalid_request", f"preset '{preset.name}': {exc.message}") from None
-    return spec, origins
+    return spec, origins, dropped
 
 
 async def _create_from_preset(
@@ -736,7 +732,14 @@ async def _create_from_preset(
         if created_by_session is not None:
             writer = "agent"
         levels.append(overrides_api.Level(overrides_api.MANUAL, overrides, writer))
-    spec, origins = await preset_spec(preset, settings, levels)
+    spec, origins, dropped = await preset_spec(preset, settings, levels)
+    if dropped is not None:
+        log.info(
+            "preset %s: soft limit %s%% dropped, not below the default hard limit %s%%",
+            preset.name,
+            dropped,
+            settings.usage_quota_default,
+        )
     provenance = {
         "preset_id": preset.id,
         "preset_name": preset.name,

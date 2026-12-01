@@ -243,33 +243,31 @@ async def test_manual_overrides_of_a_calling_service_must_tighten(app, port, sta
         assert r.status_code == 201, r.text
 
 
-async def test_overtaken_soft_limit_from_an_override_is_dropped(pool, dsn):
+@pytest.mark.parametrize(
+    "quota", [{"seven_day_soft_pct": 60}, {"five_hour_pct": 40, "seven_day_soft_pct": 60}]
+)
+@pytest.mark.parametrize("route", ["create", "check"])
+async def test_an_override_soft_limit_overtaken_by_the_default_hard_limit_is_refused(
+    pool, dsn, quota, route
+):
+    """Only the preset's own overtaken soft limit is dropped (the default was lowered after it
+    was written); an override sets it now, so it is refused like any soft >= hard."""
     settings = make_settings(dsn, service_tokens=TOKENS).model_copy(
         update={"usage_quota_default": 50}
     )
     app = create_app(settings, pool)
-    pid = await preset(app, {})
-    over = {"usage_quota": {"five_hour_pct": 40, "seven_day_soft_pct": 60}}
-    body = {"preset_id": pid, "slug": "soft", "entrypoint": entrypoint(over)}
+    pid = await preset(app, {"usage_quota": {"five_hour_pct": 40}})
+    over = {"usage_quota": quota}
     async with service(app) as http:
-        r = await http.post(C, json=body)
-    assert r.status_code == 201, r.text
-    assert r.json()["spec"]["usage_quota"].get("seven_day_soft_pct") is None
-    assert r.json()["overrides"]["usage_quota"]["value"] == {"five_hour_pct": 40}
-
-
-async def test_override_origin_of_a_quota_with_nothing_left_is_removed(pool, dsn):
-    settings = make_settings(dsn, service_tokens=TOKENS).model_copy(
-        update={"usage_quota_default": 50}
-    )
-    app = create_app(settings, pool)
-    pid = await preset(app, {})
-    over = {"usage_quota": {"seven_day_soft_pct": 60}}
-    body = {"preset_id": pid, "slug": "soft-only", "entrypoint": entrypoint(over)}
-    async with service(app) as http:
-        r = await http.post(C, json=body)
-    assert r.status_code == 201, r.text
-    assert r.json()["overrides"] is None
+        if route == "create":
+            body = {"preset_id": pid, "slug": "soft", "entrypoint": entrypoint(over)}
+            r = await http.post(C, json=body)
+        else:
+            r = await http.post(
+                f"{P}/{pid}/overrides/check", json={"overrides": over, "written_by": "user"}
+            )
+    assert_error(r, 422, "invalid_request")
+    assert "usage_quota.seven_day_soft_pct" in r.json()["error"]["message"], r.text
 
 
 async def test_origins_record_only_fields_that_changed_the_spec(app):
@@ -510,39 +508,32 @@ async def test_replicas_above_a_lower_level_ceiling_is_refused(app):
     assert_error(r, 422, "overrides_replicas_above_max")
 
 
-async def test_an_override_quota_left_empty_by_the_soft_drop_inherits_the_preset_quota(pool, dsn):
-    settings = make_settings(dsn, service_tokens=TOKENS).model_copy(
-        update={"usage_quota_default": 50}
-    )
-    app = create_app(settings, pool)
-    pid = await preset(app, {"usage_quota": {"five_hour_pct": 40}})
-    over = {"usage_quota": {"seven_day_soft_pct": 60}}
-    body = {"preset_id": pid, "slug": "soft-empty", "entrypoint": entrypoint(over)}
-    async with service(app) as http:
-        r = await http.post(C, json=body)
-    assert r.status_code == 201, r.text
-    quota = {k: v for k, v in r.json()["spec"]["usage_quota"].items() if v is not None}
-    assert quota == {"five_hour_pct": 40}
-    assert r.json()["overrides"] is None
+ENTRY = "entrypoint:cron:s-1"
 
 
 @pytest.mark.parametrize(
-    ("entry", "manual", "kept"),
+    ("port", "entry", "manual", "kept", "origin"),
     [
-        (None, {}, 50),
-        (None, {"five_hour_pct": None, "seven_day_pct": None}, 50),
-        ({"five_hour_pct": 40}, {}, 40),
+        ("service", None, {}, 50, None),
+        ("service", None, {"five_hour_pct": None, "seven_day_pct": None}, 50, None),
+        ("service", {"five_hour_pct": 40}, {}, 40, ENTRY),
+        ("service", {}, None, 50, None),
+        ("main", None, {}, 50, None),
     ],
 )
-async def test_an_empty_manual_quota_inherits_like_an_absent_one(app, entry, manual, kept):
+async def test_an_empty_quota_inherits_like_an_absent_one(app, port, entry, manual, kept, origin):
     pid = await preset(app, {"usage_quota": {"five_hour_pct": 50}})
-    body = {"preset_id": pid, "slug": "empty-q", "overrides": {"usage_quota": manual}}
+    body = {"preset_id": pid, "slug": "empty-q"}
+    if manual is not None:
+        body["overrides"] = {"usage_quota": manual}
     if entry is not None:
         body["entrypoint"] = entrypoint({"usage_quota": entry})
-    async with service(app) as http:
+    async with service(app) if port == "service" else main(app) as http:
         r = await http.post(C, json=body)
     assert r.status_code == 201, r.text
     assert r.json()["spec"]["usage_quota"]["five_hour_pct"] == kept
+    origins = r.json()["overrides"] or {}
+    assert origins.get("usage_quota", {}).get("origin") == origin
 
 
 @pytest.mark.parametrize(
