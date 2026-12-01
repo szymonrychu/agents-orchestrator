@@ -419,12 +419,21 @@ async def test_admin_create_may_only_tighten_the_preset_limits(call, main):
     spec = {"usage_quota": {"five_hour_pct": 50}}
     made = await main("POST", M, json={"name": "q", "spec": spec, "superleader_manageable": True})
     body = {"preset_id": made.json()["id"]}
-    up = await call("POST", S, json={**body, "slug": "q-up", "overrides": {"usage_quota": {}}})
+    empty = await call(
+        "POST", S, json={**body, "slug": "q-empty", "overrides": {"usage_quota": {}}}
+    )
+    up = await call(
+        "POST",
+        S,
+        json={**body, "slug": "q-up", "overrides": {"usage_quota": {"five_hour_pct": 60}}},
+    )
     down = await call(
         "POST",
         S,
         json={**body, "slug": "q-down", "overrides": {"usage_quota": {"five_hour_pct": 40}}},
     )
+    assert empty.status_code == 201, empty.text  # an empty quota inherits, it cannot loosen
+    assert empty.json()["spec"]["usage_quota"]["five_hour_pct"] == 50
     assert_error(up, 403, "override_not_tighter")
     assert up.json()["error"]["fields"] == ["usage_quota.five_hour_pct"]
     assert down.status_code == 201, down.text

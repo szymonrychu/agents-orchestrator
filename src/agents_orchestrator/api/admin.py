@@ -316,8 +316,9 @@ FORBIDDEN: dict[int | str, Any] = {
     "description": "not_superleader: the caller is not a superleader"
 }
 WRITE_FORBIDDEN: dict[int | str, Any] = {
-    "description": "not_superleader: the caller is not a superleader; not_manageable: the target "
-    "is not superleader_manageable (needs the user's approval)"
+    "description": "not_superleader: the caller is not a superleader; not_leader: the caller is "
+    "a member pod, not its session's leader; not_manageable: the target is not "
+    "superleader_manageable (needs the user's approval)"
 }
 OWN_SESSION: dict[int | str, Any] = {
     "description": "own_session: the target is the caller's own session "
@@ -750,7 +751,21 @@ async def withdraw_handover(
     return schemas.Withdrawn(withdrawn=withdrawn)
 
 
-@router.post("/sessions", status_code=201, response_model=schemas.WriteAck)
+@router.post(
+    "/sessions",
+    status_code=201,
+    response_model=schemas.WriteAck,
+    responses={
+        **sessions_api.CREATE_RESPONSES,
+        403: {
+            "description": WRITE_FORBIDDEN["description"]
+            + "; "
+            + sessions_api.OVERRIDE_NOT_TIGHTER.format(writer="an agent writer's")
+            + "; "
+            + sessions_api.PRIVILEGED_TARGET.format(writer="an agent writer's")
+        },
+    },
+)
 async def create_session(
     body: schemas.CreateSession, request: Request, pool: Pool, settings: Cfg, usage: Usage
 ) -> schemas.WriteAck:

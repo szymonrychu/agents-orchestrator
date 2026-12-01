@@ -42,7 +42,6 @@ from agents_orchestrator.spec import (
     Ref,
     SessionSpec,
     SpecInvalid,
-    drop_overtaken_soft,
     fill_resource_defaults,
     generated_slug,
     init_scripts_hash,
@@ -481,6 +480,7 @@ async def create(  # noqa: C901, PLR0912
             raise ApiError(422, "invalid_request", str(exc)) from None
     windows = await usage.current() if usage is not None else None
     pinned = await _pin_preset(pool, vault, body.preset_id, created_by_session)
+    soft_drop = overrides_api.SoftDrop()
     async with pool.connection() as conn:
         try:
             async with conn.transaction():
@@ -514,6 +514,7 @@ async def create(  # noqa: C901, PLR0912
                         pinned=pinned,
                         overrides=body.overrides,
                         entrypoint=body.entrypoint,
+                        soft_drop=soft_drop,
                     )
                 usage_gate.check(
                     windows,
@@ -527,6 +528,17 @@ async def create(  # noqa: C901, PLR0912
             if pinned is not None and vault is not None:
                 await vault.release(pinned.session_id)
             raise
+        if soft_drop.limit is not None:  # only once the session is stored
+            origin, soft = soft_drop.limit
+            log.info(
+                "session %s (preset %s): soft limit %s%% of %s dropped, not below the default"
+                " hard limit %s%%",
+                session.slug,
+                session.preset_name,
+                soft,
+                origin,
+                settings.usage_quota_default,
+            )
         return await one_view(conn, session, settings)
 
 
@@ -549,16 +561,49 @@ async def _queue_start_prompt(conn, session: repo.Session) -> None:
         )
 
 
+# What `create` raises, described once for every route that calls it (main POST /sessions, admin
+# POST /sessions; the overrides check route reuses the pieces it really raises).
+OVERRIDE_NOT_TIGHTER = (
+    "override_not_tighter: {writer} overrides loosen the preset's usage_quota, resources or "
+    "replica ceiling"
+)
+PRIVILEGED_TARGET = (
+    "privileged_target: {writer} overrides give a privileged preset another start prompt"
+)
+PRESET_MIGRATION_PENDING = (
+    "preset_migration_pending: the preset still carries the removed `backup` entries and the "
+    "volume migration has not moved them yet"
+)
+CREATE_403: dict[str, str] = {
+    "description": OVERRIDE_NOT_TIGHTER.format(writer="an agent or service writer's")
+    + "; "
+    + PRIVILEGED_TARGET.format(writer="an agent writer's")
+}
+CREATE_404: dict[str, str] = {"description": "not_found: no preset has that id"}
+CREATE_409: dict[str, str] = {
+    "description": PRESET_MIGRATION_PENDING
+    + "; conflict: the preset changed or moved to another project meanwhile, or the slug is "
+    "taken or could not be generated; session_limit: the session limit is reached; "
+    "credential_expiring: the Claude credential is inside its refuse margin; usage_quota: a "
+    "usage window is over the quota; usage_soft_quota: the weekly soft limit is reached"
+}
+CREATE_503: dict[str, str] = {
+    "description": "vault_unavailable: the preset has vault references and agents-vault cannot "
+    "answer or is not configured"
+}
+CREATE_RESPONSES: dict[int | str, dict[str, Any]] = {
+    403: CREATE_403,
+    404: CREATE_404,
+    409: CREATE_409,
+    503: CREATE_503,
+}
+
+
 @router.post(
     "/sessions",
     status_code=201,
     response_model=schemas.SessionView,
-    responses={
-        409: {
-            "description": "preset_migration_pending: the preset still carries the removed "
-            "`backup` entries and the volume migration has not moved them yet"
-        }
-    },
+    responses=CREATE_RESPONSES,
 )
 async def create_session(
     body: schemas.CreateSession,
@@ -669,29 +714,15 @@ async def _placed_preset(
     raise ApiError(409, "conflict", "the preset moved to another project meanwhile; retry")
 
 
-def _drop_overtaken_soft(raw: dict, preset_name: str, settings: Settings) -> dict:
-    """A soft limit the lowered default hard limit has overtaken never fires before the hard one:
-    treated as unset, so the preset still starts sessions."""
-    kept = drop_overtaken_soft(raw, settings.usage_quota_default)
-    if kept is not raw:
-        log.info(
-            "preset '%s': soft limit %s%% dropped, not below the default hard limit %s%%",
-            preset_name,
-            raw["usage_quota"]["seven_day_soft_pct"],
-            settings.usage_quota_default,
-        )
-    return kept
-
-
 async def preset_spec(
     preset: presets.Preset,
     settings: Settings,
     levels: list[overrides_api.Level],
+    soft_drop: overrides_api.SoftDrop | None = None,
 ) -> tuple[SessionSpec, dict[str, dict[str, Any]]]:
     """The session spec a create from `preset` gets with these override levels, checked against
-    the current settings, and the value and origin of each overridden field (`overrides.merge`). An
-    overtaken soft limit is dropped from the preset before the merge and from the result after
-    it, so an override cannot bring one back."""
+    the current settings, and the value and origin of each overridden field (`overrides.merge`,
+    which records an overtaken soft limit it dropped in `soft_drop`)."""
     raw = dict(preset.spec)
     if not raw.get("backup"):  # an empty or null key is leftover, never a pending migration
         raw.pop("backup", None)
@@ -703,19 +734,13 @@ async def preset_spec(
             "moved them yet",
         )
     raw.setdefault("replicas", settings.default_replicas)
-    raw = _drop_overtaken_soft(raw, preset.name, settings)
     raw, origins = overrides_api.merge(
         raw,
         levels,
         default_quota=settings.usage_quota_default,
         default_resources=settings.default_resources(),
+        soft_drop=soft_drop,
     )
-    raw = _drop_overtaken_soft(raw, preset.name, settings)
-    if "usage_quota" in origins:  # the origin states what the session runs with
-        if raw.get("usage_quota"):
-            origins["usage_quota"]["value"] = raw["usage_quota"]
-        else:
-            del origins["usage_quota"]
     try:
         spec = await run_in_threadpool(check_spec, SessionSpec.model_validate(raw), settings)
     except ValidationError as exc:
@@ -737,12 +762,14 @@ async def _create_from_preset(
     pinned: Pinned | None = None,
     overrides: schemas.SessionOverrides | None = None,
     entrypoint: schemas.EntrypointRef | None = None,
+    soft_drop: overrides_api.SoftDrop | None = None,
 ) -> repo.Session:
     """Snapshot the preset's spec, filled and validated against the current settings. The
     session goes into `project`, else the preset's project (`_placed_preset`). `pinned` is what
     the vault pinned for it; a preset whose refs or effective labels moved since is 409.
     `entrypoint` and `overrides` change the snapshot before it is validated (`preset_spec`), so
-    before the policy and the usage gate see it."""
+    before the policy and the usage gate see it; an overtaken soft limit dropped from it is
+    recorded in `soft_drop`."""
     preset, project, extras = await _placed_preset(conn, preset_id, project, created_by_session)
     refs = vault_refs.refs_in(preset.spec)
     if refs != (pinned.refs if pinned else {}) or (
@@ -755,7 +782,7 @@ async def _create_from_preset(
         if created_by_session is not None:
             writer = "agent"
         levels.append(overrides_api.Level(overrides_api.MANUAL, overrides, writer))
-    spec, origins = await preset_spec(preset, settings, levels)
+    spec, origins = await preset_spec(preset, settings, levels, soft_drop)
     provenance = {
         "preset_id": preset.id,
         "preset_name": preset.name,
