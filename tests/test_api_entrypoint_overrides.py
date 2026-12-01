@@ -747,3 +747,15 @@ async def test_static_replicas_only_override_names_the_field_the_agent_sent(app)
         r = await http.post(C, json=body)
     assert_error(r, 403, "override_not_tighter")
     assert r.json()["error"]["fields"] == ["replicas"]
+
+
+async def test_static_replicas_and_max_replicas_override_names_both_fields_the_agent_sent(app):
+    pid = await preset(app, STATIC)
+    over = entrypoint({"replicas": 3, "max_replicas": 3}, "agent")
+    body = {"preset_id": pid, "slug": "static-both", "entrypoint": over}
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    assert_error(r, 403, "override_not_tighter")
+    err = r.json()["error"]
+    assert err["fields"] == ["replicas", "max_replicas"]
+    assert "agent or service overrides may only tighten these preset limits" in err["message"]

@@ -6,7 +6,7 @@ null at a level inheriting from the level below. It never mutates its inputs.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple
 
@@ -78,7 +78,8 @@ def _check_tighter(
     fields: dict[str, Any],
     default_quota: int,
     default_resources: Mapping[str, Mapping[str, str]],
-    sent: Collection[str] = (),
+    max_replicas_sent: bool,
+    replicas_sent: bool,
 ) -> None:
     """usage_quota, resources and max_replicas may only be tightened relative to the preset,
     each judged by its effective value (deploy defaults filled in; 403 `override_not_tighter`).
@@ -101,12 +102,16 @@ def _check_tighter(
     ]
     if fields.get("max_replicas", 0) > preset_ceiling(raw):
         # on a static preset `_fields` mirrors replicas into max_replicas: name what was sent
-        looser.append("max_replicas" if "max_replicas" in sent else "replicas")
+        looser += [
+            name
+            for name, was_sent in (("replicas", replicas_sent), ("max_replicas", max_replicas_sent))
+            if was_sent
+        ]
     if looser:
         raise ApiError(
             403,
             "override_not_tighter",
-            "an agent may only tighten these preset limits: " + ", ".join(looser),
+            "agent or service overrides may only tighten these preset limits: " + ", ".join(looser),
             extra={"fields": looser},
         )
 
@@ -191,8 +196,14 @@ def merge(
         if level.writer == "agent":
             _check_privileged(raw, fields)
         if level.writer != "user" and any(f in fields for f in _TIGHTEN):
-            sent = level.overrides.model_dump(exclude_none=True)
-            _check_tighter(base, fields, default_quota, default_resources, sent)
+            _check_tighter(
+                base,
+                fields,
+                default_quota,
+                default_resources,
+                max_replicas_sent=level.overrides.max_replicas is not None,
+                replicas_sent=level.overrides.replicas is not None,
+            )
         if "resources" in fields:
             fields["resources"] = _merged_resources(values.get("resources"), fields["resources"])
         values.update(fields)
