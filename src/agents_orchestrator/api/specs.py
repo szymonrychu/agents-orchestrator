@@ -31,7 +31,8 @@ router = APIRouter(prefix="/agent/v1/specs", tags=["agent"])
 _KEY = r"S-[0-9]+"
 _P = r"[a-z0-9][a-z0-9._/-]{0,119}\.md"
 _ALLOWED = re.compile(
-    rf"/specs(?:|/queue|/queue/[0-9]+/move|/queue/limits|/{_KEY}(?:|/docs|/docs/{_P}|/docs/{_P}/versions"
+    rf"/specs(?:|/queue|/queue/[0-9]+/move|/queue/limits|"
+    rf"/{_KEY}(?:|/docs|/docs/{_P}|/docs/{_P}/versions"
     rf"|/docs/{_P}/section|/comments|/comments/[0-9]+|/comments/[0-9]+/resolve"
     rf"|/plan|/steps|/steps/order|/steps/next|/gate))"
 )
