@@ -775,3 +775,24 @@ async def test_static_preset_sent_replicas_above_sent_max_stays_422(app):
     async with service(app) as http:
         r = await http.post(f"{P}/{pid}/overrides/check", json=body)
     assert_error(r, 422, "overrides_replicas_above_max")
+
+
+@pytest.mark.parametrize(("preset_questions", "origin"), [(None, True), ("chat", False)])
+async def test_chat_entrypoint_sets_questions(app, preset_questions, origin):
+    pid = await preset(app, {"questions": preset_questions} if preset_questions else {})
+    body = {
+        "preset_id": pid,
+        "slug": "room",
+        "entrypoint": {
+            "kind": "chat",
+            "ref": "!room:hs",
+            "overrides": {"questions": "chat"},
+            "written_by": "agent",
+        },
+    }
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    assert r.status_code == 201, r.text
+    assert r.json()["spec"]["questions"] == "chat"
+    expected = {"value": "chat", "origin": "entrypoint:chat:!room:hs"} if origin else None
+    assert (r.json()["overrides"] or {}).get("questions") == expected

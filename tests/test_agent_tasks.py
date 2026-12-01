@@ -30,6 +30,7 @@ from agents_orchestrator.api.app import create_app
 from agents_orchestrator.api.sessions import Cfg, Pool
 from agents_orchestrator.db import sessions as sessions_repo
 from agents_orchestrator.settings import Settings
+from agents_orchestrator.spec import SessionSpec
 
 TB_URL = "http://taskboard.test:9002"
 TB_TOKEN = "tb-" + secrets.token_hex(16)
@@ -560,3 +561,63 @@ async def test_approval_answer_is_never_relayed(monkeypatch, path):
     r = await rig.call("POST", path, json={"items": [{"id": 3, "verdict": "go"}]})
     assert_error(r, 404, "not_found")
     assert rig.upstream.seen == []
+
+
+def chat_rig(monkeypatch: pytest.MonkeyPatch, questions: str | None = "chat") -> Rig:
+    rig = make_rig(monkeypatch)
+    rig.session = dataclasses.replace(rig.session, spec=SessionSpec(questions=questions))
+    assert rig.db is not None
+    rig.db.sessions[rig.session.id] = rig.session
+    return rig
+
+
+ASKS = (
+    ("/agent/v1/tasks/T-1/decisions", {"question": "Which?", "options": [{"label": "A"}]}),
+    ("/agent/v1/tasks/T-1/approvals", {"title": "deploy?"}),
+)
+ANSWERED = {
+    "/agent/v1/tasks/T-1/decisions": {"answer": "A", "answer_ref": "m12"},
+    "/agent/v1/tasks/T-1/approvals": {"verdict": "go", "answer_ref": "m12", "note": "ok"},
+}
+
+
+@pytest.mark.parametrize(
+    "answered", [None, {}, {"answer_ref": "m12"}, {"answer": "A"}, {"verdict": "go"}]
+)
+@pytest.mark.parametrize(("path", "body"), ASKS)
+async def test_chat_session_ask_without_recorded_answer_is_ask_in_chat(
+    monkeypatch, path, body, answered
+):
+    rig = chat_rig(monkeypatch)
+    r = await rig.call("POST", path, json={**body, "answered": answered})
+    assert_error(r, 409, "ask_in_chat")
+    assert r.json()["error"]["message"] == tasks.ASK_IN_CHAT_HINT
+    assert rig.upstream.seen == []
+
+
+@pytest.mark.parametrize(("path", "body"), ASKS)
+async def test_chat_session_ask_with_answered_is_forwarded_unchanged(monkeypatch, path, body):
+    rig = chat_rig(monkeypatch)
+    sent_body = {**body, "answered": ANSWERED[path]}
+    r = await rig.call("POST", path, json=sent_body)
+    assert r.status_code == 200
+    (sent,) = rig.upstream.seen
+    assert json.loads(sent.content) == sent_body
+
+
+@pytest.mark.parametrize("questions", [None, "tasks"])
+@pytest.mark.parametrize(("path", "body"), ASKS)
+async def test_default_session_ask_is_forwarded(monkeypatch, questions, path, body):
+    rig = chat_rig(monkeypatch, questions)
+    r = await rig.call("POST", path, json=body)
+    assert r.status_code == 200
+    assert len(rig.upstream.seen) == 1
+
+
+async def test_chat_session_withdraw_is_forwarded(monkeypatch):
+    rig = chat_rig(monkeypatch)
+    r = await rig.call(
+        "POST", "/agent/v1/tasks/T-1/decisions/4/withdraw", json={"reason": "superseded"}
+    )
+    assert r.status_code == 200
+    assert len(rig.upstream.seen) == 1

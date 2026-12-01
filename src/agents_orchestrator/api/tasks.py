@@ -16,6 +16,11 @@ project scope, `scope.scope_of`: `*` for a superleader, else its project, read l
 unlabelled session gets an empty page without calling the upstream. The upstream status and JSON
 body come back unchanged; a connection error, a timeout or a non-JSON answer is 503
 `taskboard_unavailable`. The relay stores nothing and logs method, path and status only.
+
+A session whose spec has `questions: chat` asks the user in chat (S-181): its POST to
+`/tasks/{key}/decisions` or `/tasks/{key}/approvals` without an `answered` object is 409
+`ask_in_chat` (the message is the hint); with one it is forwarded unchanged, so it records the
+question and the chat answer. Withdraws and every other session are unchanged.
 """
 
 from __future__ import annotations
@@ -65,6 +70,13 @@ _ACKED = re.compile(
     r"|/growth-areas/[^/]+|/directions/[^/]+|/edges|/knowledge/notes"
 )
 _APPROVALS = re.compile(r"/approvals")
+# The ask routes a `questions: chat` session may call only to record an answer given in chat
+# (S-181): decision_ask and plan_questions_ask post to `/decisions`, approval_ask to
+# `/approvals`.
+_ASKS = re.compile(rf"/tasks/{_KEY}/(?:decisions|approvals)")
+ASK_IN_CHAT_HINT = (
+    "ask the user in chat with <chat-send>, then record the question and the answer with answered"
+)
 _SUMMARY = re.compile(r"/projects/summary")
 
 
@@ -88,6 +100,27 @@ def _expand_mine(query: str, labels: list[str]) -> str:
     return urlencode(pairs)
 
 
+def _is_recorded(answered: Any, upstream_path: str) -> bool:
+    """A chat answer counts as recorded with a non-empty answer_ref plus the answer (decisions)
+    or the verdict (approvals)."""
+    if not isinstance(answered, dict) or not answered.get("answer_ref"):
+        return False
+    return bool(answered.get("answer" if upstream_path.endswith("/decisions") else "verdict"))
+
+
+def _refuse_unrecorded_ask(own: Any, method: str, upstream_path: str, body: bytes | None) -> None:
+    """409 `ask_in_chat` for an ask without a recorded `answered` object from a `questions: chat`
+    session; withdraws, reads and every other session pass."""
+    if own.spec.questions != "chat" or method != "POST" or not _ASKS.fullmatch(upstream_path):
+        return
+    try:
+        parsed = json.loads(body or b"")
+    except ValueError:
+        parsed = None
+    if not (isinstance(parsed, dict) and _is_recorded(parsed.get("answered"), upstream_path)):
+        raise ApiError(409, "ask_in_chat", ASK_IN_CHAT_HINT)
+
+
 def _wants_mine(request: Request, upstream_path: str) -> bool:
     query = request.scope.get("query_string", b"").decode("latin-1")
     return (
@@ -107,6 +140,13 @@ _RESPONSES: dict[int | str, dict[str, Any]] = {
     404: {"description": "not_found: the path is not one the relay forwards"},
     413: {"description": "payload_too_large: the body exceeds 256 KiB"},
     503: {"description": "taskboard_unconfigured or taskboard_unavailable"},
+}
+_ASK_RESPONSES: dict[int | str, dict[str, Any]] = {
+    **_RESPONSES,
+    409: {
+        "description": "ask_in_chat: a questions: chat session asked a decision or approval"
+        " without answered"
+    },
 }
 
 
@@ -156,6 +196,7 @@ async def relay(
             return Response(empty, 200, media_type="application/json")
         query = _expand_mine(request.scope.get("query_string", b"").decode("latin-1"), own.labels)
     body = None if request.method == "GET" else await forward_core.capped_body(request)
+    _refuse_unrecorded_ask(own, request.method, upstream_path, body)
     status, content = await forward_core.forward(
         request,
         target,
@@ -228,7 +269,7 @@ async def collection(request: Request, agent: Caller, pool: Pool, settings: Cfg)
 @router.post(
     "/{path:path}",
     summary="Taskboard task, comments, todo and decisions as the caller's session",
-    responses=_RESPONSES,
+    responses=_ASK_RESPONSES,
 )
 @router.put(
     "/{path:path}",

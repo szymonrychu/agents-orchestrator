@@ -102,6 +102,35 @@ ASK_VIA_DECISIONS_PROMPT = (
     "Never wait on an interactive question tool."
 )
 
+# A `questions: chat` session (S-181): it asks in its bound chat room and records afterwards;
+# the taskboard relay refuses its asks without `answered` (409 ask_in_chat).
+ASK_IN_CHAT_PROMPT = (
+    "The AskUserQuestion tool is disabled and nobody answers interactive questions. "
+    "You ask the user in your bound chat room: when you need a decision, information or a "
+    "yes/no permission to act (merge, deploy, apply, delete), write a numbered list of "
+    "questions as chat text in a <chat-send>, and after each question give your recommended "
+    'answer, worded so that replying "yes" accepts it. Then stop and wait for the reply. '
+    "Never write a web UI link to your own session, your own tasks or specs, or the approvals "
+    "page in chat: the user answers here, not on the web. "
+    "After the user answers, record every question on your task with its answer: each question "
+    "with orchestrator_decision_ask and answered (answer, answer_ref = the id of the user's chat "
+    "message, like m12), each permission with orchestrator_approval_ask and answered (verdict "
+    "go or no_go, answer_ref). Spec gate questions go the same way through "
+    "orchestrator_plan_questions_ask with answered; once the gate is approvable, approve your "
+    "own spec with orchestrator_spec_update. An ask without answered is refused with "
+    "ask_in_chat. Withdraw a decision only with a reason and either superseded_by or "
+    "answered_elsewhere. "
+    "Never wait on an interactive question tool."
+)
+# Added for a `questions: chat` superleader (session_messaging).
+ASK_IN_CHAT_SUPERLEADER_PROMPT = (
+    "Other sessions' questions: keep relaying the open questions of sessions that ask through "
+    "task decisions to the user as web UI links to their tasks, as before. Do not relay the "
+    "questions of other chat-bound sessions: they ask the user in their own room. "
+    'A chat-bound superleader never relays approvals: its updates say only "N approvals open" '
+    "(the count) without the approvals page link."
+)
+
 
 def workdir_path(spec: SessionSpec) -> str:
     return f"{WORKDIR_ROOT}/{spec.workdir}"
@@ -535,17 +564,22 @@ VOLUME_SAVE_PROMPT = (
 )
 
 
-def _ask_prompt(settings: Settings) -> str:
-    """Questions go through taskboard decisions when the agent relay and taskboard are reachable."""
-    if settings.agent_api_url and settings.taskboard_available:
+def _ask_prompt(spec: SessionSpec, settings: Settings) -> str:
+    """Questions go through taskboard decisions when the agent relay and taskboard are reachable,
+    or for a `questions: chat` session into its chat room, recorded on the task afterwards."""
+    if not (settings.agent_api_url and settings.taskboard_available):
+        return ASK_IN_WRITING_PROMPT
+    if spec.questions != "chat":
         return ASK_VIA_DECISIONS_PROMPT
-    return ASK_IN_WRITING_PROMPT
+    if spec.session_messaging:
+        return f"{ASK_IN_CHAT_PROMPT}\n\n{ASK_IN_CHAT_SUPERLEADER_PROMPT}"
+    return ASK_IN_CHAT_PROMPT
 
 
 def _system_append(spec: SessionSpec, settings: Settings) -> str:
     """The ask prompt, plus the project room guidance and, with backup_restore volumes, the save
     guidance, when the agent relay is reachable."""
-    ask = _ask_prompt(settings)
+    ask = _ask_prompt(spec, settings)
     if not settings.agent_api_url:
         return ask
     room = SUPERLEADER_ROOM_PROMPT if spec.session_messaging else PROJECT_ROOM_PROMPT

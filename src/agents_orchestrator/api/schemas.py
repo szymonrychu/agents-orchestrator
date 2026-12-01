@@ -55,7 +55,8 @@ class SessionOverrides(BaseModel):
     after the resulting prompt with a blank line. `usage_quota` replaces the preset's object whole
     (an empty one inherits; a final `seven_day_soft_pct` the default hard limit has overtaken is
     dropped). `resources` sets per key only the cpu and memory entries
-    it gives and keeps the rest; a request above a limit it lowers is clamped down to that limit."""
+    it gives and keeps the rest; a request above a limit it lowers is clamped down to that limit.
+    `questions` sets where the session asks the user (S-181, a chat room binding sets "chat")."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -67,6 +68,7 @@ class SessionOverrides(BaseModel):
     effort: str | None = Field(default=None, min_length=1, max_length=50)
     usage_quota: UsageQuota | None = None
     resources: ResourcesOverride | None = None
+    questions: Literal["tasks", "chat"] | None = None
 
 
 class OverrideOrigin(BaseModel):

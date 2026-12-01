@@ -483,6 +483,32 @@ def test_system_append_asks_via_decisions_with_taskboard():
     assert "numbered list" not in text
 
 
+DECIDING = {
+    "agent_api_url": "http://orch/agent",
+    "taskboard_url": "http://tb",
+    "taskboard_token": "t",
+}
+
+
+@pytest.mark.parametrize("superleader", [False, True])
+def test_system_append_of_a_chat_session_asks_in_chat(superleader):
+    session = make_session(questions="chat", session_messaging=superleader or None)
+    cfg = config_of(render.render_session(session, make_settings(**DECIDING), TOKENS))
+    text = cfg["prompts"]["system_append"]
+    assert text.startswith(render.ASK_IN_CHAT_PROMPT)
+    assert render.ASK_VIA_DECISIONS_PROMPT not in text
+    assert (render.ASK_IN_CHAT_SUPERLEADER_PROMPT in text) is superleader
+    if superleader:
+        assert "never relays approvals" in text
+        assert "N approvals open" in text
+
+
+def test_system_append_of_a_tasks_session_asks_via_decisions():
+    session = make_session(questions="tasks")
+    cfg = config_of(render.render_session(session, make_settings(**DECIDING), TOKENS))
+    assert cfg["prompts"]["system_append"].startswith(render.ASK_VIA_DECISIONS_PROMPT)
+
+
 def test_shutdown_below_grace_and_resources():
     objs = render.render_session(
         make_session(resources={"limits": {"cpu": "1"}}),

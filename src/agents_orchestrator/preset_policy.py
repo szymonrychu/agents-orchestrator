@@ -69,6 +69,7 @@ NON_SECURITY: frozenset[str] = frozenset(
         "max_attempts",
         "auto_compact_pct",
         "handoff_profile",
+        "questions",
         "autoclose_after_seconds",
         "reuse_running_agent",
         "usage_quota",
