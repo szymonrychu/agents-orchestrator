@@ -14329,7 +14329,7 @@
             "description": "Successful Response"
           },
           "403": {
-            "description": "not_superleader: the caller is not a superleader; not_leader: the caller is a member pod, not its session's leader; not_manageable: the target is not superleader_manageable (needs the user's approval); override_not_tighter: an agent or service writer's overrides loosen the preset's usage_quota, resources or replica ceiling; privileged_target: an agent writer's overrides give a privileged preset another start prompt"
+            "description": "not_superleader: the caller is not a superleader; not_leader: the caller is a member pod, not its session's leader; not_manageable: the target is not superleader_manageable (needs the user's approval); override_not_tighter: an agent writer's overrides loosen the preset's usage_quota, resources or replica ceiling; privileged_target: an agent writer's overrides give a privileged preset another start prompt"
           },
           "404": {
             "description": "not_found: no preset has that id"

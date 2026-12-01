@@ -574,21 +574,20 @@ PRESET_MIGRATION_PENDING = (
     "preset_migration_pending: the preset still carries the removed `backup` entries and the "
     "volume migration has not moved them yet"
 )
-PRESET_NOT_FOUND = "not_found: no preset has that id"
-CREATE_403: dict[int | str, Any] = {
+CREATE_403: dict[str, str] = {
     "description": OVERRIDE_NOT_TIGHTER.format(writer="an agent or service writer's")
     + "; "
     + PRIVILEGED_TARGET.format(writer="an agent writer's")
 }
-CREATE_404: dict[int | str, Any] = {"description": PRESET_NOT_FOUND}
-CREATE_409: dict[int | str, Any] = {
+CREATE_404: dict[str, str] = {"description": "not_found: no preset has that id"}
+CREATE_409: dict[str, str] = {
     "description": PRESET_MIGRATION_PENDING
     + "; conflict: the preset changed or moved to another project meanwhile, or the slug is "
     "taken or could not be generated; session_limit: the session limit is reached; "
     "credential_expiring: the Claude credential is inside its refuse margin; usage_quota: a "
     "usage window is over the quota; usage_soft_quota: the weekly soft limit is reached"
 }
-CREATE_503: dict[int | str, Any] = {
+CREATE_503: dict[str, str] = {
     "description": "vault_unavailable: the preset has vault references and agents-vault cannot "
     "answer or is not configured"
 }

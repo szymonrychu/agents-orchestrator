@@ -760,7 +760,9 @@ async def withdraw_handover(
         403: {
             "description": WRITE_FORBIDDEN["description"]
             + "; "
-            + sessions_api.CREATE_403["description"]
+            + sessions_api.OVERRIDE_NOT_TIGHTER.format(writer="an agent writer's")
+            + "; "
+            + sessions_api.PRIVILEGED_TARGET.format(writer="an agent writer's")
         },
     },
 )
