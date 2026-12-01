@@ -786,7 +786,7 @@ async def check_overrides(
     if preset is None:
         raise not_found("preset")
     level = overrides_api.Level(overrides_api.ENTRYPOINT, body.overrides, body.written_by)
-    await preset_spec(preset, settings, [level])
+    await preset_spec(preset, settings, [level], quiet=True)
     return Response(status_code=204)
 
 

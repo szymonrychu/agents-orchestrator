@@ -201,25 +201,33 @@ async def test_agent_resources_judged_against_the_default_where_the_preset_has_n
         assert r.status_code == 201, r.text
 
 
-@pytest.mark.parametrize(
-    ("limits", "status", "fields"),
-    [
-        ({"memory": "4Gi"}, 403, ["resources.limits.memory"]),
-        ({"cpu": "4", "memory": "1Gi"}, 403, ["resources.limits.cpu"]),
-        ({"cpu": "1"}, 201, None),
-    ],
-)
-async def test_agent_loosening_one_key_of_a_two_key_preset_is_refused(app, limits, status, fields):
-    pid = await preset(app, {"resources": {"limits": {"cpu": "2", "memory": "2Gi"}}})
+ONE_KEY_PRESET = {"resources": {"limits": {"cpu": "2", "memory": "2Gi"}}}
+
+
+async def one_key(app, limits):
+    pid = await preset(app, ONE_KEY_PRESET)
     over = {"resources": {"limits": limits}}
     body = {"preset_id": pid, "slug": "res-one", "entrypoint": entrypoint(over, "agent")}
     async with service(app) as http:
-        r = await http.post(C, json=body)
-    if status == 403:
-        assert_error(r, 403, "override_not_tighter")
-        assert r.json()["error"]["fields"] == fields
-    else:
-        assert r.status_code == 201, r.text
+        return await http.post(C, json=body)
+
+
+@pytest.mark.parametrize(
+    ("limits", "fields"),
+    [
+        ({"memory": "4Gi"}, ["resources.limits.memory"]),
+        ({"cpu": "4", "memory": "1Gi"}, ["resources.limits.cpu"]),
+    ],
+)
+async def test_agent_loosening_one_key_of_a_two_key_preset_is_refused(app, limits, fields):
+    r = await one_key(app, limits)
+    assert_error(r, 403, "override_not_tighter")
+    assert r.json()["error"]["fields"] == fields
+
+
+async def test_agent_tightening_one_key_of_a_two_key_preset_is_accepted(app):
+    r = await one_key(app, {"cpu": "1"})
+    assert r.status_code == 201, r.text
 
 
 @pytest.mark.parametrize(("port", "status"), [("service", 403), ("main", 201)])
@@ -516,6 +524,25 @@ async def test_an_override_quota_left_empty_by_the_soft_drop_inherits_the_preset
     quota = {k: v for k, v in r.json()["spec"]["usage_quota"].items() if v is not None}
     assert quota == {"five_hour_pct": 40}
     assert r.json()["overrides"] is None
+
+
+@pytest.mark.parametrize(
+    ("entry", "manual", "kept"),
+    [
+        (None, {}, 50),
+        (None, {"five_hour_pct": None, "seven_day_pct": None}, 50),
+        ({"five_hour_pct": 40}, {}, 40),
+    ],
+)
+async def test_an_empty_manual_quota_inherits_like_an_absent_one(app, entry, manual, kept):
+    pid = await preset(app, {"usage_quota": {"five_hour_pct": 50}})
+    body = {"preset_id": pid, "slug": "empty-q", "overrides": {"usage_quota": manual}}
+    if entry is not None:
+        body["entrypoint"] = entrypoint({"usage_quota": entry})
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    assert r.status_code == 201, r.text
+    assert r.json()["spec"]["usage_quota"]["five_hour_pct"] == kept
 
 
 @pytest.mark.parametrize(

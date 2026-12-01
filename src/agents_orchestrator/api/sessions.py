@@ -672,6 +672,8 @@ async def preset_spec(
     preset: presets.Preset,
     settings: Settings,
     levels: list[overrides_api.Level],
+    *,
+    quiet: bool = False,
 ) -> tuple[SessionSpec, dict[str, dict[str, Any]]]:
     """The session spec a create from `preset` gets with these override levels, checked against
     the current settings, and the value and origin of each overridden field (`overrides.merge`). An
@@ -693,6 +695,7 @@ async def preset_spec(
         default_quota=settings.usage_quota_default,
         default_resources=settings.default_resources(),
         preset_name=preset.name,
+        quiet=quiet,
     )
     try:
         spec = await run_in_threadpool(check_spec, SessionSpec.model_validate(raw), settings)
