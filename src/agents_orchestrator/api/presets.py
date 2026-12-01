@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from agents_orchestrator.api import overrides as overrides_api
 from agents_orchestrator.api import schemas, vault_client
+from agents_orchestrator.api import sessions as sessions_api
 from agents_orchestrator.api.errors import ApiError, not_found, project_error
 from agents_orchestrator.api.sessions import Cfg, Pool, check_spec, hold_project, preset_spec
 from agents_orchestrator.api.spec_edit import (
@@ -763,14 +764,12 @@ async def get_preset(preset_id: uuid.UUID, pool: Pool) -> schemas.PresetView:
     response_model=None,
     responses={
         403: {
-            "description": "privileged_target: refused for an agent writer; "
-            "override_not_tighter: refused for an agent writer"
+            "description": sessions_api.OVERRIDE_NOT_TIGHTER.format(writer="an agent writer's")
+            + "; "
+            + sessions_api.PRIVILEGED_TARGET.format(writer="an agent writer's")
         },
-        404: {"description": "not_found: no such preset"},
-        409: {
-            "description": "preset_migration_pending: the preset still carries the removed "
-            "`backup` entries and the volume migration has not moved them yet"
-        },
+        404: sessions_api.CREATE_404,
+        409: {"description": sessions_api.PRESET_MIGRATION_PENDING},
         422: {
             "description": "override_field_not_allowed, overrides_replicas_above_max, "
             "overrides_static_replicas, invalid_request: the create would refuse these "

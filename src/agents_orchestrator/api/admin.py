@@ -756,17 +756,11 @@ async def withdraw_handover(
     status_code=201,
     response_model=schemas.WriteAck,
     responses={
+        **sessions_api.CREATE_RESPONSES,
         403: {
             "description": WRITE_FORBIDDEN["description"]
-            + "; override_not_tighter: the overrides loosen the preset's usage_quota, resources "
-            "or replica ceiling; privileged_target: the overrides give a privileged preset "
-            "another start prompt"
-        },
-        404: {"description": "not_found: no preset has that id"},
-        409: {
-            "description": "preset_migration_pending: the preset still carries the removed "
-            "`backup` entries and the volume migration has not moved them yet; conflict: the "
-            "preset changed or moved to another project meanwhile, or the slug is taken"
+            + "; "
+            + sessions_api.CREATE_403["description"]
         },
     },
 )

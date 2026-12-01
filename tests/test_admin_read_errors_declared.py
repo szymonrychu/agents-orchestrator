@@ -22,6 +22,7 @@ DECLARED: dict[tuple[str, str], set[int]] = {
     ("GET", f"{S}/commands"): {403, 404},
     ("PUT", f"{S}/labels"): {403, 404},
     ("POST", f"{S}/scale"): {403, 404, 409},
+    ("POST", f"{ADMIN_PREFIX}/sessions"): {403, 404, 409, 503},
     ("POST", f"{S}/locks/reassign"): {400, 403, 404},
     ("DELETE", f"{S}/messages/{{message_id}}"): {403, 404, 409},
     ("PATCH", f"{ADMIN_PREFIX}/presets/{{ref}}"): {403, 404, 409},

@@ -561,22 +561,50 @@ async def _queue_start_prompt(conn, session: repo.Session) -> None:
         )
 
 
+# What `create` raises, described once for every route that calls it (main POST /sessions, admin
+# POST /sessions; the overrides check route reuses the pieces it really raises).
+OVERRIDE_NOT_TIGHTER = (
+    "override_not_tighter: {writer} overrides loosen the preset's usage_quota, resources or "
+    "replica ceiling"
+)
+PRIVILEGED_TARGET = (
+    "privileged_target: {writer} overrides give a privileged preset another start prompt"
+)
+PRESET_MIGRATION_PENDING = (
+    "preset_migration_pending: the preset still carries the removed `backup` entries and the "
+    "volume migration has not moved them yet"
+)
+PRESET_NOT_FOUND = "not_found: no preset has that id"
+CREATE_403: dict[int | str, Any] = {
+    "description": OVERRIDE_NOT_TIGHTER.format(writer="an agent or service writer's")
+    + "; "
+    + PRIVILEGED_TARGET.format(writer="an agent writer's")
+}
+CREATE_404: dict[int | str, Any] = {"description": PRESET_NOT_FOUND}
+CREATE_409: dict[int | str, Any] = {
+    "description": PRESET_MIGRATION_PENDING
+    + "; conflict: the preset changed or moved to another project meanwhile, or the slug is "
+    "taken or could not be generated; session_limit: the session limit is reached; "
+    "credential_expiring: the Claude credential is inside its refuse margin; usage_quota: a "
+    "usage window is over the quota; usage_soft_quota: the weekly soft limit is reached"
+}
+CREATE_503: dict[int | str, Any] = {
+    "description": "vault_unavailable: the preset has vault references and agents-vault cannot "
+    "answer or is not configured"
+}
+CREATE_RESPONSES: dict[int | str, dict[str, Any]] = {
+    403: CREATE_403,
+    404: CREATE_404,
+    409: CREATE_409,
+    503: CREATE_503,
+}
+
+
 @router.post(
     "/sessions",
     status_code=201,
     response_model=schemas.SessionView,
-    responses={
-        403: {
-            "description": "override_not_tighter: an agent or service writer's overrides "
-            "loosen the preset's usage_quota, resources or replica ceiling; "
-            "privileged_target: an agent writer's overrides give a privileged preset "
-            "another start prompt"
-        },
-        409: {
-            "description": "preset_migration_pending: the preset still carries the removed "
-            "`backup` entries and the volume migration has not moved them yet"
-        },
-    },
+    responses=CREATE_RESPONSES,
 )
 async def create_session(
     body: schemas.CreateSession,

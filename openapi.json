@@ -14329,13 +14329,13 @@
             "description": "Successful Response"
           },
           "403": {
-            "description": "not_superleader: the caller is not a superleader; not_leader: the caller is a member pod, not its session's leader; not_manageable: the target is not superleader_manageable (needs the user's approval); override_not_tighter: the overrides loosen the preset's usage_quota, resources or replica ceiling; privileged_target: the overrides give a privileged preset another start prompt"
+            "description": "not_superleader: the caller is not a superleader; not_leader: the caller is a member pod, not its session's leader; not_manageable: the target is not superleader_manageable (needs the user's approval); override_not_tighter: an agent or service writer's overrides loosen the preset's usage_quota, resources or replica ceiling; privileged_target: an agent writer's overrides give a privileged preset another start prompt"
           },
           "404": {
             "description": "not_found: no preset has that id"
           },
           "409": {
-            "description": "preset_migration_pending: the preset still carries the removed `backup` entries and the volume migration has not moved them yet; conflict: the preset changed or moved to another project meanwhile, or the slug is taken"
+            "description": "preset_migration_pending: the preset still carries the removed `backup` entries and the volume migration has not moved them yet; conflict: the preset changed or moved to another project meanwhile, or the slug is taken or could not be generated; session_limit: the session limit is reached; credential_expiring: the Claude credential is inside its refuse margin; usage_quota: a usage window is over the quota; usage_soft_quota: the weekly soft limit is reached"
           },
           "422": {
             "content": {
@@ -14346,6 +14346,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "vault_unavailable: the preset has vault references and agents-vault cannot answer or is not configured"
           }
         },
         "summary": "Create Session",
@@ -22947,10 +22950,10 @@
             "description": "Successful Response"
           },
           "403": {
-            "description": "privileged_target: refused for an agent writer; override_not_tighter: refused for an agent writer"
+            "description": "override_not_tighter: an agent writer's overrides loosen the preset's usage_quota, resources or replica ceiling; privileged_target: an agent writer's overrides give a privileged preset another start prompt"
           },
           "404": {
-            "description": "not_found: no such preset"
+            "description": "not_found: no preset has that id"
           },
           "409": {
             "description": "preset_migration_pending: the preset still carries the removed `backup` entries and the volume migration has not moved them yet"
@@ -23502,8 +23505,11 @@
           "403": {
             "description": "override_not_tighter: an agent or service writer's overrides loosen the preset's usage_quota, resources or replica ceiling; privileged_target: an agent writer's overrides give a privileged preset another start prompt"
           },
+          "404": {
+            "description": "not_found: no preset has that id"
+          },
           "409": {
-            "description": "preset_migration_pending: the preset still carries the removed `backup` entries and the volume migration has not moved them yet"
+            "description": "preset_migration_pending: the preset still carries the removed `backup` entries and the volume migration has not moved them yet; conflict: the preset changed or moved to another project meanwhile, or the slug is taken or could not be generated; session_limit: the session limit is reached; credential_expiring: the Claude credential is inside its refuse margin; usage_quota: a usage window is over the quota; usage_soft_quota: the weekly soft limit is reached"
           },
           "422": {
             "content": {
@@ -23514,6 +23520,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "vault_unavailable: the preset has vault references and agents-vault cannot answer or is not configured"
           }
         },
         "summary": "Create Session"

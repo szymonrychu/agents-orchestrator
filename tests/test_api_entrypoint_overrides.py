@@ -748,26 +748,23 @@ async def test_overtaken_soft_limit_from_an_override_is_logged_with_its_level(po
         ({"replicas": 1, "max_replicas": 2}, {"replicas": 1, "max_replicas": 5}, ["max_replicas"]),
     ],
 )
+@pytest.mark.parametrize("route", ["create", "check"])
 async def test_override_not_tighter_names_the_sent_fields_looser_than_the_ceiling(
-    app, spec, overrides, fields
+    app, spec, overrides, fields, route
 ):
     pid = await preset(app, spec)
-    body = {"preset_id": pid, "slug": "names", "entrypoint": entrypoint(overrides, "agent")}
     async with service(app) as http:
-        r = await http.post(C, json=body)
+        if route == "create":
+            body = {"preset_id": pid, "slug": "names", "entrypoint": entrypoint(overrides, "agent")}
+            r = await http.post(C, json=body)
+        else:
+            r = await http.post(
+                f"{P}/{pid}/overrides/check", json={"overrides": overrides, "written_by": "agent"}
+            )
     assert_error(r, 403, "override_not_tighter")
     err = r.json()["error"]
     assert err["fields"] == fields
     assert "agent or service overrides may only tighten these preset limits" in err["message"]
-
-
-async def test_check_route_names_replicas_for_a_static_preset_above_the_ceiling(app):
-    pid = await preset(app, STATIC)
-    body = {"overrides": {"replicas": 3}, "written_by": "agent"}
-    async with service(app) as http:
-        r = await http.post(f"{P}/{pid}/overrides/check", json=body)
-    assert_error(r, 403, "override_not_tighter")
-    assert r.json()["error"]["fields"] == ["replicas"]
 
 
 async def test_static_preset_sent_replicas_above_sent_max_stays_422(app):
