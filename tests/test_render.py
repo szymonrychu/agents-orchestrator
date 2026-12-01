@@ -498,6 +498,9 @@ def test_system_append_of_a_chat_session_asks_in_chat(superleader):
     assert text.startswith(render.ASK_IN_CHAT_PROMPT)
     assert render.ASK_VIA_DECISIONS_PROMPT not in text
     assert (render.ASK_IN_CHAT_SUPERLEADER_PROMPT in text) is superleader
+    if superleader:
+        assert "never relays approvals" in text
+        assert "N approvals open" in text
 
 
 def test_system_append_of_a_tasks_session_asks_via_decisions():

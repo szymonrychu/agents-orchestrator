@@ -581,10 +581,15 @@ ANSWERED = {
 }
 
 
+@pytest.mark.parametrize(
+    "answered", [None, {}, {"answer_ref": "m12"}, {"answer": "A"}, {"verdict": "go"}]
+)
 @pytest.mark.parametrize(("path", "body"), ASKS)
-async def test_chat_session_ask_without_answered_is_ask_in_chat(monkeypatch, path, body):
+async def test_chat_session_ask_without_recorded_answer_is_ask_in_chat(
+    monkeypatch, path, body, answered
+):
     rig = chat_rig(monkeypatch)
-    r = await rig.call("POST", path, json=body)
+    r = await rig.call("POST", path, json={**body, "answered": answered})
     assert_error(r, 409, "ask_in_chat")
     assert r.json()["error"]["message"] == tasks.ASK_IN_CHAT_HINT
     assert rig.upstream.seen == []

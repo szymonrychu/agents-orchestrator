@@ -100,8 +100,16 @@ def _expand_mine(query: str, labels: list[str]) -> str:
     return urlencode(pairs)
 
 
+def _is_recorded(answered: Any, upstream_path: str) -> bool:
+    """A chat answer counts as recorded with a non-empty answer_ref plus the answer (decisions)
+    or the verdict (approvals)."""
+    if not isinstance(answered, dict) or not answered.get("answer_ref"):
+        return False
+    return bool(answered.get("answer" if upstream_path.endswith("/decisions") else "verdict"))
+
+
 def _refuse_unrecorded_ask(own: Any, method: str, upstream_path: str, body: bytes | None) -> None:
-    """409 `ask_in_chat` for an ask without an `answered` object from a `questions: chat`
+    """409 `ask_in_chat` for an ask without a recorded `answered` object from a `questions: chat`
     session; withdraws, reads and every other session pass."""
     if own.spec.questions != "chat" or method != "POST" or not _ASKS.fullmatch(upstream_path):
         return
@@ -109,7 +117,7 @@ def _refuse_unrecorded_ask(own: Any, method: str, upstream_path: str, body: byte
         parsed = json.loads(body or b"")
     except ValueError:
         parsed = None
-    if not (isinstance(parsed, dict) and isinstance(parsed.get("answered"), dict)):
+    if not (isinstance(parsed, dict) and _is_recorded(parsed.get("answered"), upstream_path)):
         raise ApiError(409, "ask_in_chat", ASK_IN_CHAT_HINT)
 
 

@@ -126,7 +126,9 @@ ASK_IN_CHAT_PROMPT = (
 ASK_IN_CHAT_SUPERLEADER_PROMPT = (
     "Other sessions' questions: keep relaying the open questions of sessions that ask through "
     "task decisions to the user as web UI links to their tasks, as before. Do not relay the "
-    "questions of other chat-bound sessions: they ask the user in their own room."
+    "questions of other chat-bound sessions: they ask the user in their own room. "
+    'A chat-bound superleader never relays approvals: its updates say only "N approvals open" '
+    "(the count) without the approvals page link."
 )
 
 
