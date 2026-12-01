@@ -1,11 +1,12 @@
 """Small taskboard calls of the orchestrator itself: open decisions of a session (the generated
 leader state), owner notice tasks (runaway park, credential expiry, context-pressure escalation),
-a session's claimed task and a comment on it.
+a session's claimed task and a comment on it, and whether a task or spec carries a question the
+session asked (the chat link guard).
 
 Short, best-effort calls with the same identity headers the taskboard relay sends. Only
-`claimed_task` raises (`TaskboardUnavailable`), so an outage is never read as "no task"; the
-others give `None` or False and the caller falls back or retries. Log lines carry the status
-only, never the token or a body.
+`claimed_task`, `claimed_tasks` and `asked_on` raise (`TaskboardUnavailable`), so an outage is
+never read as "no task"; the others give `None` or False and the caller falls back or retries.
+Log lines carry the status only, never the token or a body.
 """
 
 from __future__ import annotations
@@ -244,6 +245,45 @@ async def post_notice(
         log.warning("taskboard credential notice: status %s", response.status_code)
         return False
     return True
+
+
+async def asked_on(
+    settings: Settings,
+    session_id: uuid.UUID,
+    slug: str,
+    projects: str,
+    kind: str,
+    key: str,
+    *,
+    http: httpx.AsyncClient,
+) -> bool:
+    """True when task `key` (`kind` "tasks") or any task of spec `key` (`kind` "specs") carries
+    a decision or approval asked by `session_id`; False for an unknown key. Raises
+    `TaskboardUnavailable` when it cannot be read."""
+    if not settings.taskboard_available:
+        raise TaskboardUnavailable("not configured")
+    base = settings.taskboard_url.rstrip("/") + UPSTREAM_PREFIX + "/tasks"
+    if kind == "tasks":
+        url, params = f"{base}/{key}", {"events_limit": "0", "comments_limit": "0"}
+    else:
+        url = base
+        params = {"spec": key, "session": str(session_id), "status": "all", "limit": "200"}
+    headers = _session_headers(settings, session_id, slug, projects)
+    try:
+        response = await http.get(url, params=params, headers=headers, timeout=TIMEOUT_SECONDS)
+        if response.status_code == 404:
+            return False
+        if not response.is_success:
+            raise TaskboardUnavailable(f"status {response.status_code}")
+        body = response.json()
+        tasks = [body] if kind == "tasks" else body["items"]
+        return any(
+            d.get("asking_session") == str(session_id)
+            for task in tasks
+            for d in task.get("decisions") or []
+        )
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise TaskboardUnavailable(type(exc).__name__) from None
 
 
 def _open_decisions(body: dict[str, Any], session: str) -> list[OpenDecision]:
