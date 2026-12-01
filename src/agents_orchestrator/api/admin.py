@@ -750,7 +750,19 @@ async def withdraw_handover(
     return schemas.Withdrawn(withdrawn=withdrawn)
 
 
-@router.post("/sessions", status_code=201, response_model=schemas.WriteAck)
+@router.post(
+    "/sessions",
+    status_code=201,
+    response_model=schemas.WriteAck,
+    responses={
+        403: {
+            "description": "not_manageable: the preset is not superleader_manageable; "
+            "override_not_tighter: the overrides loosen the preset's usage_quota, resources "
+            "or replica ceiling; privileged_target: the overrides give a privileged preset "
+            "another start prompt"
+        }
+    },
+)
 async def create_session(
     body: schemas.CreateSession, request: Request, pool: Pool, settings: Cfg, usage: Usage
 ) -> schemas.WriteAck:

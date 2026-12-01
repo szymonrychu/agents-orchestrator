@@ -568,7 +568,9 @@ async def _queue_start_prompt(conn, session: repo.Session) -> None:
     responses={
         403: {
             "description": "override_not_tighter: an agent or service writer's overrides "
-            "loosen the preset's usage_quota, resources or replica ceiling"
+            "loosen the preset's usage_quota, resources or replica ceiling; "
+            "privileged_target: an agent writer's overrides give a privileged preset "
+            "another start prompt"
         },
         409: {
             "description": "preset_migration_pending: the preset still carries the removed "

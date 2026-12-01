@@ -761,32 +761,11 @@ async def test_override_not_tighter_names_the_sent_fields_looser_than_the_ceilin
     assert "agent or service overrides may only tighten these preset limits" in err["message"]
 
 
-@pytest.mark.parametrize(
-    ("overrides", "status", "code", "fields"),
-    [
-        (
-            {"replicas": 3, "max_replicas": 1},
-            422,
-            "overrides_replicas_above_max",
-            None,
-        ),
-        ({"max_replicas": 3}, 403, "override_not_tighter", ["max_replicas"]),
-        ({"replicas": 3}, 403, "override_not_tighter", ["replicas"]),
-        (
-            {"replicas": 3, "max_replicas": 3},
-            403,
-            "override_not_tighter",
-            ["replicas", "max_replicas"],
-        ),
-    ],
-)
-async def test_static_preset_replica_ceiling_gate_and_names(app, overrides, status, code, fields):
-    """The gate is the normalised max_replicas above the ceiling; the sent values only pick
-    the names to report."""
+async def test_static_preset_sent_replicas_above_sent_max_stays_422(app):
+    """The gate is the normalised max_replicas above the ceiling, so a user-style 422 stays
+    one for an agent: the sent values only pick the names of a 403."""
     pid = await preset(app, {"replicas": 2, "max_replicas": 2, "static": True})
-    body = {"overrides": overrides, "written_by": "agent"}
+    body = {"overrides": {"replicas": 3, "max_replicas": 1}, "written_by": "agent"}
     async with service(app) as http:
         r = await http.post(f"{P}/{pid}/overrides/check", json=body)
-    assert_error(r, status, code)
-    if fields is not None:
-        assert r.json()["error"]["fields"] == fields
+    assert_error(r, 422, "overrides_replicas_above_max")

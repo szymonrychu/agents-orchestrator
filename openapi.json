@@ -14328,6 +14328,9 @@
             },
             "description": "Successful Response"
           },
+          "403": {
+            "description": "not_manageable: the preset is not superleader_manageable; override_not_tighter: the overrides loosen the preset's usage_quota, resources or replica ceiling; privileged_target: the overrides give a privileged preset another start prompt"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -22938,7 +22941,7 @@
             "description": "Successful Response"
           },
           "403": {
-            "description": "privileged_target: refused for an agent writer; override_not_tighter: refused for an agent or service writer"
+            "description": "privileged_target: refused for an agent writer; override_not_tighter: refused for an agent writer"
           },
           "404": {
             "description": "not_found: no such preset"
@@ -23491,7 +23494,7 @@
             "description": "Successful Response"
           },
           "403": {
-            "description": "override_not_tighter: an agent or service writer's overrides loosen the preset's usage_quota, resources or replica ceiling"
+            "description": "override_not_tighter: an agent or service writer's overrides loosen the preset's usage_quota, resources or replica ceiling; privileged_target: an agent writer's overrides give a privileged preset another start prompt"
           },
           "409": {
             "description": "preset_migration_pending: the preset still carries the removed `backup` entries and the volume migration has not moved them yet"

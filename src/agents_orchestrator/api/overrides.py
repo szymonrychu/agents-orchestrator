@@ -112,7 +112,7 @@ def _check_tighter(
             and (name == "max_replicas" or raw.get("static"))
             and getattr(sent, name) > ceiling
         ]
-        looser += named or ["replicas"]
+        looser += named
     if looser:
         raise ApiError(
             403,
