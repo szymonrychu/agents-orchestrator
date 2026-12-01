@@ -6,8 +6,9 @@ request carries the taskboard bearer, `X-Orch-Session`, `X-Orch-Slug` and `X-Orc
 body is capped at 256 KiB (413 `payload_too_large`) and the upstream status and JSON body come back
 unchanged. The allowlist is the spec, its documents, versions and sections, its comments with
 resolve, its plan, steps (order, next) and gate, and the start queue (`/specs/queue`, and
-`/specs/queue/{id}/move` for a superleader only: anyone else, a superleader's member pod
-included, is 403 `superleader_required` without an upstream call, decision 922).
+`/specs/queue/{id}/move` and `PATCH /specs/queue/limits` for a superleader only: anyone else, a
+superleader's member pod included, is 403 `superleader_required` without an upstream call,
+decision 922).
 Accept, dismiss and queue removal are user-only and are not relayed, DELETE does not exist here,
 and a path with `..`, `.` or empty segments is refused: all are 404
 `not_found` without an upstream call. `labels=mine` is not expanded.
@@ -30,22 +31,24 @@ router = APIRouter(prefix="/agent/v1/specs", tags=["agent"])
 _KEY = r"S-[0-9]+"
 _P = r"[a-z0-9][a-z0-9._/-]{0,119}\.md"
 _ALLOWED = re.compile(
-    rf"/specs(?:|/queue|/queue/[0-9]+/move|/{_KEY}(?:|/docs|/docs/{_P}|/docs/{_P}/versions"
+    rf"/specs(?:|/queue|/queue/[0-9]+/move|/queue/limits|/{_KEY}(?:|/docs|/docs/{_P}|/docs/{_P}/versions"
     rf"|/docs/{_P}/section|/comments|/comments/[0-9]+|/comments/[0-9]+/resolve"
     rf"|/plan|/steps|/steps/order|/steps/next|/gate))"
 )
-_QUEUE_MOVE = re.compile(r"/queue/[0-9]+/move")
+_SUPERLEADER_ONLY = re.compile(r"/queue/[0-9]+/move|/queue/limits")
 
 
 async def _relay(request: Request, agent: Caller, pool: Pool, settings: Cfg, path: str) -> Response:
     if ".." in path or any(seg in ("", ".") for seg in path.split("/")[1:]):
         raise ApiError(404, "not_found", "no such taskboard path")
-    if _QUEUE_MOVE.fullmatch(path):
+    if _SUPERLEADER_ONLY.fullmatch(path):
         async with pool.connection() as conn:
             session = await sessions_repo.get(conn, agent.session_id)
             assert session is not None
             if not await is_superleader(conn, agent, session):
-                raise ApiError(403, "superleader_required", "the queue move needs a superleader")
+                raise ApiError(
+                    403, "superleader_required", "the queue move and limits need a superleader"
+                )
     return await relay(
         request,
         agent,

@@ -298,3 +298,47 @@ async def test_leader_archives_spec_of_p(pool, dsn, path, upstream, patch):
     assert (sent.method, sent.url.path) == ("PATCH", upstream)
     assert json.loads(sent.content) == patch
     assert sent.headers["x-orch-projects"] == "default,b"
+
+
+@pytest.mark.parametrize(
+    ("caller", "status"),
+    [("member", 403), ("leader", 403), ("superleader_member", 403), ("superleader", 200)],
+)
+async def test_spec_queue_limits_relay_superleader_only(pool, dsn, caller, status):
+    """The queue limits PATCH reaches the taskboard only for a superleader; anyone else is 403
+    superleader_required and nothing is forwarded."""
+    seen: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"project": "a", "enabled": True})
+
+    settings = make_settings(dsn).model_copy(
+        update={"taskboard_url": "http://taskboard.test:9002", "taskboard_token": TB_TOKEN}
+    )
+    app = create_app(settings, pool)
+    app.state.taskboard_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    if caller.startswith("superleader"):
+        s = await hive(pool, "l-boss", superleader=True)
+    else:
+        s = await hive(pool, "l-hive")
+    ip = s.member_ip if caller.endswith("member") else s.leader_ip
+    body = {"project": "a", "max_active_sessions": 2, "max_usage_pct": 80, "enabled": True}
+    async with client_for(app, ip) as http:
+        r = await http.patch("/agent/v1/specs/queue/limits", json=body, headers=headers(s.id))
+    if status == 403:
+        assert_error(r, 403, "superleader_required")
+        assert seen == []
+    else:
+        assert r.status_code == 200, r.text
+        (sent,) = seen
+        assert sent.method == "PATCH"
+        assert sent.url.raw_path == b"/taskboard/api/v1/specs/queue/limits"
+        assert json.loads(sent.content) == body
+
+
+@pytest.mark.parametrize("path", ["/agent/v1/specs/queue/limits/x", "/agent/v1/specs/queue/limit"])
+async def test_other_queue_subpaths_stay_404(monkeypatch, path):
+    rig = make_rig(monkeypatch)
+    assert_error(await rig.call("PATCH", path, json={}), 404, "not_found")
+    assert rig.upstream.seen == []
