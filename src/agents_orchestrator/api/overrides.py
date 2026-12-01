@@ -6,7 +6,7 @@ null at a level inheriting from the level below. It never mutates its inputs.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple
 
@@ -78,6 +78,7 @@ def _check_tighter(
     fields: dict[str, Any],
     default_quota: int,
     default_resources: Mapping[str, Mapping[str, str]],
+    sent: Collection[str] = (),
 ) -> None:
     """usage_quota, resources and max_replicas may only be tightened relative to the preset,
     each judged by its effective value (deploy defaults filled in; 403 `override_not_tighter`).
@@ -99,7 +100,8 @@ def _check_tighter(
         if not path.startswith("resources.") or path in overridden
     ]
     if fields.get("max_replicas", 0) > preset_ceiling(raw):
-        looser.append("max_replicas")
+        # on a static preset `_fields` mirrors replicas into max_replicas: name what was sent
+        looser.append("max_replicas" if "max_replicas" in sent else "replicas")
     if looser:
         raise ApiError(
             403,
@@ -189,7 +191,8 @@ def merge(
         if level.writer == "agent":
             _check_privileged(raw, fields)
         if level.writer != "user" and any(f in fields for f in _TIGHTEN):
-            _check_tighter(base, fields, default_quota, default_resources)
+            sent = level.overrides.model_dump(exclude_none=True)
+            _check_tighter(base, fields, default_quota, default_resources, sent)
         if "resources" in fields:
             fields["resources"] = _merged_resources(values.get("resources"), fields["resources"])
         values.update(fields)
@@ -205,9 +208,8 @@ def merge(
     }
     if out is not applied and soft_drop is not None:
         soft = applied["usage_quota"]["seven_day_soft_pct"]
-        # a quota equal to the base is not in `changed`: the soft limit is the preset's
-        level = changed["usage_quota"]["origin"] if "usage_quota" in changed else "preset"
-        soft_drop.limit = (level, soft)
+        # usage_quota replaces whole, so the level that won it supplied the soft limit
+        soft_drop.limit = (origins.get("usage_quota", "preset"), soft)
     return out, changed
 
 

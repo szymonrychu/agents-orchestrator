@@ -720,3 +720,30 @@ async def test_a_static_preset_moves_replicas_and_max_replicas_together(
     else:
         assert r.status_code == 201, r.text
         assert (r.json()["spec"]["replicas"], r.json()["spec"]["max_replicas"]) == expected
+
+
+async def test_overtaken_soft_limit_from_an_override_is_logged_with_its_level(pool, dsn, caplog):
+    """The final quota equals the base after the drop; the soft limit came from the entrypoint."""
+    caplog.set_level("INFO")
+    settings = make_settings(dsn, service_tokens=TOKENS, usage_quota_default=50)
+    low = create_app(settings, pool)
+    pid = await preset(low, {"usage_quota": {"five_hour_pct": 30}})
+    over = {"usage_quota": {"five_hour_pct": 30, "seven_day_soft_pct": 60}}
+    body = {"preset_id": pid, "slug": "soft-origin", "entrypoint": entrypoint(over)}
+    async with service(low) as http:
+        r = await http.post(C, json=body)
+    assert r.status_code == 201, r.text
+    msgs = [rec.getMessage() for rec in caplog.records if "soft limit 60%" in rec.getMessage()]
+    assert len(msgs) == 1, msgs
+    assert "of preset dropped" not in msgs[0]
+    assert "of entrypoint:cron:s-1 dropped" in msgs[0]
+
+
+async def test_static_replicas_only_override_names_the_field_the_agent_sent(app):
+    pid = await preset(app, STATIC)
+    over = entrypoint({"replicas": 3}, "agent")
+    body = {"preset_id": pid, "slug": "static-name", "entrypoint": over}
+    async with service(app) as http:
+        r = await http.post(C, json=body)
+    assert_error(r, 403, "override_not_tighter")
+    assert r.json()["error"]["fields"] == ["replicas"]
