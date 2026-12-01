@@ -255,7 +255,7 @@ async def asked_on(
     kind: str,
     key: str,
     *,
-    http: httpx.AsyncClient | None = None,
+    http: httpx.AsyncClient,
 ) -> bool:
     """True when task `key` (`kind` "tasks") or any task of spec `key` (`kind` "specs") carries
     a decision or approval asked by `session_id`; False for an unknown key. Raises
@@ -270,11 +270,7 @@ async def asked_on(
         params = {"spec": key, "session": str(session_id), "status": "all", "limit": "200"}
     headers = _session_headers(settings, session_id, slug, projects)
     try:
-        if http is None:
-            async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as own:
-                response = await own.get(url, params=params, headers=headers)
-        else:
-            response = await http.get(url, params=params, headers=headers, timeout=TIMEOUT_SECONDS)
+        response = await http.get(url, params=params, headers=headers, timeout=TIMEOUT_SECONDS)
         if response.status_code == 404:
             return False
         if not response.is_success:

@@ -29,6 +29,7 @@ from agents_common.envelope import (
     merge_registries,
     parse,
 )
+from psycopg_pool import AsyncConnectionPool
 
 from agents_orchestrator import taskboard_client
 from agents_orchestrator.api.scope import scope_of
@@ -43,6 +44,7 @@ MARKERS = tuple(f"<{family}" for family in REGISTRY.families)
 _ERROR_TAG = re.compile(r"<([a-z]+-[a-z]+)")
 _URL = re.compile(r"https?://[^\s<>\"'()\[\]]+", re.IGNORECASE)
 _KEY = re.compile(r"[TS]-\d+", re.IGNORECASE)
+_TRAILING = ".,;:!?*_~`"
 LINK_NOT_ALLOWED = "link_not_allowed"
 LINK_ERROR = (
     "a questions: chat session may not link its own session, a task or spec carrying its own"
@@ -158,18 +160,18 @@ async def link_not_allowed(
     settings: Settings,
     session: sessions_repo.Session,
     body: str | None,
-    *,
-    http: httpx.AsyncClient | None = None,
+    http: httpx.AsyncClient,
 ) -> bool:
     """True when a `<chat-send>` body of a `questions: chat` session links, on a host of
     `chat_link_hosts`, the web UI page of the session itself (`/sessions/<id or slug>`), the
     approvals page, or a task or spec carrying a decision or approval the session asked
-    (a taskboard read). Other links pass; an unreadable taskboard passes with a warning."""
+    (a taskboard read). Trailing sentence punctuation and markdown emphasis are not part of a
+    link. Other links pass; an unreadable taskboard passes with a warning."""
     if not body or not link_guard_on(settings, session):
         return False
     lookups: list[tuple[str, str]] = []
     for match in _URL.finditer(body):
-        parts = urlsplit(match.group(0))
+        parts = urlsplit(match.group(0).rstrip(_TRAILING))
         if (parts.hostname or "") not in settings.chat_link_hosts:
             continue
         head, ref = ([unquote(p) for p in parts.path.split("/") if p] + ["", ""])[:2]
@@ -189,12 +191,53 @@ async def link_not_allowed(
     return False
 
 
-async def _link_checked(
-    r: Row, tag: str, settings: Settings, session: sessions_repo.Session
-) -> Row:
-    if tag != "chat-send" or r.status != "queued":
-        return r
-    if not await link_not_allowed(settings, session, r.body):
+async def link_refusals(
+    settings: Settings,
+    session: sessions_repo.Session | None,
+    text: str,
+    http: httpx.AsyncClient | None = None,
+) -> frozenset[int]:
+    """Envelope indexes of the `<chat-send>` envelopes in `text` the chat link guard refuses.
+    Holds no database connection; one HTTP client serves the whole evaluation."""
+    if session is None or not link_guard_on(settings, session) or not has_marker(text):
+        return frozenset()
+    sends = [e for e in parse(text, REGISTRY).envelopes if e.tag == "chat-send" and e.body]
+    if not sends:
+        return frozenset()
+    if http is None:
+        async with httpx.AsyncClient(timeout=taskboard_client.TIMEOUT_SECONDS) as own:
+            return await link_refusals(settings, session, text, own)
+    return frozenset(
+        [e.index for e in sends if await link_not_allowed(settings, session, e.body, http)]
+    )
+
+
+async def assistant_link_refusals(
+    pool: AsyncConnectionPool,
+    settings: Settings,
+    session_id: uuid.UUID,
+    agent_id: uuid.UUID,
+    data: dict[str, Any],
+) -> frozenset[int]:
+    """`link_refusals` of a fresh `assistant_text` event of a leading agent, read before the
+    event's transaction: the session and leadership on a short connection of their own, the
+    taskboard with no connection held."""
+    text = data.get("text")
+    if not settings.chat_link_hosts or not isinstance(text, str) or not has_marker(text):
+        return frozenset()
+    if not is_main_chain(data):
+        return frozenset()
+    async with pool.connection() as conn:
+        session = await sessions_repo.get(conn, session_id)
+        if session is None or not link_guard_on(settings, session):
+            return frozenset()
+        if not await leadership.leads(conn, session_id, agent_id, alone=session.spec.alone):
+            return frozenset()
+    return await link_refusals(settings, session, text)
+
+
+def _link_checked(r: Row, tag: str, refused: frozenset[int]) -> Row:
+    if tag != "chat-send" or r.status != "queued" or r.envelope_index not in refused:
         return r
     return replace(r, status="invalid", error_code=LINK_NOT_ALLOWED, error=LINK_ERROR)
 
@@ -207,7 +250,7 @@ async def project_assistant_text(
     wrapper_session_id: str,
     event_seq: int,
     data: dict[str, Any],
-    settings: Settings,
+    link_refused: frozenset[int] = frozenset(),
 ) -> None:
     text = data.get("text")
     if not isinstance(text, str) or not has_marker(text) or not is_main_chain(data):
@@ -226,7 +269,6 @@ async def project_assistant_text(
     tagged = [(e.tag, _row(e, common)) for e in parsed.envelopes] + [
         (_error_tag(e), _error_row(e, common)) for e in parsed.errors
     ]
-    session = None
     if any(needs_leader(tag) for tag, _ in tagged):
         session = await sessions_repo.get(conn, session_id)
         leads = session is not None and await leadership.leads(
@@ -236,8 +278,8 @@ async def project_assistant_text(
             tagged = [
                 (tag, _not_leader(r, tag, common) if needs_leader(tag) else r) for tag, r in tagged
             ]
-    if session is not None and link_guard_on(settings, session):
-        tagged = [(tag, await _link_checked(r, tag, settings, session)) for tag, r in tagged]
+    if link_refused:
+        tagged = [(tag, _link_checked(r, tag, link_refused)) for tag, r in tagged]
     rows = [r for _, r in tagged]
     await envelope_outbox.insert_rows(conn, rows)
     if common["turn_id"] is None:

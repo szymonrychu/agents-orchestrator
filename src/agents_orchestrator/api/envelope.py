@@ -40,7 +40,7 @@ from agents_orchestrator.ingester.envelopes import (
     has_marker,
     kind_of,
     link_guard_on,
-    link_not_allowed,
+    link_refusals,
     needs_leader,
 )
 from agents_orchestrator.settings import Settings
@@ -87,24 +87,34 @@ _TAG = re.compile(r"<([a-z]+-[a-z]+)")
 
 
 async def _link_refusals(
-    blocks: list[tuple[str, str]],
-    session: sessions_repo.Session | None,
-    settings: Settings,
-    http: httpx.AsyncClient | None,
+    pool: Pool, settings: Settings, http: httpx.AsyncClient, agent: Caller, body: dict[str, Any]
 ) -> set[tuple[str, int]]:
-    """(message id, index) of each `<chat-send>` the chat link guard refuses."""
-    if session is None or not link_guard_on(settings, session):
+    """(message id, index) of each `<chat-send>` the chat link guard refuses, read before the
+    Stop takes its connection. Only the first Stop of a turn of the leader can be blocked, so
+    every other Stop skips the taskboard reads."""
+    turn_id, blocks = _turn(body)
+    if turn_id is None or not blocks:
         return set()
+    async with pool.connection() as conn:
+        session = await sessions_repo.get(conn, agent.session_id)
+        if session is None or not link_guard_on(settings, session):
+            return set()
+        if not await leadership.leads(conn, agent.session_id, agent.id, alone=session.spec.alone):
+            return set()
+        check = await _check(conn, agent.id, turn_id)
+        if check is not None and check[0] is not None:
+            return set()
     out: set[tuple[str, int]] = set()
     for message_id, text in blocks:
-        if not has_marker(text):
-            continue
-        for env in parse(text, REGISTRY).envelopes:
-            if env.tag == "chat-send" and await link_not_allowed(
-                settings, session, env.body, http=http
-            ):
-                out.add((message_id, env.index))
+        out.update((message_id, i) for i in await link_refusals(settings, session, text, http))
     return out
+
+
+def _turn(body: dict[str, Any]) -> tuple[str | None, list[tuple[str, str]]]:
+    """(turn id, blocks) of a Stop payload."""
+    data = body.get("data") if isinstance(body.get("data"), dict) else {}
+    turn = data.get("turn_id") or body.get("turn_id")
+    return (str(turn) if turn else None), _blocks(data)
 
 
 def _parse(
@@ -236,13 +246,11 @@ async def decide(
     session_id: uuid.UUID,
     agent_id: uuid.UUID,
     body: dict[str, Any],
-    settings: Settings,
-    http: httpx.AsyncClient | None = None,
+    links: set[tuple[str, int]] | None = None,
 ) -> StopOut:
-    data = body.get("data") if isinstance(body.get("data"), dict) else {}
-    turn = data.get("turn_id") or body.get("turn_id")
-    turn_id = str(turn) if turn else None
-    blocks = _blocks(data)
+    """`links`: the envelopes the chat link guard refused (`_link_refusals`)."""
+    links = links or set()
+    turn_id, blocks = _turn(body)
     if turn_id is None:
         return StopOut()
     session = await sessions_repo.get(conn, session_id)
@@ -252,7 +260,6 @@ async def decide(
     if not blocks:
         await _record_allowed(conn, agent_id, turn_id)
         return StopOut()
-    links = await _link_refusals(blocks, session, settings, http) if leads else set()
     check = await _check(conn, agent_id, turn_id)
     rows = await envelope_outbox.rows_for_turn(conn, agent_id, turn_id)
     refused = [r for r in rows if r["status"] == "refused"]
@@ -319,6 +326,8 @@ async def stop(request: Request, agent: Caller, pool: Pool) -> StopOut:
     if not isinstance(body, dict):
         return StopOut()
     settings: Settings = request.app.state.settings
-    http = tasks_api.client(request.app) if settings.chat_link_hosts else None
+    links = set()
+    if settings.chat_link_hosts:
+        links = await _link_refusals(pool, settings, tasks_api.client(request.app), agent, body)
     async with pool.connection() as conn:
-        return await decide(conn, agent.session_id, agent.id, body, settings, http)
+        return await decide(conn, agent.session_id, agent.id, body, links)

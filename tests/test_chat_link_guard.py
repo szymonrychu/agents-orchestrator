@@ -98,6 +98,11 @@ async def test_own_task_link_is_refused_once_at_stop(dsn, pool):
         "{web}/sessions/{id}",
         "{web}/sessions/{slug}/chat",
         f"{WEB}/specs/S-9/doc/plan.md",
+        f"{WEB}/tasks/T-9.",
+        f"{WEB}/tasks/T-9,",
+        f"{WEB}/tasks/T-9!?",
+        f"**{WEB}/approvals**",
+        f"_{WEB}/specs/S-9_;",
     ],
 )
 async def test_links_about_own_questions_are_refused(dsn, pool, link):

@@ -238,6 +238,11 @@ class _AgentStream:
         ref = self.ref
         fresh = env.seq > self.last_seq
         projected = _Projected()
+        link_refused: frozenset[int] = frozenset()
+        if fresh and env.type == "assistant_text":
+            link_refused = await envelopes.assistant_link_refusals(
+                self.ing.pool, self.ing.settings, ref.session_id, ref.agent_id, env.data
+            )
         async with self.ing.pool.connection() as conn:
             if env.seq > self.last_seq + 1:
                 await events.insert_gap(
@@ -253,14 +258,16 @@ class _AgentStream:
             )
             # a replayed (already stored) or late (below last_seq) event is never re-projected
             if fresh and new_id is not None:
-                projected = await self._project(conn, env)
+                projected = await self._project(conn, env, link_refused)
             if fresh:
                 await status.set_last_seq(conn, ref.agent_id, env.seq)
         if fresh:
             self.last_seq = env.seq
         return projected
 
-    async def _project(self, conn: Any, env: Envelope) -> _Projected:  # noqa: C901, PLR0912, PLR0915
+    async def _project(  # noqa: C901, PLR0912, PLR0915
+        self, conn: Any, env: Envelope, link_refused: frozenset[int]
+    ) -> _Projected:
         ref, data = self.ref, env.data
         if env.type in _ACTIVITY:
             await status.mark_activity(conn, ref.agent_id, env.ts)
@@ -389,7 +396,7 @@ class _AgentStream:
                 wrapper_session_id=ref.wrapper_session_id,
                 event_seq=env.seq,
                 data=data,
-                settings=self.ing.settings,
+                link_refused=link_refused,
             )
         # user_message and every other type: stored as an events row only
         return _Projected()
