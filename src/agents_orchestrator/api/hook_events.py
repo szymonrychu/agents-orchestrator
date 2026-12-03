@@ -13,7 +13,7 @@ from agents_orchestrator.api.errors import ApiError
 from agents_orchestrator.api.sessions import Pool
 from agents_orchestrator.db import hooks
 
-router = APIRouter(prefix="/internal/v1")
+router = APIRouter(prefix="/internal/v1", include_in_schema=False)
 
 _Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
 

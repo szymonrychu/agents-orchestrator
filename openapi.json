@@ -2748,90 +2748,6 @@
         "title": "HandoverIn",
         "type": "object"
       },
-      "HookEvent": {
-        "additionalProperties": false,
-        "properties": {
-          "actor_kind": {
-            "maxLength": 32,
-            "minLength": 1,
-            "title": "Actor Kind",
-            "type": "string"
-          },
-          "detail": {
-            "anyOf": [
-              {
-                "maxLength": 200,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Detail"
-          },
-          "kind": {
-            "enum": [
-              "spec_created",
-              "spec_updated",
-              "decision_answered"
-            ],
-            "title": "Kind",
-            "type": "string"
-          },
-          "project": {
-            "maxLength": 64,
-            "minLength": 1,
-            "title": "Project",
-            "type": "string"
-          },
-          "spec": {
-            "anyOf": [
-              {
-                "maxLength": 64,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Spec"
-          },
-          "task": {
-            "anyOf": [
-              {
-                "maxLength": 64,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Task"
-          }
-        },
-        "required": [
-          "kind",
-          "project",
-          "actor_kind"
-        ],
-        "title": "HookEvent",
-        "type": "object"
-      },
-      "HookEventFired": {
-        "properties": {
-          "fired": {
-            "title": "Fired",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "fired"
-        ],
-        "title": "HookEventFired",
-        "type": "object"
-      },
       "HookIn": {
         "additionalProperties": false,
         "properties": {
@@ -26144,45 +26060,6 @@
           }
         },
         "summary": "Save Volume"
-      }
-    },
-    "/internal/v1/hook-events": {
-      "post": {
-        "description": "Service port only; the main port answers 404 like an unknown route.",
-        "operationId": "hook_event_internal_v1_hook_events_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/HookEvent"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HookEventFired"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Fire the hooks of an event"
       }
     }
   }

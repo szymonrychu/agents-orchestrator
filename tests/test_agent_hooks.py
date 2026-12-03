@@ -145,7 +145,7 @@ async def test_create_validation_is_422(api, seats, body):
 @pytest.mark.parametrize(
     "body",
     [
-        {"kind": "every", "interval_seconds": 3600, "start_at": _soon(minutes=5), "count": 3},
+        {"kind": "every", "interval_seconds": 3600, "start_at": _soon(days=30), "count": 3},
         {"kind": "usage", "metric": "seven_day", "threshold_pct": 98},
         {"kind": "session_stopped", "session": "two-a1"},
         {"kind": "spec_created"},
