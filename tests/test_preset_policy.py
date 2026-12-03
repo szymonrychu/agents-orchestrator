@@ -442,6 +442,7 @@ def test_tighten_does_not_mutate():
 SECURITY = frozenset(
     {
         "session_messaging",
+        "openwebui",
         "init_scripts",
         "start_prompt",
         "env",
