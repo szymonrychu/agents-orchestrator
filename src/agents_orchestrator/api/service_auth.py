@@ -49,6 +49,7 @@ ROUTE_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("POST", "/api/v1/sessions/{uuid}/agent-token/verify"),
     ("GET", "/api/v1/messages/{int}"),
     ("GET", "/api/v1/stream"),
+    ("POST", "/internal/v1/hook-events"),
 )
 
 ALLOWED_ROUTES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(

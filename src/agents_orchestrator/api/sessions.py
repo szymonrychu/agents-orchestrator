@@ -30,7 +30,15 @@ from agents_orchestrator.api.usage_gate import UsageSource
 from agents_orchestrator.api.vault_client import Pin, VaultClient
 from agents_orchestrator.cache.save_rule import transcripts_run, transcripts_skip
 from agents_orchestrator.db import agents as agents_repo
-from agents_orchestrator.db import leadership, presets, projects, queue, session_messaging, views
+from agents_orchestrator.db import (
+    hooks,
+    leadership,
+    presets,
+    projects,
+    queue,
+    session_messaging,
+    views,
+)
 from agents_orchestrator.db import sessions as repo
 from agents_orchestrator.labels import normalize_labels
 from agents_orchestrator.settings import Settings
@@ -859,11 +867,13 @@ class Discarded:
     unanswered: list[session_messaging.Unhandled]
 
     async def tell(self, conn) -> None:
-        """Queue the unanswered senders' `session_closed` notices (decision 1027). It commits the
+        """Queue the unanswered senders' `session_closed` notices (decision 1027) and fire the
+        session_stopped hooks on this session (S-215). It commits the
         connection first, so the flip's row lock is gone before a notice share-locks a sender;
         call it with no other transaction of the caller's still wanting to roll back."""
         await conn.commit()
         await session_messaging.notify_unanswered(conn, self.view.slug, self.unanswered)
+        await hooks.notify_stopped(conn, self.view.id, self.view.slug)
 
 
 async def discard(

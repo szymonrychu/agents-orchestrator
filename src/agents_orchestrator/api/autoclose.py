@@ -18,7 +18,7 @@ from agents_orchestrator import inactivity, runaway, taskboard_client, usage_tex
 from agents_orchestrator.api import sessions as sessions_api
 from agents_orchestrator.api.scope import scope_of
 from agents_orchestrator.api.usage_gate import Breach, UsageSource, UsageWindow
-from agents_orchestrator.db import handover, sessions, usage_limits
+from agents_orchestrator.db import handover, hooks, sessions, usage_limits
 from agents_orchestrator.settings import SHUTDOWN_MARGIN_SECONDS, Settings
 
 log = logging.getLogger(__name__)
@@ -44,11 +44,12 @@ async def sweep_once(
 ) -> None:
     """One poll, in order: deliver handover notices to new leaders, ask sessions past their
     lifetime to close, release inactivity closes an inbound message or an update answered, ask
-    quiet sessions to close, send reminders, park runaways, move usage states, re-ask and arm
-    usage closes, discard idle closing sessions once their answer window passed, then post the
-    owner's usage notice tasks with no connection held. Each step runs on its own connection and
-    a step that fails is logged and skipped: the other steps still run, and the failed one is
-    retried next poll. The limits are passed on every poll, so they apply to running sessions."""
+    quiet sessions to close, send reminders, park runaways, move usage states, fire session hooks,
+    re-ask and arm usage closes, discard idle closing sessions once their answer window passed,
+    then post the owner's usage notice tasks with no connection held. Each step runs on its own
+    connection and a step that fails is logged and skipped: the other steps still run, and the
+    failed one is retried next poll. The limits are passed on every poll, so they apply to
+    running sessions."""
 
     windows = await _usage_windows(usage)
 
@@ -94,6 +95,7 @@ async def sweep_once(
         ("interrupt_parked", sessions.interrupt_parked),
         ("notify_parked", lambda conn: _notify_parked(conn, settings)),
         ("usage", lambda conn: _usage(conn, settings, windows)),
+        ("fire_hooks", lambda conn: _fire_hooks(conn, windows)),
         ("usage_reassert", usage_limits.reassert_closes),
         (
             "usage_deadlines",
@@ -137,6 +139,12 @@ async def _usage(
     await usage_limits.apply_states(
         conn, windows, settings.usage_quota_default, datetime.now(UTC), _usage_notice(settings)
     )
+
+
+async def _fire_hooks(conn: AsyncConnection, windows: dict[str, UsageWindow] | None) -> None:
+    """Fire the due time hooks and the usage hooks the pass's windows trigger (S-215)."""
+    await hooks.fire_due(conn)
+    await hooks.fire_usage(conn, windows)
 
 
 async def _post_usage_notices(
