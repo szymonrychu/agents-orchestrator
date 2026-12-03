@@ -234,6 +234,42 @@ include this; never the shared ConfigMap, the migrate init containers or the oth
 {{- end }}
 
 {{/*
+"true" when the Open WebUI relay is configured, empty when it is off. openwebui.url and a token
+source (openwebui.token or openwebui.existingSecret) go together; one without the other fails the
+render.
+*/}}
+{{- define "agents-orchestrator.openwebuiEnabled" -}}
+{{- $token := or .Values.openwebui.token .Values.openwebui.existingSecret -}}
+{{- if and .Values.openwebui.url $token -}}
+true
+{{- else if or .Values.openwebui.url $token -}}
+{{- fail "agents-orchestrator: set openwebui.url together with openwebui.token or openwebui.existingSecret, or none of them" -}}
+{{- end -}}
+{{- end }}
+
+{{/* Name of the Secret holding ORCH_OPENWEBUI_TOKEN: existingSecret wins over the chart Secret. */}}
+{{- define "agents-orchestrator.openwebuiSecretName" -}}
+{{- default (printf "%s-openwebui" (include "agents-orchestrator.fullname" .)) .Values.openwebui.existingSecret -}}
+{{- end }}
+
+{{/*
+ORCH_OPENWEBUI_URL and ORCH_OPENWEBUI_TOKEN env entries, always together (Settings refuses one
+without the other). Only the api main container (serves the relay) includes this. Empty when the
+relay is off.
+*/}}
+{{- define "agents-orchestrator.openwebuiEnv" -}}
+{{- if include "agents-orchestrator.openwebuiEnabled" . -}}
+- name: ORCH_OPENWEBUI_URL
+  value: {{ .Values.openwebui.url | quote }}
+- name: ORCH_OPENWEBUI_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "agents-orchestrator.openwebuiSecretName" . }}
+      key: {{ .Values.openwebui.existingSecretKey | default "openwebui-token" }}
+{{- end -}}
+{{- end }}
+
+{{/*
 "true" when the usage gate is configured, empty when it is off. usage.url and a token source
 (usage.token or usage.existingSecret) go together; one without the other fails the render.
 */}}

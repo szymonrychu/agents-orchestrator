@@ -494,3 +494,29 @@ async def test_read_only_tools_map_to_read_routes():
     methods = await _plugin_methods()
     for tool in sorted(on_start.READ_ONLY_TOOLS):
         assert methods.get(tool) == {"GET"}, (tool, methods.get(tool))
+
+
+OWUI_TOOLS = {
+    "openwebui_post", "openwebui_update", "openwebui_read", "openwebui_buttons",
+    "openwebui_attach", "openwebui_artifact_put", "openwebui_render_pdf", "openwebui_channel",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("mode", ["on_top", "instead"])
+def test_openwebui_plugin_entry_when_set(mode):
+    settings = make_settings()
+    found = entries(SessionSpec(replicas=1, openwebui=mode), settings)
+    entry = found["openwebui"]
+    assert entry["source"] == (
+        f"git::{settings.any_mcp_plugins_repo}//openwebui/openwebui"
+        f"?ref={settings.any_mcp_plugins_ref}"
+    )
+    assert set(entry["allow"]) == OWUI_TOOLS
+    assert entry["config"]["session"] == "${ORCH_SESSION_ID}"
+    assert entry["config"]["token"] == "${ORCH_AGENT_TOKEN}"
+    assert entry["config"]["slug"] == "alpha"
+    assert "orchestrator" in found  # the reserved entry stays
+
+
+def test_no_openwebui_plugin_when_unset():
+    assert "openwebui" not in entries(SessionSpec(replicas=1))
