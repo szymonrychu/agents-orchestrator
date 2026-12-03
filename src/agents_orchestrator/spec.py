@@ -807,6 +807,10 @@ class SessionSpec(BaseModel):
     # Superleader: the leader may message the leaders of all sessions, and every other
     # session's leader may message it. Sparse: unset is not stored or dumped in a preset.
     session_messaging: bool | None = Field(default=None, strict=True)
+    # Open WebUI session chat (S-214): the session gets the openwebui tool group and the agent
+    # relay /agent/v1/openwebui. "on_top" keeps the chat-room envelopes, "instead" drops their
+    # prompt section. Sparse: unset is not stored or dumped in a preset.
+    openwebui: Literal["on_top", "instead"] | None = None
     # Where the session asks the user (S-181): "chat" asks as chat text in its bound room and
     # records each question and answer on the task afterwards (the taskboard relay refuses a
     # decision or approval ask without `answered`); "tasks" asks through task decisions.

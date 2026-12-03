@@ -19,6 +19,15 @@ CONFIG_PATH = f"{ROOT}/etc/any-mcp.yaml"
 PLUGIN_NAME = "orchestrator"
 PLUGIN_SUBDIR = "orchestration/orchestrator"
 SCALE_TOOL = "scale"
+# The openwebui plugin (S-214, any-mcp-tatara-plugins `openwebui/openwebui`): added to a session
+# whose spec sets `openwebui`. Its tools carry their own prefix, so the entry has an empty
+# namespace and the allow list names the exposed tools.
+OPENWEBUI_NAME = "openwebui"
+OPENWEBUI_SUBDIR = "openwebui/openwebui"
+OPENWEBUI_TOOLS = [
+    "openwebui_post", "openwebui_update", "openwebui_read", "openwebui_buttons",
+    "openwebui_attach", "openwebui_artifact_put", "openwebui_render_pdf", "openwebui_channel",
+]  # fmt: skip
 # Per-pod role tool lists (S-83, decision 885, spec section 4 matrix). The any-mcp `allow` is the
 # union of the member and the leader list; the plugin lists the subset of the pod's current role
 # (read from GET /agent/v1/me). The lists are UX: every route still checks role and project scope.
@@ -140,6 +149,29 @@ def _orchestrator_entry(
     }
 
 
+def _openwebui_entry(
+    spec: SessionSpec, settings: Settings, slug: str | None
+) -> dict[str, Any] | None:
+    if not spec.openwebui or not settings.agent_api_url or not slug:
+        return None
+    return {
+        "name": OPENWEBUI_NAME,
+        "source": (
+            f"git::{settings.any_mcp_plugins_repo}//{OPENWEBUI_SUBDIR}"
+            f"?ref={settings.any_mcp_plugins_ref}"
+        ),
+        "namespace": "",
+        "allow": list(OPENWEBUI_TOOLS),
+        "config": {
+            "base_url": "${ORCH_AGENT_URL}",
+            "token": "${ORCH_AGENT_TOKEN}",
+            "session": "${ORCH_SESSION_ID}",
+            "agent": "${POD_NAME}",
+            "slug": slug,
+        },
+    }
+
+
 def any_mcp_config(
     spec: SessionSpec, settings: Settings, slug: str | None = None
 ) -> dict[str, Any]:
@@ -150,6 +182,9 @@ def any_mcp_config(
     )
     entry = _orchestrator_entry(spec, settings, slug)
     sources = [{"name": source_plugin_name(s), "source": s} for s in spec.any_mcp_sources or []]
+    owui = _openwebui_entry(spec, settings, slug)
+    if owui is not None:
+        sources.append(owui)
     if entry is None and not sources:
         return base
     plugins = base.get("plugins", [])

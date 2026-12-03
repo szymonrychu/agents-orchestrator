@@ -117,6 +117,12 @@ AGENT_SCOPE: dict[tuple[str, str], ScopeClass] = {
     ("POST", f"{_A}/mindmap/{{path:path}}"): "project",
     ("PATCH", f"{_A}/mindmap/{{path:path}}"): "project",
     ("DELETE", f"{_A}/mindmap/{{path:path}}"): "project",
+    # openwebui relay: the caller's own session chat, any agent of the session
+    ("GET", f"{_A}/openwebui/{{path:path}}"): "own",
+    ("POST", f"{_A}/openwebui/{{path:path}}"): "own",
+    ("PUT", f"{_A}/openwebui/{{path:path}}"): "own",
+    ("PATCH", f"{_A}/openwebui/{{path:path}}"): "own",
+    ("DELETE", f"{_A}/openwebui/{{path:path}}"): "own",
     # the caller's projects, or every project for a superleader
     ("GET", f"{_A}/projects"): "project",
     # chat relay: project in the plan, but no filter is sent until the complete stage (X1)
