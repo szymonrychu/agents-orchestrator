@@ -2864,6 +2864,19 @@
             ],
             "title": "Count"
           },
+          "deliver_to": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deliver To"
+          },
           "interval_seconds": {
             "anyOf": [
               {
@@ -3015,6 +3028,17 @@
             "title": "Created At",
             "type": "string"
           },
+          "deliver_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deliver To"
+          },
           "fire_count": {
             "title": "Fire Count",
             "type": "integer"
@@ -3154,6 +3178,7 @@
           "prompt",
           "project",
           "session",
+          "deliver_to",
           "spec",
           "task",
           "metric",
@@ -19072,7 +19097,7 @@
         ]
       },
       "post": {
-        "description": "A prompt queued into the caller's own session (notice `hook`, regular lane) when the\nevent happens. At most `hooks.MAX_PER_SESSION` per session; hooks die with the session.",
+        "description": "A prompt queued into the caller's own session (a superleader's may name another with\n`deliver_to`; notice `hook`, regular lane) when the event happens.\nAt most `hooks.MAX_PER_SESSION` per session; hooks die with the session.",
         "operationId": "hook_create_agent_v1_hooks_post",
         "parameters": [
           {

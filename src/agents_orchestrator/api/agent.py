@@ -1017,6 +1017,8 @@ class HookIn(BaseModel):
     threshold_pct: int | None = Field(default=None, ge=1, le=100)
     #: slug of the session whose stop fires a session_stopped hook
     session: _KEY | None = None
+    #: superleader only: slug of the session the notice is queued into (default: the caller)
+    deliver_to: _KEY | None = None
     #: default: the caller's home project
     project: _KEY | None = None
     spec: _KEY | None = None
@@ -1032,6 +1034,7 @@ class HookOut(BaseModel):
     prompt: str
     project: str | None
     session: str | None
+    deliver_to: str | None
     spec: str | None
     task: str | None
     metric: str | None
@@ -1058,6 +1061,7 @@ def _hook_out(h: hooks.Hook) -> HookOut:
         prompt=h.prompt,
         project=h.project,
         session=h.target_slug,
+        deliver_to=h.deliver_to_slug,
         spec=h.spec_key,
         task=h.task_key,
         metric=h.metric,
@@ -1127,9 +1131,10 @@ async def _hook_project(
 
 @router.post("/hooks", status_code=201, response_model=HookOut, summary="Register a session hook")
 async def hook_create(body: HookIn, agent: Caller, pool: Pool) -> HookOut:
-    """A prompt queued into the caller's own session (notice `hook`, regular lane) when the
-    event happens. At most `hooks.MAX_PER_SESSION` per session; hooks die with the session."""
-    given = body.model_fields_set - {"kind", "prompt"}
+    """A prompt queued into the caller's own session (a superleader's may name another with
+    `deliver_to`; notice `hook`, regular lane) when the event happens.
+    At most `hooks.MAX_PER_SESSION` per session; hooks die with the session."""
+    given = body.model_fields_set - {"kind", "prompt", "deliver_to"}
     if problem := hooks.field_problem(body.kind, given):
         raise _invalid_hook(problem)
     next_fire_at = _next_fire(body, datetime.now(UTC))
@@ -1140,11 +1145,19 @@ async def hook_create(body: HookIn, agent: Caller, pool: Pool) -> HookOut:
             if body.kind == "session_stopped" and body.session
             else None
         )
+        deliver_to = None
+        if body.deliver_to:
+            if not await is_superleader(conn, agent, session):
+                raise ApiError(
+                    403, "deliver_to_forbidden", "only a superleader delivers a hook elsewhere"
+                )
+            deliver_to = await _hook_target(conn, agent, session, body.deliver_to)
         new = hooks.NewHook(
             kind=body.kind,
             prompt=body.prompt,
             project=await _hook_project(conn, agent, session, body),
             target_session_id=target,
+            deliver_to_session_id=deliver_to,
             spec_key=body.spec,
             task_key=body.task,
             metric=body.metric,
