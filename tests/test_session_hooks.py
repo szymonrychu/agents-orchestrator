@@ -238,3 +238,4 @@ async def test_deliver_to_fires_into_the_recipient_only_while_it_is_active(pool,
         assert got[0].endswith(") from owner: go")
     else:
         assert got == []
+        assert await _hook_row(pool, h.id) is not None
