@@ -16,8 +16,8 @@ from typing import Annotated, Any, Literal
 from xml.sax.saxutils import escape
 
 import psycopg.errors
-from fastapi import APIRouter, Depends, Header, Query, Request
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
 from agents_orchestrator import (
     handoff_gate,
@@ -47,6 +47,7 @@ from agents_orchestrator.db import events as events_repo
 from agents_orchestrator.db import (
     file_locks,
     handoffs,
+    hooks,
     leader_state,
     leadership,
     project_posts,
@@ -995,3 +996,184 @@ async def activity(
     gives an empty list, since gone agents' lines are history."""
     async with pool.connection() as conn:
         return await activity_lines(conn, await _session(conn, agent), peer, limit)
+
+
+# ---------------------------------------------------------------- session event hooks (S-215)
+
+_KEY = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+
+
+class HookIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: hooks.Kind
+    prompt: str = Field(min_length=1, max_length=2000)
+    at: AwareDatetime | None = None
+    interval_seconds: int | None = Field(default=None, ge=60)
+    start_at: AwareDatetime | None = None
+    count: int | None = Field(default=None, ge=1)
+    metric: hooks.Metric | None = None
+    threshold_pct: int | None = Field(default=None, ge=1, le=100)
+    #: slug of the session whose stop fires a session_stopped hook
+    session: _KEY | None = None
+    #: default: the caller's home project
+    project: _KEY | None = None
+    spec: _KEY | None = None
+    task: _KEY | None = None
+    #: spec_updated: fire only on the user's edits
+    by_user: bool = True
+    once: bool = False
+
+
+class HookOut(BaseModel):
+    id: str
+    kind: str
+    prompt: str
+    project: str | None
+    session: str | None
+    spec: str | None
+    task: str | None
+    metric: str | None
+    threshold_pct: int | None
+    armed: bool
+    interval_seconds: int | None
+    next_fire_at: datetime | None
+    remaining_count: int | None
+    by_user: bool
+    once: bool
+    fire_count: int
+    last_fired_at: datetime | None
+    created_at: datetime
+
+
+class HooksOut(BaseModel):
+    hooks: list[HookOut]
+
+
+def _hook_out(h: hooks.Hook) -> HookOut:
+    return HookOut(
+        id=f"H-{h.id}",
+        kind=h.kind,
+        prompt=h.prompt,
+        project=h.project,
+        session=h.target_slug,
+        spec=h.spec_key,
+        task=h.task_key,
+        metric=h.metric,
+        threshold_pct=h.threshold_pct,
+        armed=h.armed,
+        interval_seconds=h.interval_seconds,
+        next_fire_at=h.next_fire_at,
+        remaining_count=h.remaining_count,
+        by_user=h.by_user,
+        once=h.once,
+        fire_count=h.fire_count,
+        last_fired_at=h.last_fired_at,
+        created_at=h.created_at,
+    )
+
+
+def _invalid_hook(message: str) -> ApiError:
+    return ApiError(422, "invalid_request", message)
+
+
+def _next_fire(body: HookIn, now: datetime) -> datetime | None:
+    """The first fire of a time hook (an `every` without `start_at` one interval from now); 422
+    for a time missing, in the past or over a year ahead."""
+    if body.kind == "at":
+        first, name = body.at, "at"
+    elif body.kind == "every" and "start_at" in body.model_fields_set:
+        first, name = body.start_at, "start_at"
+    elif body.kind == "every":
+        return now + timedelta(seconds=body.interval_seconds or 0)
+    else:
+        return None
+    if first is None:
+        raise _invalid_hook(f"{name} must be a timestamp")
+    if problem := hooks.time_problem(name, first, now):
+        raise _invalid_hook(problem)
+    return first
+
+
+async def _hook_target(
+    conn: Any, agent: agents_repo.Agent, session: sessions_repo.Session, slug: str
+) -> uuid.UUID:
+    """The id of a session the caller may see (its messaging peers); 404 otherwise."""
+    superleader = await is_superleader(conn, agent, session)
+    peers = await sessions_repo.list_messaging_peers(
+        conn, session.id, projects=None if superleader else session.projects
+    )
+    target = await sessions_repo.get_by_slug(conn, slug)
+    if target is None or slug not in {p.slug for p in peers}:
+        raise ApiError(404, "not_found", "session not found")
+    return target.id
+
+
+async def _hook_project(
+    conn: Any, agent: agents_repo.Agent, session: sessions_repo.Session, body: HookIn
+) -> str | None:
+    """The project an event hook watches: the given one, checked against the caller's scope
+    (every project for a superleader), else the home project unless a key is given. A key-only
+    hook is scoped at fire time by the event's project (`hooks.fire_event`)."""
+    if body.kind not in ("spec_created", "spec_updated", "decision_answered"):
+        return None
+    if body.project is None:
+        return None if (body.spec or body.task) else session.project
+    if not await is_superleader(conn, agent, session) and body.project not in session.projects:
+        raise ApiError(403, "project_scope", "project is outside the caller's projects")
+    return body.project
+
+
+@router.post("/hooks", status_code=201, response_model=HookOut, summary="Register a session hook")
+async def hook_create(body: HookIn, agent: Caller, pool: Pool) -> HookOut:
+    """A prompt queued into the caller's own session (notice `hook`, regular lane) when the
+    event happens. At most `hooks.MAX_PER_SESSION` per session; hooks die with the session."""
+    given = body.model_fields_set - {"kind", "prompt"}
+    if problem := hooks.field_problem(body.kind, given):
+        raise _invalid_hook(problem)
+    next_fire_at = _next_fire(body, datetime.now(UTC))
+    async with pool.connection() as conn:
+        session = await _session(conn, agent)
+        target = (
+            await _hook_target(conn, agent, session, body.session)
+            if body.kind == "session_stopped" and body.session
+            else None
+        )
+        new = hooks.NewHook(
+            kind=body.kind,
+            prompt=body.prompt,
+            project=await _hook_project(conn, agent, session, body),
+            target_session_id=target,
+            spec_key=body.spec,
+            task_key=body.task,
+            metric=body.metric,
+            threshold_pct=body.threshold_pct,
+            interval_seconds=body.interval_seconds,
+            next_fire_at=next_fire_at,
+            remaining_count=body.count,
+            by_user=body.by_user,
+            once=body.once,
+        )
+        try:
+            return _hook_out(await hooks.create(conn, session.id, new))
+        except hooks.TooManyHooks:
+            raise ApiError(
+                409, "too_many_hooks", f"a session holds at most {hooks.MAX_PER_SESSION} hooks"
+            ) from None
+
+
+@router.get("/hooks", response_model=HooksOut, summary="The caller session's hooks")
+async def hook_list(agent: Caller, pool: Pool) -> HooksOut:
+    async with pool.connection() as conn:
+        return HooksOut(hooks=[_hook_out(h) for h in await hooks.list_own(conn, agent.session_id)])
+
+
+@router.delete("/hooks/{hook_id}", status_code=204, summary="Delete one of the caller's hooks")
+async def hook_delete(hook_id: str, agent: Caller, pool: Pool) -> Response:
+    number = hook_id.removeprefix("H-")
+    if not number.isdigit():
+        raise ApiError(404, "not_found", "hook not found")
+    async with pool.connection() as conn:
+        if not await hooks.delete_own(conn, agent.session_id, int(number)):
+            raise ApiError(404, "not_found", "hook not found")
+    return Response(status_code=204)

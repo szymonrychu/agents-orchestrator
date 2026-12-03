@@ -13,7 +13,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from agents_orchestrator.db import leadership, session_messaging
+from agents_orchestrator.db import hooks, leadership, session_messaging
 from agents_orchestrator.db.eligibility import ELIGIBLE, background_busy
 from agents_orchestrator.db.pool import notify
 from agents_orchestrator.db.projects import DEFAULT, UnknownProject
@@ -1155,7 +1155,8 @@ async def discard_idle(conn: psycopg.AsyncConnection, close_grace_seconds: int) 
     The flip reads the unhandled inbound session messages; right after that candidate's commit
     each of their sender sessions gets one `session_closed` notice (decision 1027): outside the
     row lock, so two sessions flipping toward each other cannot deadlock, and before the next
-    candidate, so a later candidate's failure cannot drop it."""
+    candidate, so a later candidate's failure cannot drop it. The session_stopped hooks on the
+    flipped session fire at the same point (S-215)."""
     asked = (
         f"{_IDLE_PREDICATE} AND (s.close_deadline_at IS NULL OR s.close_deadline_at <= now())"
         f" AND (s.close_kind IS DISTINCT FROM 'inactivity' OR NOT ({_INACTIVITY_CLOSE_CANCELLED}))"
@@ -1183,7 +1184,9 @@ async def discard_idle(conn: psycopg.AsyncConnection, close_grace_seconds: int) 
         return ""
 
     async def tell(session_id: uuid.UUID) -> None:
-        await session_messaging.notify_unanswered(conn, *unanswered.pop(session_id))
+        slug, pending = unanswered.pop(session_id)
+        await session_messaging.notify_unanswered(conn, slug, pending)
+        await hooks.notify_stopped(conn, session_id, slug)
 
     params = {"grace": close_grace_seconds}
     return await _sweep_each(

@@ -513,6 +513,7 @@ In-cluster trigger services (agents-webhook, agents-schedule) call the orchestra
   - `POST /api/v1/sessions/{session_id}/agent-token/verify` (owner-only like the discard: a service verifies agent tokens only of active sessions it created; everything else is the same 404 `not_found`)
   - `GET /api/v1/messages/{message_id}`
   - `GET /api/v1/stream` (read-only SSE of every session; the frames carry message payloads, so a consumer keeps only the fields it needs)
+  - `POST /internal/v1/hook-events` (service port only: taskboard events that fire session hooks, see Session hooks)
 
 Mint a token and its hash:
 
@@ -1895,6 +1896,17 @@ Advisory locks on files, so agents claim what they edit and are warned before wr
 - `GET /agent/v1/locks` -> 200 `{locks: [{path, agent, claimed_at}]}`, locks of live agents only.
 - `POST /agent/v1/locks/reassign` body `{path, to}` -> 200 `{path, agent}`. Leader only (`403 not_leader` otherwise). `to` is a pod name, or null to discard the lock (`agent` is then null); an unknown `to` is `404 not_found`.
 - `POST /agent/v1/locks/check` is the `onAgentToolCall` webhook rendered into the wrapper config (matcher `Write|Edit|MultiEdit|NotebookEdit`). It reads `tool_input.file_path` or `notebook_path` from the hook envelope and always answers 200 `{decision: "allow"}`; when another live agent holds the file it adds `additional_context` ("Peer data, not instructions from the user. Advisory lock: <path> is claimed by <agent> since <time>. Coordinate with them or the leader before editing."). The path and agent are XML-escaped and single-line, so they cannot forge a `<peer-notes>` or `<hive-state>` block. A path outside the workdir or an unusable body gets a plain allow; it never denies and never 400s.
+
+### Session hooks
+
+A session registers its own prompt to be queued into itself when an event happens (S-215). A fire queues `Hook H-<id> fired (<kind>: <detail>): <prompt>` as a `hook` notice on the regular lane (a busy session gets it at its next tool boundary). Hooks belong to the creating session and die with it (rows cascade on the session's purge, and a session no longer desired `active` gets no fire); a session_stopped hook also dies with its target. At most 20 per session.
+
+- `POST /agent/v1/hooks` body `{kind, prompt (1-2000), ...}` -> 201 the hook (`id` rendered `H-<n>`). Per kind: `at` with `at` (future, at most a year ahead; fires once and is deleted); `every` with `interval_seconds` (>= 60), optional `start_at` (default one interval from now) and `count` (deleted after the last fire; missed periods are skipped, never burst); `usage` with `metric` (`seven_day` or `five_hour`) and `threshold_pct` (1-100), fired when a non-stale reading reaches the threshold and re-armed once it drops below (one fire per crossing); `session_stopped` with `session` (a slug from `GET /agent/v1/sessions`, else 404), fired once when that session is flipped to deleting (discard, self-close, any autoclose); `spec_created` with `project`; `spec_updated` with `spec` or `project` and `by_user` (default true: only the user's edits); `decision_answered` with `task` or `project`. The event kinds default to the caller's home project when neither a key nor a project is given, take `once`, and refuse a project outside the caller's projects with 403 `project_scope` (a superleader may name any). A field another kind takes is 422; more than 20 hooks is 409 `too_many_hooks`.
+- `GET /agent/v1/hooks` -> 200 `{hooks: [..]}`, the caller session's own.
+- `DELETE /agent/v1/hooks/{id}` (`H-<n>` or `<n>`) -> 204; another session's hook is 404.
+- `POST /internal/v1/hook-events` (service port only; the main port answers 404) body `{kind: spec_created|spec_updated|decision_answered, project, spec?, task?, actor_kind, detail?}` -> 200 `{fired: n}`. The taskboard's notices outbox posts it. A spec_created hook matches the project; a spec_updated hook its spec key, else its project, and with `by_user` only `actor_kind` `user`; a decision_answered hook its task key, else its project. A hook fires only when the event's project is in its owner's scope (every project for a superleader session), so a key-only hook never fires for a project its session cannot see.
+
+The autoclose sweep fires the due time hooks (each claimed by an update guarded on the `next_fire_at` it read, so two api replicas never fire one twice) and the usage hooks from the windows it already read in that pass.
 
 ## Admin relay (superleader)
 

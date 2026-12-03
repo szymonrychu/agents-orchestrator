@@ -28,6 +28,7 @@ from agents_orchestrator.api import (
     envelope,
     errors,
     forward,
+    hook_events,
     messages,
     mindmap,
     presets,
@@ -196,6 +197,7 @@ def create_app(  # noqa: PLR0915
     app.include_router(backups.router)
     app.include_router(volumes.router)
     app.include_router(messages.router)
+    app.include_router(hook_events.router)
     app.include_router(streams.router)
     app.include_router(workspace.router)
 

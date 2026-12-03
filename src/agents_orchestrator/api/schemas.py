@@ -892,6 +892,7 @@ Notice = Literal[
     "usage_hard",
     "usage_lifted",
     "session_closed",
+    "hook",
 ]
 
 
