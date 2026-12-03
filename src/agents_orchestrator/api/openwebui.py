@@ -50,7 +50,7 @@ def openwebui_target(settings: Settings) -> forward_core.Target:
         settings.openwebui_token,
         STATE_ATTR,
         "openwebui_unavailable",
-        forward_core.TIMEOUT_SECONDS,
+        settings.openwebui_timeout_seconds,
     )
 
 

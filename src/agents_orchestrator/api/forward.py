@@ -161,7 +161,9 @@ async def forward_http(
     unavailable = ApiError(503, target.unavailable, f"{target.label} upstream is unavailable")
     try:
         async with asyncio.timeout(target.timeout):
-            upstream = await http.request(method, url, content=body, headers=headers)
+            upstream = await http.request(
+                method, url, content=body, headers=headers, timeout=target.timeout
+            )
     except (httpx.HTTPError, TimeoutError) as exc:
         log.warning("%s %s %s unavailable: %s", target.label, method, path, type(exc).__name__)
         raise unavailable from None

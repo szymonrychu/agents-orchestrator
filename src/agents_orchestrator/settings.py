@@ -425,6 +425,7 @@ class Settings(BaseSettings):
     openwebui_url: str = ""
     openwebui_token: str = Field(default="", repr=False)
     openwebui_max_body_bytes: int = Field(default=26214400, ge=1)  # 25 MiB, attach/artifact uploads
+    openwebui_timeout_seconds: float = Field(default=120.0, gt=0)  # outlasts the 10 s default
 
     # usage gate (agents-usage): url and service token come as a pair, or neither
     usage_url: str = ""
