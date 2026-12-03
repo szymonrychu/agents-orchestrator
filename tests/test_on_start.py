@@ -33,6 +33,7 @@ MEMBER = [
     "spec_comment", "spec_comments", "spec_queue",
     "plan_get", "plan_set", "plan_step_next", "plan_steps_push", "plan_export",
     "plan_questions_ask", "volumes", "volume_save", "history_search", "history_get", "handoffs",
+    "hook",
 ]  # fmt: skip
 LEADER_ONLY = [
     "handoff_submit", "scale", "session_send", "session_get", "session_patch",

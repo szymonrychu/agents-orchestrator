@@ -31,7 +31,7 @@ dev = [
     "ruff",
     "claude-code-wrapper @ git+https://github.com/szymonrychu/claude-code-wrapper@f6a824702206a95853d1e66c7c03d71355e329df",
     "moto[server]>=5.2.4",
-    "any-mcp-tatara-orchestrator @ git+https://github.com/szymonrychu/any-mcp-tatara-plugins@v0.64.0#subdirectory=orchestration/orchestrator",
+    "any-mcp-tatara-orchestrator @ git+https://github.com/szymonrychu/any-mcp-tatara-plugins@v0.73.0#subdirectory=orchestration/orchestrator",
 ]
 
 [tool.uv]

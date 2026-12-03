@@ -40,6 +40,7 @@ MEMBER_TOOLS = [
     "spec_comment", "spec_comments", "spec_queue",
     "plan_get", "plan_set", "plan_step_next", "plan_steps_push", "plan_export",
     "plan_questions_ask", "volumes", "volume_save", "history_search", "history_get", "handoffs",
+    "hook",
 ]  # fmt: skip
 # L, a superset of M: the hive leader (and every solo session) also hands over, scales its own
 # hive, messages and discards sessions of P, reads its own room and the project room, patches and
