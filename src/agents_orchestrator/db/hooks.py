@@ -69,6 +69,7 @@ class NewHook:
     prompt: str
     project: str | None = None
     target_session_id: uuid.UUID | None = None
+    deliver_to_session_id: uuid.UUID | None = None
     spec_key: str | None = None
     task_key: str | None = None
     metric: str | None = None
@@ -89,6 +90,8 @@ class Hook:
     project: str | None
     target_session_id: uuid.UUID | None
     target_slug: str | None
+    deliver_to_session_id: uuid.UUID | None
+    deliver_to_slug: str | None
     spec_key: str | None
     task_key: str | None
     metric: str | None
@@ -137,13 +140,23 @@ def time_problem(name: str, value: datetime, now: datetime) -> str | None:
     return None
 
 
-def text(hook_id: int, kind: str, detail: str, prompt: str) -> str:
-    return f"Hook H-{hook_id} fired ({kind}: {detail}): {prompt}"
+def text(hook_id: int, kind: str, detail: str, prompt: str, owner: str | None = None) -> str:
+    """The notice text; `owner` (the slug of the hook's session) only when it is delivered into
+    another session."""
+    sender = f" from {owner}" if owner else ""
+    return f"Hook H-{hook_id} fired ({kind}: {detail}){sender}: {prompt}"
 
+
+# The recipient of a delivered hook must be active too (the owner is checked by each statement).
+_RECIPIENT_ACTIVE = (
+    "(h.deliver_to_session_id IS NULL OR EXISTS (SELECT 1 FROM sessions r"
+    " WHERE r.id = h.deliver_to_session_id AND r.desired = 'active'))"
+)
 
 _SELECT = (
-    "SELECT h.*, t.slug AS target_slug FROM session_hooks h"
+    "SELECT h.*, t.slug AS target_slug, d.slug AS deliver_to_slug FROM session_hooks h"
     " LEFT JOIN sessions t ON t.id = h.target_session_id"
+    " LEFT JOIN sessions d ON d.id = h.deliver_to_session_id"
 )
 
 
@@ -166,15 +179,16 @@ async def create(conn: psycopg.AsyncConnection, session_id: uuid.UUID, new: NewH
             raise TooManyHooks(str(session_id))
         cur = await conn.execute(
             "INSERT INTO session_hooks (session_id, kind, prompt, project, target_session_id,"
-            " spec_key, task_key, metric, threshold_pct, interval_seconds, next_fire_at,"
-            " remaining_count, by_user, once)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            " deliver_to_session_id, spec_key, task_key, metric, threshold_pct, interval_seconds,"
+            " next_fire_at, remaining_count, by_user, once)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
             (
                 session_id,
                 new.kind,
                 new.prompt,
                 new.project,
                 new.target_session_id,
+                new.deliver_to_session_id,
                 new.spec_key,
                 new.task_key,
                 new.metric,
@@ -211,17 +225,23 @@ async def delete_own(conn: psycopg.AsyncConnection, session_id: uuid.UUID, hook_
 async def _deliver(
     conn: psycopg.AsyncConnection, row: Mapping[str, Any], kind: str, detail: str
 ) -> bool:
-    """Queue the hook's notice (regular lane); a session closing meanwhile is skipped."""
+    """Queue the hook's notice (regular lane) into its recipient, `deliver_to_session_id` else the
+    owner; a session closing meanwhile is skipped."""
+    recipient = row["deliver_to_session_id"] or row["session_id"]
+    owner = None
+    if recipient != row["session_id"]:
+        cur = await conn.execute("SELECT slug FROM sessions WHERE id = %s", (row["session_id"],))
+        owner = (await cur.fetchone())[0]
     try:
         await queue.enqueue_message(
             conn,
-            row["session_id"],
-            text(row["id"], kind, detail, row["prompt"]),
+            recipient,
+            text(row["id"], kind, detail, row["prompt"], owner),
             lane="regular",
             notice=NOTICE,
         )
     except queue.SessionBeingDeleted:
-        log.info("hook H-%s: session %s is closing; not fired", row["id"], row["session_id"])
+        log.info("hook H-%s: session %s is closing; not fired", row["id"], recipient)
         return False
     return True
 
@@ -232,7 +252,7 @@ async def _one(conn: psycopg.AsyncConnection, sql: str, params: tuple) -> dict[s
         return await cur.fetchone()
 
 
-_RETURNING = " RETURNING id, session_id, kind, prompt, interval_seconds"
+_RETURNING = " RETURNING id, session_id, deliver_to_session_id, kind, prompt, interval_seconds"
 
 
 async def claim_time(conn: psycopg.AsyncConnection, hook_id: int, seen: datetime) -> bool:
@@ -273,7 +293,7 @@ async def fire_due(conn: psycopg.AsyncConnection) -> int:
             "SELECT h.id, h.next_fire_at FROM session_hooks h"
             " JOIN sessions s ON s.id = h.session_id"
             " WHERE h.kind IN ('at', 'every') AND h.next_fire_at <= now()"
-            " AND s.desired = 'active' ORDER BY h.next_fire_at LIMIT %s",
+            f" AND s.desired = 'active' AND {_RECIPIENT_ACTIVE} ORDER BY h.next_fire_at LIMIT %s",
             (_DUE_BATCH,),
         )
         due = await cur.fetchall()
@@ -304,8 +324,10 @@ async def fire_usage(conn: psycopg.AsyncConnection, windows: Mapping[str, Readin
                     "UPDATE session_hooks h SET armed = false, fire_count = h.fire_count + 1,"
                     " last_fired_at = now() FROM sessions s"
                     " WHERE s.id = h.session_id AND s.desired = 'active' AND h.kind = 'usage'"
+                    f" AND {_RECIPIENT_ACTIVE}"
                     " AND h.metric = %s AND h.armed AND h.threshold_pct <= %s"
-                    " RETURNING h.id, h.session_id, h.prompt, h.threshold_pct, h.once",
+                    " RETURNING h.id, h.session_id, h.deliver_to_session_id, h.prompt,"
+                    " h.threshold_pct, h.once",
                     (metric, pct),
                 )
                 rows = await cur.fetchall()
@@ -332,7 +354,8 @@ async def fire_session_stopped(
                 "DELETE FROM session_hooks h USING sessions s"
                 " WHERE h.target_session_id = %s AND h.kind = 'session_stopped'"
                 " AND s.id = h.session_id AND s.desired = 'active'"
-                " RETURNING h.id, h.session_id, h.prompt",
+                f" AND {_RECIPIENT_ACTIVE}"
+                " RETURNING h.id, h.session_id, h.deliver_to_session_id, h.prompt",
                 (target_id,),
             )
             rows = await cur.fetchall()
@@ -396,8 +419,8 @@ async def fire_event(conn: psycopg.AsyncConnection, event: Event) -> int:
             await cur.execute(
                 "UPDATE session_hooks h SET fire_count = h.fire_count + 1, last_fired_at = now()"
                 " FROM sessions s WHERE s.id = h.session_id AND s.desired = 'active'"
-                f" AND {_EVENT_KIND} AND {_OWNER_SCOPE} AND {_EVENT_MATCH}"
-                " RETURNING h.id, h.session_id, h.prompt, h.once",
+                f" AND {_RECIPIENT_ACTIVE} AND {_EVENT_KIND} AND {_OWNER_SCOPE} AND {_EVENT_MATCH}"
+                " RETURNING h.id, h.session_id, h.deliver_to_session_id, h.prompt, h.once",
                 params,
             )
             rows = await cur.fetchall()

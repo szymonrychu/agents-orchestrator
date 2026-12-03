@@ -217,3 +217,24 @@ async def test_list_and_delete_touch_only_own_hooks(pool):
         assert await hooks.delete_own(conn, mine["id"], h.id) is True
         assert await hooks.list_own(conn, mine["id"]) == []
     assert await _hook_row(pool, other.id) is not None
+
+
+@pytest.mark.parametrize("recipient_desired", ["active", "deleting"])
+async def test_deliver_to_fires_into_the_recipient_only_while_it_is_active(pool, recipient_desired):
+    owner = await insert_session(pool, slug="owner")
+    recipient = await insert_session(pool, slug="recipient")
+    h = await _hook(pool, owner["id"], deliver_to_session_id=recipient["id"], prompt="go")
+    await _due(pool, h.id)
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE sessions SET desired = %s WHERE id = %s", (recipient_desired, recipient["id"])
+        )
+    assert await _fire_due(pool) == (1 if recipient_desired == "active" else 0)
+    assert await _notices(pool, owner["id"]) == []
+    got = await _notices(pool, recipient["id"])
+    if recipient_desired == "active":
+        assert len(got) == 1
+        assert got[0].startswith(f"Hook H-{h.id} fired (at: ")
+        assert got[0].endswith(") from owner: go")
+    else:
+        assert got == []

@@ -350,3 +350,49 @@ async def test_sweep_fires_due_time_and_usage_hooks(api, seats, pool, dsn):
 @pytest.mark.parametrize("hook_id", ["H-²", "H-٣", "H-1234567890123456789", "H-", "H--1", "²"])
 async def test_delete_malformed_hook_id_is_404(api, seats, hook_id):
     assert_error(await api.delete(seats["A2"], hook_id), 404, "not_found")
+
+
+async def test_deliver_to_is_superleader_only_403(api, seats):
+    r = await api.create(seats["A2"], kind="at", at=_soon(hours=1), deliver_to="two-a1")
+    assert_error(r, 403, "deliver_to_forbidden")
+
+
+@pytest.mark.parametrize(
+    "slug", ["missing", "two-s", "deleting"], ids=["unknown", "own", "closing"]
+)
+async def test_deliver_to_needs_an_active_peer_404(api, seats, pool, slug):
+    if slug == "deleting":
+        async with pool.connection() as conn:
+            await conn.execute("UPDATE sessions SET desired = 'deleting' WHERE slug = 'two-b1'")
+        slug = "two-b1"
+    r = await api.create(seats["S"], kind="at", at=_soon(hours=1), deliver_to=slug)
+    assert_error(r, 404, "not_found")
+
+
+async def test_deliver_to_hook_is_listed_with_the_recipient(api, seats):
+    r = await api.create(seats["S"], kind="at", at=_soon(hours=1), deliver_to="two-b1")
+    assert r.status_code == 201, r.text
+    assert r.json()["deliver_to"] == "two-b1"
+    assert (await api.list(seats["S"])).json()["hooks"][0]["deliver_to"] == "two-b1"
+    assert (await api.create(seats["S"], kind="spec_created")).json()["deliver_to"] is None
+
+
+async def test_superleader_hook_on_one_session_stopping_reaches_another(api, seats):
+    h = (
+        await api.create(seats["S"], kind="session_stopped", session="two-a1", deliver_to="two-b1")
+    ).json()["id"]
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=api.app, client=MAIN_PEER), base_url="http://orch"
+    ) as http:
+        assert (await http.delete(f"/api/v1/sessions/{seats['A1'].id}")).status_code == 202
+    assert await api.notices(seats["B1"].id) == [
+        f"Hook {h} fired (session_stopped: two-a1) from two-s: wake up"
+    ]
+    assert await api.notices(seats["S"].id) == []
+
+
+async def test_deliver_to_hook_dies_with_the_recipient(api, seats, pool):
+    await api.create(seats["S"], kind="at", at=_soon(hours=1), deliver_to="two-b1")
+    async with pool.connection() as conn:
+        await conn.execute("DELETE FROM sessions WHERE id = %s", (seats["B1"].id,))
+    assert (await api.list(seats["S"])).json() == {"hooks": []}
