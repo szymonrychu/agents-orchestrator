@@ -111,3 +111,26 @@ async def test_default_cap_is_25_mib_not_the_shared_256_kib(monkeypatch):
     )
     body = b"a" * (300 * 1024)
     assert (await rig.call("POST", "/agent/v1/openwebui/attach", content=body)).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "relay,path,expected",
+    [
+        ("openwebui", "/agent/v1/openwebui/channel", 33.0),
+        ("mindmap", "/agent/v1/mindmap/maps", 10.0),
+    ],
+)
+async def test_each_relay_sends_upstream_with_its_own_timeout(monkeypatch, relay, path, expected):
+    rig = rig_for(
+        monkeypatch,
+        openwebui_timeout_seconds=33.0,
+        mindmap_url="http://mindmap.test:8082",
+        mindmap_token="mm-" + secrets.token_hex(16),
+    )
+    rig.app.state.mindmap_http = httpx.AsyncClient(
+        transport=httpx.MockTransport(rig.upstream.handler)
+    )
+    r = await rig.call("GET", path)
+    assert r.status_code == 200, r.text
+    (sent,) = rig.upstream.seen
+    assert sent.extensions["timeout"]["read"] == expected
