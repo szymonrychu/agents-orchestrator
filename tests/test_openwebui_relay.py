@@ -81,3 +81,33 @@ async def test_odd_segments_are_404(monkeypatch, tail):
 def test_token_and_url_come_as_a_pair():
     with pytest.raises(SettingsError):
         Settings(database_url="postgresql://unused/db", openwebui_url=OW_URL)
+
+
+async def test_body_cap_is_own_limit_413(monkeypatch):
+    cap = 4096
+    rig = rig_for(monkeypatch, openwebui_max_body_bytes=cap)
+    over = await rig.call("POST", "/agent/v1/openwebui/attach", content=b"a" * (cap + 1))
+    assert_error(over, 413, "payload_too_large")
+
+    async def chunks():
+        for _ in range(cap // 1024 + 1):
+            yield b"a" * 1024
+
+    assert_error(
+        await rig.call("PUT", "/agent/v1/openwebui/attach", content=chunks()),
+        413,
+        "payload_too_large",
+    )
+    assert rig.upstream.seen == []
+    assert (
+        await rig.call("POST", "/agent/v1/openwebui/attach", content=b"a" * cap)
+    ).status_code == 200
+
+
+async def test_default_cap_is_25_mib_not_the_shared_256_kib(monkeypatch):
+    rig = rig_for(monkeypatch)
+    assert (
+        Settings(database_url="postgresql://unused/db").openwebui_max_body_bytes == 25 * 1024 * 1024
+    )
+    body = b"a" * (300 * 1024)
+    assert (await rig.call("POST", "/agent/v1/openwebui/attach", content=body)).status_code == 200

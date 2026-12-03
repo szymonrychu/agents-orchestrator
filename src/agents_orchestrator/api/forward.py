@@ -64,20 +64,20 @@ async def touch_on_success(pool: Any, session_id: uuid.UUID, status: int) -> Non
         log.exception("relay: could not stamp last_update_at of session %s", session_id)
 
 
-def too_large() -> ApiError:
-    return ApiError(413, "payload_too_large", f"the request body exceeds {MAX_BODY_BYTES} bytes")
+def too_large(limit: int = MAX_BODY_BYTES) -> ApiError:
+    return ApiError(413, "payload_too_large", f"the request body exceeds {limit} bytes")
 
 
-async def capped_body(request: Request) -> bytes:
+async def capped_body(request: Request, limit: int = MAX_BODY_BYTES) -> bytes:
     declared = request.headers.get("content-length")
-    if declared is not None and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
-        raise too_large()
+    if declared is not None and declared.isdigit() and int(declared) > limit:
+        raise too_large(limit)
     chunks: list[bytes] = []
     size = 0
     async for chunk in request.stream():
         size += len(chunk)
-        if size > MAX_BODY_BYTES:
-            raise too_large()
+        if size > limit:
+            raise too_large(limit)
         chunks.append(chunk)
     return b"".join(chunks)
 

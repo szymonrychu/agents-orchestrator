@@ -3,7 +3,8 @@
 Any agent of a session whose spec sets `openwebui` reaches the agents-openwebui-connector agent
 listener through the orchestrator: the caller is verified (`require_agent`), a session without
 `spec.openwebui` is 403 `openwebui_not_enabled`, an unset `ORCH_OPENWEBUI_URL` is 503
-`openwebui_unavailable`, the body is capped at 256 KiB (413 `payload_too_large`), and the call goes
+`openwebui_unavailable`, the body is capped at `ORCH_OPENWEBUI_MAX_BODY_BYTES` (25 MiB; 413
+`payload_too_large`), and the call goes
 to `{ORCH_OPENWEBUI_URL}/openwebui/v1/{path}` carrying only the service bearer
 (`ORCH_OPENWEBUI_TOKEN`), `X-Orch-Session`, `X-Orch-Slug` and `X-Orch-Agent` of the caller (the
 shared `forward` core, never an inbound header). The upstream status and JSON body (a 204 stays a
@@ -36,7 +37,7 @@ _RESPONSES: dict[int | str, dict[str, str]] = {
     401: {"description": "unauthorized: missing or invalid agent credentials"},
     403: {"description": "forbidden (not a live agent pod) or openwebui_not_enabled"},
     404: {"description": "not_found: the path has an empty, . or .. segment"},
-    413: {"description": "payload_too_large: the body exceeds 256 KiB"},
+    413: {"description": "payload_too_large: the body exceeds ORCH_OPENWEBUI_MAX_BODY_BYTES"},
     503: {"description": "openwebui_unavailable: no connector configured or the call failed"},
 }
 
@@ -70,7 +71,11 @@ async def item(path: str, request: Request, agent: Caller, pool: Pool, settings:
         raise ApiError(403, "openwebui_not_enabled", "this session has no Open WebUI chat")
     if not settings.openwebui_available:
         raise ApiError(503, "openwebui_unavailable", "no Open WebUI connector is configured")
-    body = await forward_core.capped_body(request) if request.method in _WRITES else None
+    body = (
+        await forward_core.capped_body(request, settings.openwebui_max_body_bytes)
+        if request.method in _WRITES
+        else None
+    )
     status, content = await forward_core.forward(
         request,
         openwebui_target(settings),
