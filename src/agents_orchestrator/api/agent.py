@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hmac
 import posixpath
+import re
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -1171,7 +1172,7 @@ async def hook_list(agent: Caller, pool: Pool) -> HooksOut:
 @router.delete("/hooks/{hook_id}", status_code=204, summary="Delete one of the caller's hooks")
 async def hook_delete(hook_id: str, agent: Caller, pool: Pool) -> Response:
     number = hook_id.removeprefix("H-")
-    if not number.isdigit():
+    if not re.fullmatch(r"[0-9]{1,18}", number):
         raise ApiError(404, "not_found", "hook not found")
     async with pool.connection() as conn:
         if not await hooks.delete_own(conn, agent.session_id, int(number)):

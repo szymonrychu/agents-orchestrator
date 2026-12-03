@@ -356,12 +356,18 @@ _OWNER_SCOPE = (
     "(COALESCE((s.spec->>'session_messaging')::boolean, false)"
     " OR s.project = %(project)s OR %(project)s = ANY(s.extra_projects))"
 )
+# An answered question of a spec (the event carries its spec key) also counts as an update of
+# that spec for the spec_updated hooks.
+_EVENT_KIND = (
+    "(h.kind = %(kind)s OR (h.kind = 'spec_updated' AND %(kind)s = 'decision_answered'))"
+)
 _EVENT_MATCH = """
 CASE h.kind
   WHEN 'spec_created' THEN h.project = %(project)s
   WHEN 'spec_updated' THEN
     (CASE WHEN h.spec_key IS NOT NULL THEN h.spec_key = %(spec)s ELSE h.project = %(project)s END)
     AND (NOT h.by_user OR %(actor)s = 'user')
+    AND (%(kind)s = 'spec_updated' OR %(spec)s IS NOT NULL)
   WHEN 'decision_answered' THEN
     CASE WHEN h.task_key IS NOT NULL THEN h.task_key = %(task)s ELSE h.project = %(project)s END
   ELSE false
@@ -392,7 +398,7 @@ async def fire_event(conn: psycopg.AsyncConnection, event: Event) -> int:
             await cur.execute(
                 "UPDATE session_hooks h SET fire_count = h.fire_count + 1, last_fired_at = now()"
                 " FROM sessions s WHERE s.id = h.session_id AND s.desired = 'active'"
-                f" AND h.kind = %(kind)s AND {_OWNER_SCOPE} AND {_EVENT_MATCH}"
+                f" AND {_EVENT_KIND} AND {_OWNER_SCOPE} AND {_EVENT_MATCH}"
                 " RETURNING h.id, h.session_id, h.prompt, h.once",
                 params,
             )

@@ -246,10 +246,27 @@ async def test_event_fires_matching_hooks_into_their_sessions(api, seats):
         ({"kind": "decision_answered", "task": "T-3"}, _ev("decision_answered", task="T-4"), 0),
         ({"kind": "decision_answered"}, _ev("decision_answered", task="T-4"), 1),
         ({"kind": "spec_updated", "spec": "S-7"}, _ev(spec="S-7", project="b"), 0),
+        ({"kind": "spec_updated", "spec": "S-7"}, _ev("decision_answered", spec="S-7", task="T-1"), 1),
+        ({"kind": "spec_updated", "spec": "S-7"}, _ev("decision_answered", spec="S-8", task="T-1"), 0),
+        ({"kind": "spec_updated", "spec": "S-7"}, _ev("decision_answered", task="T-1"), 0),
+        ({"kind": "spec_updated"}, _ev("decision_answered", spec="S-8", task="T-1"), 1),
+        (
+            {"kind": "spec_updated", "spec": "S-7"},
+            _ev("decision_answered", spec="S-7", task="T-1", actor_kind="agent"),
+            0,
+        ),
+        (
+            {"kind": "spec_updated", "spec": "S-7", "by_user": False},
+            _ev("decision_answered", spec="S-7", task="T-1", actor_kind="agent"),
+            1,
+        ),
+        ({"kind": "decision_answered", "task": "T-1"}, _ev("decision_answered", spec="S-7", task="T-1"), 1),
     ],
     ids=[
         "by-user-skips-agent", "any-actor", "project-match", "other-spec", "created",
         "kind-mismatch", "task-match", "other-task", "decision-project", "outside-owner-scope",
+        "answer-fires-spec-hook", "answer-other-spec", "answer-without-spec", "answer-project-hook",
+        "answer-by-user-skips-agent", "answer-any-actor", "answer-still-fires-decision-hook",
     ],
 )  # fmt: skip
 async def test_event_matching(api, seats, hook, event, fired):
@@ -324,3 +341,8 @@ async def test_sweep_fires_due_time_and_usage_hooks(api, seats, pool, dsn):
     await autoclose.sweep_once(pool, _settings(dsn), FakeUsage(weekly(97.0)))
     texts = await api.notices(seats["A2"].id)
     assert sorted(t.split(" fired")[0] for t in texts) == sorted([f"Hook {usage}", f"Hook {at}"])
+
+
+@pytest.mark.parametrize("hook_id", ["H-²", "H-٣", "H-1234567890123456789", "H-", "H--1", "²"])
+async def test_delete_malformed_hook_id_is_404(api, seats, hook_id):
+    assert_error(await api.delete(seats["A2"], hook_id), 404, "not_found")
