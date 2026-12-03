@@ -358,9 +358,7 @@ _OWNER_SCOPE = (
 )
 # An answered question of a spec (the event carries its spec key) also counts as an update of
 # that spec for the spec_updated hooks.
-_EVENT_KIND = (
-    "(h.kind = %(kind)s OR (h.kind = 'spec_updated' AND %(kind)s = 'decision_answered'))"
-)
+_EVENT_KIND = "(h.kind = %(kind)s OR (h.kind = 'spec_updated' AND %(kind)s = 'decision_answered'))"
 _EVENT_MATCH = """
 CASE h.kind
   WHEN 'spec_created' THEN h.project = %(project)s

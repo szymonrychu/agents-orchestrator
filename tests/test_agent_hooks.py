@@ -219,6 +219,10 @@ def _ev(kind: str = "spec_updated", **over) -> dict:
     return {"kind": kind, "project": "a", "actor_kind": "user", **over}
 
 
+def _ans(**over) -> dict:
+    return _ev("decision_answered", task="T-1", **over)
+
+
 async def test_event_fires_matching_hooks_into_their_sessions(api, seats):
     h = (await api.create(seats["A2"], kind="spec_updated", spec="S-7")).json()["id"]
     r = await api.event(_ev(spec="S-7", detail="answered questions"))
@@ -246,21 +250,21 @@ async def test_event_fires_matching_hooks_into_their_sessions(api, seats):
         ({"kind": "decision_answered", "task": "T-3"}, _ev("decision_answered", task="T-4"), 0),
         ({"kind": "decision_answered"}, _ev("decision_answered", task="T-4"), 1),
         ({"kind": "spec_updated", "spec": "S-7"}, _ev(spec="S-7", project="b"), 0),
-        ({"kind": "spec_updated", "spec": "S-7"}, _ev("decision_answered", spec="S-7", task="T-1"), 1),
-        ({"kind": "spec_updated", "spec": "S-7"}, _ev("decision_answered", spec="S-8", task="T-1"), 0),
-        ({"kind": "spec_updated", "spec": "S-7"}, _ev("decision_answered", task="T-1"), 0),
-        ({"kind": "spec_updated"}, _ev("decision_answered", spec="S-8", task="T-1"), 1),
+        ({"kind": "spec_updated", "spec": "S-7"}, _ans(spec="S-7"), 1),
+        ({"kind": "spec_updated", "spec": "S-7"}, _ans(spec="S-8"), 0),
+        ({"kind": "spec_updated", "spec": "S-7"}, _ans(), 0),
+        ({"kind": "spec_updated"}, _ans(spec="S-8"), 1),
         (
             {"kind": "spec_updated", "spec": "S-7"},
-            _ev("decision_answered", spec="S-7", task="T-1", actor_kind="agent"),
+            _ans(spec="S-7", actor_kind="agent"),
             0,
         ),
         (
             {"kind": "spec_updated", "spec": "S-7", "by_user": False},
-            _ev("decision_answered", spec="S-7", task="T-1", actor_kind="agent"),
+            _ans(spec="S-7", actor_kind="agent"),
             1,
         ),
-        ({"kind": "decision_answered", "task": "T-1"}, _ev("decision_answered", spec="S-7", task="T-1"), 1),
+        ({"kind": "decision_answered", "task": "T-1"}, _ans(spec="S-7"), 1),
     ],
     ids=[
         "by-user-skips-agent", "any-actor", "project-match", "other-spec", "created",
