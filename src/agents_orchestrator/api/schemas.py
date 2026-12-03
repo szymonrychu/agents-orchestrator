@@ -512,6 +512,8 @@ class SessionView(BaseModel):
     hive: bool
     max_replicas: int
     static: bool
+    # Open WebUI session chat mode (S-214); null = off
+    openwebui: Literal["on_top", "instead"] | None = None
     leader_agent_id: uuid.UUID | None
     leader_epoch: int | None
     leader_since: datetime | None
