@@ -339,6 +339,7 @@ ALONE_SESSION_TOOLS = [
     "spec_comment", "spec_comments", "spec_queue",
     "plan_get", "plan_set", "plan_step_next", "plan_steps_push", "plan_export",
     "plan_questions_ask", "volumes", "volume_save", "history_search", "history_get", "handoffs",
+    "hook",
     "handoff_submit", "session_send", "session_get", "session_patch", "session_discard",
     "chat_rooms", "chat_attachment", "project_chat_read", "proposal_put", "proposal_get",
     "preset_get", "usage", "self_close",
