@@ -62,7 +62,7 @@ _SUMMARY = "Open WebUI session chat (connector) as the caller's session"
 @router.patch("/{path:path}", summary=_SUMMARY, responses=_RESPONSES)
 @router.delete("/{path:path}", summary=_SUMMARY, responses=_RESPONSES)
 async def item(path: str, request: Request, agent: Caller, pool: Pool, settings: Cfg) -> Response:
-    if any(seg in ("", ".", "..") for seg in path.split("/")):
+    if any(seg in ("", ".", "..") for seg in path.split("/")) or any(c in path for c in "?#\\"):
         raise ApiError(404, "not_found", "no such relay path")
     async with pool.connection() as conn:
         own = await _session(conn, agent)

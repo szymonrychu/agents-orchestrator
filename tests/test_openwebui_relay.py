@@ -71,7 +71,7 @@ async def test_failed_upstream_is_503(monkeypatch):
     assert_error(await rig.call("GET", "/agent/v1/openwebui/channel"), 503, "openwebui_unavailable")
 
 
-@pytest.mark.parametrize("tail", ["/a/%2e%2e/b", "/a//b", "/a/"])
+@pytest.mark.parametrize("tail", ["/a/%2e%2e/b", "/a//b", "/a/", "/a%3Fx=1", "/a%23frag", "/a%5Cb"])
 async def test_odd_segments_are_404(monkeypatch, tail):
     rig = rig_for(monkeypatch)
     assert_error(await rig.call("GET", "/agent/v1/openwebui" + tail), 404, "not_found")
