@@ -54,6 +54,7 @@ def _backup_name(name: str) -> str:
 
 async def _view(conn: psycopg.AsyncConnection, v: repo.Volume) -> schemas.VolumeView:
     current = await backups_repo.current(conn, _backup_name(v.name))
+    result, reason = await repo.last_save(conn, v.id) or (None, None)
     return schemas.VolumeView(
         id=v.id,
         name=v.name,
@@ -70,6 +71,8 @@ async def _view(conn: psycopg.AsyncConnection, v: repo.Volume) -> schemas.Volume
         current_version=current.id if current else None,
         content_version=v.content_version,
         last_save_at=current.created_at if current else None,
+        last_save_result=result,
+        last_save_reason=reason,
         created_at=v.created_at,
     )
 

@@ -480,6 +480,9 @@ class VolumeReconciler:
         if broke or result.get("state") not in ok_states:
             raw = str(result.get("reason") or result.get("state") or "")[:REASON_MAX]
             log.warning("volume %s: the %s Job reported: %s", vol.name, action, raw)
+            if "HTTP 403" in raw:
+                log.error("volume %s: the %s was refused by the storage", vol.name, action)
+                return "failed", None, "storage_refused"
             missing = "NoSuchKey" in raw or "HTTP 404" in raw
             return "failed", None, "object_missing" if missing else "transfer_failed"
         return "ok", result, None

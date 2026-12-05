@@ -41,6 +41,7 @@ JOB_REASONS = frozenset(
         "job_timeout",
         "transfer_failed",
         "object_missing",
+        "storage_refused",
         "job_create_failed",
         "record_failed",
         "no_request",
@@ -1032,6 +1033,19 @@ async def finish_save(
         await record_event(
             conn, volume_id, kind, actor_kind="system", actor="reconciler", detail=detail
         )
+
+
+async def last_save(
+    conn: psycopg.AsyncConnection, volume_id: uuid.UUID
+) -> tuple[str, str | None] | None:
+    """(`ok` or `failed`, fixed reason or None) of the newest finished save, None before any."""
+    cur = await conn.execute(
+        "SELECT kind, detail->>'reason' FROM volume_events WHERE volume_id = %s"
+        " AND kind IN ('saved', 'save_unchanged', 'save_failed') ORDER BY id DESC LIMIT 1",
+        (volume_id,),
+    )
+    row = await cur.fetchone()
+    return None if row is None else ("failed" if row[0] == "save_failed" else "ok", row[1])
 
 
 async def claimed_volume_ids(

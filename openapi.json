@@ -9431,6 +9431,32 @@
             ],
             "title": "Last Save At"
           },
+          "last_save_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Save Reason"
+          },
+          "last_save_result": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ok",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Save Result"
+          },
           "mounted": {
             "title": "Mounted",
             "type": "integer"
@@ -9500,6 +9526,8 @@
           "current_version",
           "content_version",
           "last_save_at",
+          "last_save_result",
+          "last_save_reason",
           "created_at",
           "presets",
           "claims",
@@ -9837,6 +9865,32 @@
             ],
             "title": "Last Save At"
           },
+          "last_save_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Save Reason"
+          },
+          "last_save_result": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ok",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Save Result"
+          },
           "mounted": {
             "title": "Mounted",
             "type": "integer"
@@ -9892,6 +9946,8 @@
           "current_version",
           "content_version",
           "last_save_at",
+          "last_save_result",
+          "last_save_reason",
           "created_at"
         ],
         "title": "VolumeView",
