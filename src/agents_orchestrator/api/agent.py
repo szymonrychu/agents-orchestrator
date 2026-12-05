@@ -8,6 +8,7 @@ header is read (D22).
 from __future__ import annotations
 
 import hmac
+import logging
 import posixpath
 import re
 import uuid
@@ -64,6 +65,8 @@ from agents_orchestrator.spec import WORKDIR_ROOT
 from agents_orchestrator.tokens import tokens_for
 
 router = APIRouter(prefix="/agent/v1", tags=["agent"])
+log = logging.getLogger(__name__)
+
 
 _UNAUTHORIZED = "missing or invalid agent credentials"
 
@@ -369,7 +372,9 @@ async def close(agent: Caller, body: CloseRequest, pool: Pool, settings: Cfg) ->
     unhandled incoming session message it received (409 `unhandled_messages`, the error lists
     them in `messages` as `{id, from}`), not being discarded (409 `session_deleting`). The sweeper
     discards the session `ORCH_CLOSE_GRACE_SECONDS` after the request; a repeat call keeps the
-    first request."""
+    first request. After the close request commits, the reason is queued as a session_closed
+    notice, best-effort, to the active senders of the `handled` ids and, on the first request
+    only, to the creating superleader."""
     async with pool.connection() as conn:
         session = await _session(conn, agent)
         if not await _leads(conn, agent, session):
@@ -392,6 +397,21 @@ async def close(agent: Caller, body: CloseRequest, pool: Pool, settings: Cfg) ->
             ) from None
         except sessions_repo.SessionNotFound:
             raise ApiError(404, "not_found", "session not found") from None
+        # Decision 1110: tell the requesters (body.handled, so a retry still reaches them) and,
+        # on the first request, the creating superleader. Commit first: the closer's row lock must
+        # be gone before a notice share-locks a recipient (deadlock between sessions closing
+        # toward each other, see Discarded.tell).
+        recipients = await session_messaging.handled_senders(conn, agent.session_id, body.handled)
+        if session.created_by_session is not None and not out.already:
+            recipients.add(session.created_by_session)
+        recipients.discard(agent.session_id)
+        await conn.commit()
+        text = f"{session.slug} is closing: {out.session.close_reason}"
+        for rid in recipients:
+            try:
+                await session_messaging.notify_closed(conn, rid, text)
+            except Exception:
+                log.exception("session_closed notice to %s about %s failed", rid, session.slug)
     assert out.session.close_requested_at is not None and out.session.close_reason is not None
     return CloseRequested(
         session_id=out.session.id,
