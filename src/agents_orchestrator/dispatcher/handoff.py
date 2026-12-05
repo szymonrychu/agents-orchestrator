@@ -1614,9 +1614,8 @@ async def _check_successor(
         waiting_on = (row.inflight or {}).get("waiting_on")
         if waiting_on:
             text = handoff_texts.waiting_on_text().replace("{waiting_on}", ", ".join(waiting_on))
-            await queue.enqueue_message(
-                conn, row.session_id, text, row.agent_id, notice="handoff_nudge"
-            )
+            # a plain message: the delivery gate cancels a `handoff_nudge` once the row submitted
+            await queue.enqueue_message(conn, row.session_id, text, row.agent_id)
         else:
             await notify(conn, leadership.CHANNEL, {"session_id": str(row.session_id)})
     elif phase == "moving":
@@ -1644,7 +1643,9 @@ async def _check_successor(
             log.warning("handoff %s: handover notice to the successor still pending", row.id)
 
 
-async def _check_successors(conn: psycopg.AsyncConnection, settings: Settings, policy: Any) -> None:
+async def _check_successors(
+    conn: psycopg.AsyncConnection, settings: Settings, policy: leadership.PassPolicy
+) -> None:
     for row in await handoffs.successor_check_rows(conn, settings.handoff_successor_check_seconds):
         phase = await handoffs.mark_successor_checked(conn, row.id)
         if phase is not None:

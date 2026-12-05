@@ -390,3 +390,16 @@ async def test_successor_check_nudges_a_blocked_submit_once(pool, settings, tb):
     await _run(pool, settings, tb)
     (text,) = await _messages(pool, lead["id"])
     assert "still waiting on: subagent a1." in text
+    # delivered, not cancelled by the handoff gate: a claim picks it for the agent
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE agents SET ready = true, url = 'http://a', wrapper_session_id = 'w'"
+            " WHERE id = %s",
+            (lead["id"],),
+        )
+    await set_agent_status(pool, lead["id"], state="idle")
+    async with pool.connection() as conn:
+        claim = await queue.claim_and_pick(conn)
+    assert claim is not None
+    assert claim.agent_id == lead["id"]
+    assert "still waiting on: subagent a1." in claim.text
