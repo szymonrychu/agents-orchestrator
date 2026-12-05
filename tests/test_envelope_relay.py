@@ -7,6 +7,7 @@ import json
 from typing import Any
 
 import httpx
+import pytest
 from factories import insert_agent, insert_session, insert_turn, set_agent_status
 from psycopg.rows import dict_row
 
@@ -188,6 +189,46 @@ async def test_5xx_and_network_errors_retry_then_fail_after_five_attempts(pool, 
     assert rows[0][1] == "failed" and rows[0][4] == MAX_ATTEMPTS
     assert len(up.calls) == MAX_ATTEMPTS + 1  # the failed row's five tries, then row 2
     assert rows[1][:2] == (2, "accepted")
+
+
+async def test_failed_after_max_attempts_after_turn_ended_tells_the_agent(pool, dsn):
+    s, a = await _seed(pool)
+    await insert_turn(pool, a["id"], turn_id="t1", status="completed")
+    async with pool.connection() as conn:
+        await conn.execute("UPDATE turns SET completed_at = now() WHERE turn_id = 't1'")
+    await _insert(pool, _row(s, a, 1, turn_id="t1"))
+    clock = Clock()
+    up = Upstream(default=httpx.Response(503, json={}))
+    w = _worker(pool, dsn, up, clock)
+    for _ in range(MAX_ATTEMPTS):
+        await w.drain()
+        clock.now += 1000
+    rid = (await _ids(pool))[0]
+    assert [m[0] for m in await _refused_messages(pool, s["id"])] == [
+        f'<message-in channel="notice" from="{s["slug"]}" for="a{rid}" status="failed"'
+        ' reason="http_503"/>\n'
+    ]
+
+
+@pytest.mark.parametrize(
+    ("upstream_status", "code"), [(404, "file_not_found"), (422, "files_not_allowed")]
+)
+async def test_files_refused_by_chat_upstream_tell_the_agent(pool, dsn, upstream_status, code):
+    s, a = await _seed(pool)
+    await insert_turn(pool, a["id"], turn_id="t1", status="completed")
+    async with pool.connection() as conn:
+        await conn.execute("UPDATE turns SET completed_at = now() WHERE turn_id = 't1'")
+    await _insert(pool, _row(s, a, 1, turn_id="t1", files=("a.png",)))
+    err = {"error": {"code": code, "message": "no"}}
+    up = Upstream(httpx.Response(upstream_status, json=err))
+    await _worker(pool, dsn, up).drain()
+    assert up.bodies()[0]["files"] == ["a.png"]
+    assert (await _rows(pool))[0][1:3] == ("refused", code)
+    rid = (await _ids(pool))[0]
+    assert [m[0] for m in await _refused_messages(pool, s["id"])] == [
+        f'<message-in channel="notice" from="{s["slug"]}" for="a{rid}" status="refused"'
+        f' reason="{code}"/>\n'
+    ]
 
 
 async def test_unexpected_error_after_claim_is_unknown_outcome(pool, dsn):

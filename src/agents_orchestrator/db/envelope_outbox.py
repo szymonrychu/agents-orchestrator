@@ -97,6 +97,17 @@ async def insert_rows(conn: psycopg.AsyncConnection, rows: Sequence[Row]) -> int
     return inserted
 
 
+async def row_at(conn: psycopg.AsyncConnection, r: Row) -> dict[str, Any] | None:
+    """The stored row for an inserted Row's (agent, wrapper session, event, index) key."""
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            f"SELECT {_COLUMNS} FROM envelope_outbox WHERE agent_id = %s AND wrapper_session_id"
+            " = %s AND event_seq = %s AND envelope_index = %s",
+            (r.agent_id, r.wrapper_session_id, r.event_seq, r.envelope_index),
+        )
+        return await cur.fetchone()
+
+
 async def claim_next(conn: psycopg.AsyncConnection, session_id: uuid.UUID) -> dict[str, Any] | None:
     """Move the oldest queued row of the session to `sending`, unless one is already sending
     (one row at a time keeps the message order). Returns the claimed row.

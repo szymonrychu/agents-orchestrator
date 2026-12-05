@@ -36,6 +36,7 @@ from agents_orchestrator.api.scope import scope_of
 from agents_orchestrator.db import envelope_outbox, leadership
 from agents_orchestrator.db import sessions as sessions_repo
 from agents_orchestrator.db.envelope_outbox import Row
+from agents_orchestrator.envelope_outbox.worker import tell_row
 from agents_orchestrator.settings import Settings
 
 REGISTRY = merge_registries(CHAT_TAGS, HIVE_TAGS)
@@ -281,7 +282,7 @@ async def project_assistant_text(
     rows = [r for _, r in tagged]
     await envelope_outbox.insert_rows(conn, rows)
     if common["turn_id"] is None:
-        # Without a turn the Stop gate cannot see the row and no notice can reach the agent.
+        # Without a turn the Stop gate cannot see the row: tell the agent now.
         for r in rows:
             if r.status == "invalid":
                 log.warning(
@@ -292,3 +293,6 @@ async def project_assistant_text(
                     r.envelope_index,
                     r.error_code,
                 )
+                stored = await envelope_outbox.row_at(conn, r)
+                if stored is not None:
+                    await tell_row(conn, stored, "refused", r.error_code or "invalid")

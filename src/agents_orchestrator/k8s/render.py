@@ -550,10 +550,13 @@ HIVE_AGENT_SEND_PROMPT = (
 HIVE_DENY = ("SendMessage", "ListAgents")
 
 CHAT_ENVELOPE_PROMPT = (
-    "You reach a chat room only with envelopes at the start of a line, outside code fences, in "
-    'your own text: <chat-send reply_to="m12">text</chat-send> sends a message (room="..." names '
-    'a room, files="a.png,b.pdf" attaches workdir files), <chat-react to="m12" key="..."/> '
-    "reacts. Everything else, including your final answer, is shown only in the web UI. To stay "
+    'You reach a chat room only with envelopes in your own text: <chat-send reply_to="m12">text'
+    '</chat-send> sends a message (room="..." names a room, files="a.png,b.pdf" attaches '
+    'files), <chat-react to="m12" key="..."/> reacts. Any text block of yours counts, '
+    "mid-turn included, never a subagent's; the tag must start a line, outside code fences. "
+    "files= paths are relative to the session workdir, not the shell cwd, and the room must "
+    "allow agent files. Everything else, including your final answer, is shown only in the web "
+    "UI. A failed envelope comes back as a notice frame; without one it was delivered. To stay "
     "silent, write no envelope."
 )
 

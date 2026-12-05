@@ -1905,6 +1905,15 @@ async def test_invalid_envelope_without_turn_id_logs_warning(harness, pool, capl
     msg = warns[0].getMessage()
     assert str(h.agent_id) in msg and "parse_error" in msg
     assert "secret body" not in msg
+    notices = await fetch(pool, "SELECT text FROM messages WHERE session_id=%s", (h.session_id,))
+    [slug] = [
+        r["slug"]
+        for r in await fetch(pool, "SELECT slug FROM sessions WHERE id=%s", (h.session_id,))
+    ]
+    assert [n["text"] for n in notices] == [
+        f'<message-in channel="notice" from="{slug}" for="a{rows[0]["id"]}"'
+        ' status="refused" reason="parse_error"/>\n'
+    ]
 
 
 async def test_invalid_envelope_with_turn_id_does_not_warn(harness, pool, caplog) -> None:
