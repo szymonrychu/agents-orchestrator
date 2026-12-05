@@ -81,7 +81,8 @@ The claim (`db/queue._handoff_gate`) holds the agent's other messages only while
 `clearing`/`returning` (and while a shutdown row waits for its clear), so the clear and the
 return run with nothing in between.
 
-`shutdown` rows belong to the pod-shutdown path (plan 5.8) and keep their flow.
+`shutdown` rows belong to the pod-shutdown path (plan 5.8) and keep their flow; none opens while
+the session's start prompt is unsent (T-1129).
 """
 
 from __future__ import annotations
@@ -208,10 +209,15 @@ SHUTDOWN_WINDOW_SECONDS = 3600
 
 # The agent's newest `shutdown_handoff` with a handoff since its stopping mark that no shutdown
 # row was opened for yet (aliases `a` agents, `s` its agent_status row): its text, else NULL.
+# None while the session's start prompt is unsent (or was sent after the event): a row would
+# hold the queued start prompt behind its own return message and deadlock the queue (T-1129).
 _SHUTDOWN_TEXT = f"""
 SELECT e.data->>'final_text' FROM events e
 WHERE e.agent_id = a.id AND e.type = 'shutdown_handoff' AND e.created_at >= s.stopping_since
   AND {handoffs.SHUTDOWN_TEXT}
+  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id = a.session_id
+      AND m.carries_start_prompt AND m.status NOT IN ('failed', 'cancelled')
+      AND (m.status <> 'sent' OR m.delivered_at > e.created_at))
   AND NOT EXISTS (SELECT 1 FROM agent_handoffs h WHERE h.agent_id = a.id
       AND h.trigger = 'shutdown' AND h.created_at >= e.created_at)
 ORDER BY e.id DESC LIMIT 1

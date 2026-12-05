@@ -1631,6 +1631,21 @@ async def test_shutdown_solo_next_pod_clears_then_returns(env):
     assert await _claim(env) == work["id"]
 
 
+async def test_shutdown_before_start_prompt_sent_opens_no_row(env):
+    """T-1129: a stop before the start prompt went out opens no shutdown row, so the held start
+    prompt is not deadlocked behind a row whose return message it is not."""
+    c, a = await env.solo(LOW)
+    start = await insert_message(
+        env.pool, c["id"], text="start", lane="regular", carries_start_prompt=True
+    )
+    await _shutdown(env, c["id"], a["id"], "too early")
+    assert await env.step(c["id"]) == []
+    assert await env.last_row(a["id"]) is None
+    await _next_pod(env, a["id"])
+    assert await env.step(c["id"]) == []
+    assert await _claim(env) == start["id"]
+
+
 async def test_shutdown_leader_handoff_goes_to_successor_and_old_agent_is_cleared(env):
     c, (a0, a1, a2) = await env.hive(used=LOW)
     await env.gauge(a2["id"], 60000)  # a1 is the successor (lowest context)
