@@ -372,7 +372,9 @@ async def close(agent: Caller, body: CloseRequest, pool: Pool, settings: Cfg) ->
     unhandled incoming session message it received (409 `unhandled_messages`, the error lists
     them in `messages` as `{id, from}`), not being discarded (409 `session_deleting`). The sweeper
     discards the session `ORCH_CLOSE_GRACE_SECONDS` after the request; a repeat call keeps the
-    first request."""
+    first request. After the close request commits, the reason is queued as a session_closed
+    notice, best-effort, to the active senders of the `handled` ids and, on the first request
+    only, to the creating superleader."""
     async with pool.connection() as conn:
         session = await _session(conn, agent)
         if not await _leads(conn, agent, session):
