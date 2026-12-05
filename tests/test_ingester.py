@@ -1905,6 +1905,13 @@ async def test_invalid_envelope_without_turn_id_warns_and_refuses(harness, pool,
     msg = warns[0].getMessage()
     assert str(h.agent_id) in msg and "parse_error" in msg
     assert "secret body" not in msg
+
+    async def notice_sent() -> bool:
+        found = await fetch(pool, "SELECT 1 FROM messages WHERE session_id=%s", (h.session_id,))
+        return bool(found)
+
+    # the notice goes out after the event's commit, so last_seq alone does not prove it exists
+    await wait_until(notice_sent)
     notices = await fetch(pool, "SELECT text FROM messages WHERE session_id=%s", (h.session_id,))
     [slug] = [
         r["slug"]
