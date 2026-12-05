@@ -53,43 +53,43 @@ class Row:
 
 async def insert_rows(conn: psycopg.AsyncConnection, rows: Sequence[Row]) -> list[dict[str, Any]]:
     """Insert rows; a row already stored for the same (agent, wrapper session, event, index) is
-    ignored. Returns the stored rows that were actually inserted (conflicting ones excluded) and
-    NOTIFYs `envelope_outbox` per session that got a queued one."""
+    ignored. Returns the rows actually inserted and NOTIFYs `envelope_outbox` per session that got
+    a queued one."""
     inserted: list[dict[str, Any]] = []
     sessions: set[uuid.UUID] = set()
     for r in rows:
-        async with conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(
-                "INSERT INTO envelope_outbox (session_id, agent_id, wrapper_session_id, event_seq,"
-                " envelope_index, turn_id, kind, room, reply_to, files, body, react_key, status,"
-                " error_code, error, target, lane, notify, handled, project)"
-                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
-                " ON CONFLICT (agent_id, wrapper_session_id, event_seq, envelope_index)"
-                " WHERE event_seq IS NOT NULL DO NOTHING RETURNING " + _COLUMNS,
-                (
-                    r.session_id,
-                    r.agent_id,
-                    r.wrapper_session_id,
-                    r.event_seq,
-                    r.envelope_index,
-                    r.turn_id,
-                    r.kind,
-                    r.room,
-                    r.reply_to,
-                    list(r.files) if r.files is not None else None,
-                    r.body,
-                    r.react_key,
-                    r.status,
-                    r.error_code,
-                    r.error,
-                    r.target,
-                    r.lane,
-                    r.notify,
-                    list(r.handled) if r.handled is not None else None,
-                    r.project,
-                ),
-            )
-            stored = await cur.fetchone()
+        cur = await conn.execute(
+            "INSERT INTO envelope_outbox (session_id, agent_id, wrapper_session_id, event_seq,"
+            " envelope_index, turn_id, kind, room, reply_to, files, body, react_key, status,"
+            " error_code, error, target, lane, notify, handled, project)"
+            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+            " ON CONFLICT (agent_id, wrapper_session_id, event_seq, envelope_index)"
+            " WHERE event_seq IS NOT NULL DO NOTHING RETURNING " + _COLUMNS,
+            (
+                r.session_id,
+                r.agent_id,
+                r.wrapper_session_id,
+                r.event_seq,
+                r.envelope_index,
+                r.turn_id,
+                r.kind,
+                r.room,
+                r.reply_to,
+                list(r.files) if r.files is not None else None,
+                r.body,
+                r.react_key,
+                r.status,
+                r.error_code,
+                r.error,
+                r.target,
+                r.lane,
+                r.notify,
+                list(r.handled) if r.handled is not None else None,
+                r.project,
+            ),
+        )
+        cur.row_factory = dict_row
+        stored = await cur.fetchone()
         if stored is not None:
             inserted.append(stored)
             if r.status == "queued":

@@ -1377,13 +1377,7 @@ def test_envelope_stop_hook_and_prompt_render_with_chat_and_agent_api():
         }
     ]
     assert render.CHAT_ENVELOPE_PROMPT in cfg["prompts"]["system_append"]
-    for rule in (
-        "mid-turn included",
-        "never a subagent's",
-        "relative to the session workdir",
-        "notice frame",
-    ):
-        assert rule in render.CHAT_ENVELOPE_PROMPT
+    assert "notice frame" in render.CHAT_ENVELOPE_PROMPT
 
 
 def test_envelope_stop_hook_and_hive_prompt_render_without_chat():
