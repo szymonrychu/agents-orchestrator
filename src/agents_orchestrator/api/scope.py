@@ -86,6 +86,10 @@ AGENT_SCOPE: dict[tuple[str, str], ScopeClass] = {
     ("POST", f"{_A}/hooks"): "own",
     ("GET", f"{_A}/hooks"): "own",
     ("DELETE", f"{_A}/hooks/{{hook_id}}"): "own",
+    # artifacts (S-219): the caller's own project, read from its session row
+    ("PUT", f"{_A}/artifacts/{{name}}"): "own",
+    ("GET", f"{_A}/artifacts/{{name}}"): "own",
+    ("GET", f"{_A}/artifacts"): "own",
     # cross-session messaging
     ("GET", f"{_A}/sessions"): "peers",
     ("POST", f"{_A}/sessions/{{slug}}/messages"): "peers",
