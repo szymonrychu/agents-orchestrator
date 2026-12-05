@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 from factories import two_project_fixture
@@ -32,7 +34,13 @@ class Api:
             return await http.request(method, f"/agent/v1/artifacts{path}", **kw)
 
     async def put(self, seat, name: str, html: str) -> httpx.Response:
-        return await self.call(seat, "PUT", f"/{name}", json={"html": html})
+        return await self.call(
+            seat,
+            "PUT",
+            f"/{name}",
+            content=json.dumps({"html": html}),
+            headers={"content-type": "application/json"},
+        )
 
     async def rows(self) -> int:
         async with self.pool.connection() as conn:
@@ -75,6 +83,8 @@ async def test_get_latest_and_by_version(api, seats):
         ("Bad_Name", "x", 422),
         ("-lead", "x", 422),
         ("a" * 64, "x", 422),
+        ("nul", "a\x00b", 422),
+        ("surrogate", "a\ud800b", 422),
         ("big", "x" * (2 * 1024 * 1024 + 1), 413),
     ],
 )

@@ -1255,7 +1255,13 @@ async def artifact_put(name: str, body: ArtifactIn, agent: Caller, pool: Pool) -
     """Store `html` as the next version of the caller's project artifact `name`; the latest
     version when the content is unchanged. At most 2 MiB."""
     _artifact_name(name)
-    if len(body.html.encode()) > artifacts.MAX_BYTES:
+    try:
+        size = len(body.html.encode())
+    except UnicodeEncodeError:
+        size = -1
+    if size < 0 or "\x00" in body.html:
+        raise ApiError(422, "invalid_html", "html must be valid text without NUL characters")
+    if size > artifacts.MAX_BYTES:
         raise ApiError(413, "too_large", "an artifact is at most 2 MiB")
     async with pool.connection() as conn:
         session = await _session(conn, agent)
