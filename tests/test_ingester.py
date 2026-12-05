@@ -1915,6 +1915,15 @@ async def test_invalid_envelope_without_turn_id_warns_and_refuses(harness, pool,
         ' status="refused" reason="parse_error"/>\n'
     ]
 
+    # a replay of the same invalid event stores nothing new and sends no second notice
+    await h.stop()
+    h.replay_all = True
+    await h.start()
+    await wait_until(lambda: len(h.opened) >= 2)
+    await h.stored_through(h.last_fake_seq())
+    after = await fetch(pool, "SELECT id FROM messages WHERE session_id=%s", (h.session_id,))
+    assert len(after) == 1
+
 
 async def test_invalid_envelope_with_turn_id_does_not_warn(harness, pool, caplog) -> None:
     h = await harness()

@@ -271,8 +271,16 @@ class _AgentStream:
                 await status.set_last_seq(conn, ref.agent_id, env.seq)
         if projected.refused:
             # the event's transaction is committed: notices go out after commit
-            async with self.ing.pool.connection() as conn:
-                await envelopes.tell_refused(conn, projected.refused)
+            try:
+                async with self.ing.pool.connection() as conn:
+                    await envelopes.tell_refused(conn, projected.refused)
+            except Exception:
+                log.exception(
+                    "refusal notice failed after commit agent=%s seq=%s type=%s",
+                    ref.agent_id,
+                    env.seq,
+                    env.type,
+                )
         if fresh:
             self.last_seq = env.seq
         return projected
