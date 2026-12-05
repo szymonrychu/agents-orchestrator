@@ -1644,7 +1644,7 @@ def test_cache_sweep_tables_apply_after_a_database_already_at_0027(empty_dsn, tm
 def test_session_close_columns_apply_after_a_database_already_at_0027(empty_dsn, tmp_path):
     # 0030 backfills close_kind from close_requested_at, so it waits for 0026 as well; 0035 and
     # 0038, 0043, 0047 to 0055, 0066, 0067, 0070 and 0071 need the messages.notice column of 0030,
-    # 0041, 0045 and 0062 the proposal tables of 0038
+    # 0041, 0045, 0062 and 0072 the proposal tables of 0038
     skipped = (
         "0026_",
         "0030_",
@@ -1671,6 +1671,7 @@ def test_session_close_columns_apply_after_a_database_already_at_0027(empty_dsn,
         "0067_",
         "0070_",
         "0071_",
+        "0072_",
     )
     for path in MIGRATIONS_DIR.glob("*.sql"):
         if not path.name.startswith(skipped):
