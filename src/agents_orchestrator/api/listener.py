@@ -13,11 +13,12 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
+from agents_orchestrator.db import artifacts
 from agents_orchestrator.db.pool import listen
 
 log = logging.getLogger(__name__)
 
-CHANNELS = ("events", "status", "session_changed", "leader_changed")
+CHANNELS = ("events", "status", "session_changed", "leader_changed", artifacts.CHANNEL)
 DEFAULT_QUEUE_SIZE = 256
 
 

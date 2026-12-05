@@ -15,8 +15,11 @@ import psycopg
 from psycopg.errors import UniqueViolation
 from psycopg.rows import dict_row
 
+from agents_orchestrator.db.pool import notify
+
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 MAX_BYTES = 2 * 1024 * 1024
+CHANNEL = "artifact"  # NOTIFY {"session_id", "project", "name", "version"}: a new version
 _META = "project, name, version, sha256, size, created_by, session_id, created_at"
 
 
@@ -50,7 +53,8 @@ async def put(
     session_id: uuid.UUID | None,
 ) -> int:
     """Store `body` as the next version of the artifact and return its version; the latest
-    version when its content is identical (no new row). Two concurrent writers of one name race
+    version when its content is identical (no new row). A new version NOTIFYs `CHANNEL` (at
+    commit) when it has a session. Two concurrent writers of one name race
     on the primary key; the loser retries and sees the winner's row."""
     data = body.encode()
     digest = hashlib.sha256(data).hexdigest()
@@ -74,7 +78,11 @@ async def put(
                     {"p": project, "n": name, "b": body, "h": digest, "s": len(data),
                      "c": created_by, "i": session_id},
                 )  # fmt: skip
-                return (await cur.fetchone())[0]
+                version = (await cur.fetchone())[0]
+                if session_id is not None:
+                    await notify(conn, CHANNEL, {"session_id": str(session_id),
+                                 "project": project, "name": name, "version": version})  # fmt: skip
+                return version
         except UniqueViolation:
             continue
     raise RuntimeError(f"artifact {project}/{name}: concurrent writers")
@@ -92,6 +100,16 @@ async def get(
         )
         row = await cur.fetchone()
     return Artifact(**row) if row else None
+
+
+async def list_versions(conn: psycopg.AsyncConnection, project: str) -> list[Meta]:
+    """Every version of every artifact of `project`, without bodies, by name, newest first."""
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            f"SELECT {_META} FROM artifacts WHERE project = %s ORDER BY name, version DESC",
+            (project,),
+        )
+        return [_meta(r) for r in await cur.fetchall()]
 
 
 async def list_latest(conn: psycopg.AsyncConnection, project: str) -> list[Meta]:

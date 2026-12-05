@@ -827,6 +827,58 @@
         "title": "ArtifactPutOut",
         "type": "object"
       },
+      "ArtifactVersionOut": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "title": "Created By",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "version",
+          "sha256",
+          "size",
+          "created_by",
+          "created_at",
+          "session_id"
+        ],
+        "title": "ArtifactVersionOut",
+        "type": "object"
+      },
       "ArtifactsOut": {
         "properties": {
           "artifacts": {
@@ -24137,6 +24189,109 @@
           }
         },
         "summary": "Patch Project"
+      }
+    },
+    "/api/v1/projects/{slug}/artifacts": {
+      "get": {
+        "description": "Every version of every artifact of the project, by name, newest version first. Artifacts\noutlive their session (`session_id` null once it is gone).",
+        "operationId": "list_artifacts_api_v1_projects__slug__artifacts_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "title": "Slug",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ArtifactVersionOut"
+                  },
+                  "title": "Response List Artifacts Api V1 Projects  Slug  Artifacts Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Every artifact version of a project, without bodies"
+      }
+    },
+    "/api/v1/projects/{slug}/artifacts/{name}/{version}": {
+      "get": {
+        "description": "The version as `text/html` under a CSP sandbox, for an iframe of the UI. Posting\n\"print\" or \"png\" to the frame prints it or downloads `<name>-v<version>.png`.",
+        "operationId": "get_artifact_api_v1_projects__slug__artifacts__name___version__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "title": "Slug",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "One artifact version as a sandboxed HTML page"
       }
     },
     "/api/v1/projects/{slug}/messages": {
