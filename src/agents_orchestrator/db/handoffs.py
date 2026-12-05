@@ -707,8 +707,9 @@ def _read_view(row: dict[str, Any], *, with_text: bool) -> dict[str, Any]:
     handoff, rejects = row.pop("handoff"), row.pop("rejects")
     text = row["handoff_text"] or (handoff_texts.render_handoff(handoff) if handoff else "")
     row["size"] = len(text)
-    row["handoff_text"] = text or None
-    if not with_text:
+    if with_text:
+        row["handoff_text"] = text or None
+    else:
         del row["handoff_text"]
     if text:
         row["empty_reason"] = None
