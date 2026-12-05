@@ -172,6 +172,22 @@ async def notify_closed(conn: psycopg.AsyncConnection, requester: uuid.UUID, tex
         log.info("session_closed notice: requester %s is closing; not told", requester)
 
 
+async def handled_senders(
+    conn: psycopg.AsyncConnection, session_id: uuid.UUID, ids: Sequence[int]
+) -> set[uuid.UUID]:
+    """The active sender sessions of the messages `ids` received by `session_id`."""
+    if not ids:
+        return set()
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT DISTINCT m.sender_session_id FROM messages m"
+            " JOIN sessions s ON s.id = m.sender_session_id"
+            " WHERE m.session_id = %s AND m.id = ANY(%s) AND s.desired = 'active'",
+            (session_id, list(ids)),
+        )
+        return {row[0] for row in await cur.fetchall()}
+
+
 async def notify_unanswered(
     conn: psycopg.AsyncConnection, slug: str, pending: Sequence[Unhandled]
 ) -> None:

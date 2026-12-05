@@ -18777,7 +18777,7 @@
     },
     "/agent/v1/close": {
       "post": {
-        "description": "Checks in order: leader (403 `not_leader`), `handled` names only the session's own\nincoming session messages (422 `invalid_request`; they are marked handled first), no\nunhandled incoming session message it received (409 `unhandled_messages`, the error lists\nthem in `messages` as `{id, from}`), not being discarded (409 `session_deleting`). The sweeper\ndiscards the session `ORCH_CLOSE_GRACE_SECONDS` after the request; a repeat call keeps the\nfirst request.",
+        "description": "Checks in order: leader (403 `not_leader`), `handled` names only the session's own\nincoming session messages (422 `invalid_request`; they are marked handled first), no\nunhandled incoming session message it received (409 `unhandled_messages`, the error lists\nthem in `messages` as `{id, from}`), not being discarded (409 `session_deleting`). The sweeper\ndiscards the session `ORCH_CLOSE_GRACE_SECONDS` after the request; a repeat call keeps the\nfirst request. After the close request commits, the reason is queued as a session_closed\nnotice, best-effort, to the active senders of the `handled` ids and, on the first request\nonly, to the creating superleader.",
         "operationId": "close_agent_v1_close_post",
         "parameters": [
           {
