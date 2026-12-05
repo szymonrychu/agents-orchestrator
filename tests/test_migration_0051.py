@@ -76,6 +76,7 @@ def test_legacy_open_strong_and_voluntary_rows_closed_superseded(empty_dsn, tmp_
         "0070",
         "0071",
         "0072",
+        "0073",
     ]  # fmt: skip
     with psycopg.connect(empty_dsn) as c:
         for row_id in ids:
