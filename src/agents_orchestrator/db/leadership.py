@@ -52,6 +52,7 @@ from agents_orchestrator.db.eligibility import (
 )
 from agents_orchestrator.db.pool import notify
 from agents_orchestrator.db.queue import _CLAIM_LOCK_NAMESPACE
+from agents_orchestrator.handoff_texts import NO_HOLD
 from agents_orchestrator.pressure_levels import Levels, levels_of, successor_has_room
 
 if TYPE_CHECKING:
@@ -506,10 +507,6 @@ def _request_params(policy: PassPolicy, key: Any) -> dict[str, Any]:
         "max_wait": policy.handover_max_wait_seconds,
         "key": key,
     }
-
-
-# hold_reason: the next pass would apply the request (or it is gone or applied).
-NO_HOLD = "none"
 
 
 async def hold_reason(

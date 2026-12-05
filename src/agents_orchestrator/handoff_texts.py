@@ -10,10 +10,12 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
-from agents_orchestrator.db.leadership import NO_HOLD
 from agents_orchestrator.wrapper.models import blocking_items
 
 Profile = Literal["work", "chat"]
+
+# hold_reason (db.leadership): the next pass would apply the request (or it is gone or applied).
+NO_HOLD = "none"
 
 PRESSURE_LINE = (
     "Context {pct}% ({used_k}k of {window_k}k tokens). Auto-compaction at {compact_pct}% "
