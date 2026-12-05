@@ -1448,13 +1448,3 @@ def test_preset_overrides_tool_hygiene():
     preset = make_session(wrapper={"tool_hygiene": {"read_max_bytes": 500}})
     cfg = config_of(render.render_session(preset, settings, TOKENS))
     assert cfg["sessions"]["tool_hygiene"] == {"read_max_bytes": 500}
-
-
-def test_openwebui_instead_swaps_the_envelope_prompt_for_one_line():
-    for mode, kept in (("instead", False), ("on_top", True), (None, True)):
-        fields = {"replicas": 1, **({"openwebui": mode} if mode else {})}
-        text = config_of(_render(make_session(**fields), **CHAT))["prompts"]["system_append"]
-        assert (render.CHAT_ENVELOPE_PROMPT in text) is kept, mode
-        assert (render.OPENWEBUI_INSTEAD_PROMPT in text) is (mode == "instead"), mode
-    assert "openwebui" in render.OPENWEBUI_INSTEAD_PROMPT
-    assert "\n" not in render.OPENWEBUI_INSTEAD_PROMPT

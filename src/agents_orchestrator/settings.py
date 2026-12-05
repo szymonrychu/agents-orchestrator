@@ -421,12 +421,6 @@ class Settings(BaseSettings):
     mindmap_url: str = ""
     mindmap_token: str = Field(default="", repr=False)
 
-    # openwebui relay (agents-openwebui-connector): url and token come as a pair, or neither
-    openwebui_url: str = ""
-    openwebui_token: str = Field(default="", repr=False)
-    openwebui_max_body_bytes: int = Field(default=26214400, ge=1)  # 25 MiB, attach/artifact uploads
-    openwebui_timeout_seconds: float = Field(default=120.0, gt=0)  # outlasts the 10 s default
-
     # usage gate (agents-usage): url and service token come as a pair, or neither
     usage_url: str = ""
     usage_token: str = Field(default="", repr=False)
@@ -864,7 +858,7 @@ class Settings(BaseSettings):
             raise _Bad("must be printable ASCII without whitespace")
         return v
 
-    @field_validator("chat_url", "taskboard_url", "mindmap_url", "openwebui_url")
+    @field_validator("chat_url", "taskboard_url", "mindmap_url")
     @classmethod
     def _check_relay_url(cls, v: str) -> str:
         if v:
@@ -990,14 +984,6 @@ class Settings(BaseSettings):
             raise _Bad("set ORCH_MINDMAP_URL and ORCH_MINDMAP_TOKEN together, or neither")
         return v
 
-    @field_validator("openwebui_token")
-    @classmethod
-    def _check_openwebui_pair(cls, v: str, info: ValidationInfo) -> str:
-        url = info.data.get("openwebui_url")
-        if url is not None and bool(url) != bool(v):
-            raise _Bad("set ORCH_OPENWEBUI_URL and ORCH_OPENWEBUI_TOKEN together, or neither")
-        return v
-
     @model_validator(mode="after")
     def _resolve(self) -> Settings:
         if self.master_key_file:
@@ -1084,10 +1070,6 @@ class Settings(BaseSettings):
     @property
     def mindmap_available(self) -> bool:
         return bool(self.mindmap_url)
-
-    @property
-    def openwebui_available(self) -> bool:
-        return bool(self.openwebui_url)
 
     @property
     def vault_available(self) -> bool:

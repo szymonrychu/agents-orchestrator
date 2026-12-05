@@ -216,14 +216,3 @@ def test_new_settings_defaults_and_bounds(monkeypatch):
         Settings(database_url="postgresql://x/y")
     for name in BOUNDED:
         assert f"ORCH_{name.upper()}" in e.value.problems
-
-
-def test_openwebui_sparse_and_validated():
-    assert SessionSpec().openwebui is None
-    assert "openwebui" not in SessionSpec().model_dump(exclude_unset=True)
-    assert "openwebui" not in SessionSpec().model_dump(exclude_none=True)
-    for mode in ("on_top", "instead"):
-        spec = SessionSpec.model_validate({"openwebui": mode})
-        assert SessionSpec.model_validate(spec.model_dump(mode="json")).openwebui == mode
-    with pytest.raises(ValidationError):
-        SessionSpec.model_validate({"openwebui": "both"})

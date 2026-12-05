@@ -549,11 +549,6 @@ HIVE_AGENT_SEND_PROMPT = (
 #: and hives run without peers (in-hive messages go through the orchestrator, S-71).
 HIVE_DENY = ("SendMessage", "ListAgents")
 
-OPENWEBUI_INSTEAD_PROMPT = (
-    "You talk to users only through the openwebui tools (openwebui_post and the others); "
-    "<chat-send> envelopes are not used."
-)
-
 CHAT_ENVELOPE_PROMPT = (
     "You reach a chat room only with envelopes at the start of a line, outside code fences, in "
     'your own text: <chat-send reply_to="m12">text</chat-send> sends a message (room="..." names '
@@ -591,9 +586,7 @@ def _system_append(spec: SessionSpec, settings: Settings) -> str:
     parts = [ask, room, HIVE_ENVELOPE_PROMPT]
     if spec.hive:
         parts.append(HIVE_AGENT_SEND_PROMPT)
-    if spec.openwebui == "instead":
-        parts.append(OPENWEBUI_INSTEAD_PROMPT)
-    elif settings.chat_available:
+    if settings.chat_available:
         parts.append(CHAT_ENVELOPE_PROMPT)
     if any(a.backup_restore for a in spec.volumes or []):
         parts.append(VOLUME_SAVE_PROMPT)

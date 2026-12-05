@@ -180,7 +180,6 @@ def _view(session: repo.Session, agg: dict | None, settings: Settings) -> schema
         hive=session.spec.hive,
         max_replicas=session.spec.max_replicas or session.spec.replicas,
         static=session.spec.static,
-        openwebui=session.spec.openwebui,
         leader_agent_id=agg.get("leader_agent_id"),
         leader_epoch=agg.get("leader_epoch"),
         leader_since=agg.get("leader_since"),
