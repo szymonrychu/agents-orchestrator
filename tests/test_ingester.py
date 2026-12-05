@@ -1892,7 +1892,7 @@ async def test_chat_link_guard_shares_one_taskboard_client_closed_on_shutdown(
     assert http.is_closed
 
 
-async def test_invalid_envelope_without_turn_id_logs_warning(harness, pool, caplog) -> None:
+async def test_invalid_envelope_without_turn_id_warns_and_refuses(harness, pool, caplog) -> None:
     h = await harness()
     await h.start()
     with caplog.at_level("WARNING", logger="agents_orchestrator.ingester.envelopes"):

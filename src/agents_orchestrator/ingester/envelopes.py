@@ -250,13 +250,15 @@ async def project_assistant_text(
     event_seq: int,
     data: dict[str, Any],
     link_refused: frozenset[int] = frozenset(),
-) -> None:
+) -> list[dict[str, Any]]:
+    """Store the event's envelope rows. Returns the rows to tell the agent about once the
+    caller's transaction has committed (`tell_refused`): the notice must not go out before it."""
     text = data.get("text")
     if not isinstance(text, str) or not has_marker(text) or not is_main_chain(data):
-        return
+        return []
     parsed = parse(text, REGISTRY)
     if not parsed.envelopes and not parsed.errors:
-        return
+        return []
     turn_id = data.get("turn_id")
     common: dict[str, Any] = {
         "session_id": session_id,
@@ -281,17 +283,25 @@ async def project_assistant_text(
         tagged = [(tag, _link_checked(r, tag, link_refused)) for tag, r in tagged]
     rows = [r for _, r in tagged]
     inserted = await envelope_outbox.insert_rows(conn, rows)
-    if common["turn_id"] is None:
-        # Without a turn the Stop gate cannot see the row: tell the agent now.
-        # Only rows this call inserted: a re-ingested event stays silent.
-        for stored in inserted:
-            if stored["status"] == "invalid":
-                log.warning(
-                    "invalid envelope row without turn_id agent_id=%s event_seq=%s"
-                    " envelope_index=%s error_code=%s",
-                    agent_id,
-                    event_seq,
-                    stored["envelope_index"],
-                    stored["error_code"],
-                )
-                await tell_row(conn, stored, "refused", stored["error_code"] or "invalid")
+    if common["turn_id"] is not None:
+        return []
+    # Without a turn the Stop gate cannot see the row: the agent is told after commit.
+    # Only rows this call inserted: a re-ingested event stays silent.
+    refused = [stored for stored in inserted if stored["status"] == "invalid"]
+    for stored in refused:
+        log.warning(
+            "invalid envelope row without turn_id agent_id=%s event_seq=%s"
+            " envelope_index=%s error_code=%s",
+            agent_id,
+            event_seq,
+            stored["envelope_index"],
+            stored["error_code"],
+        )
+    return refused
+
+
+async def tell_refused(conn: psycopg.AsyncConnection, rows: list[dict[str, Any]]) -> None:
+    """Queue the `refused` notice of each row from `project_assistant_text`; call it only after
+    the transaction that inserted the rows is committed."""
+    for stored in rows:
+        await tell_row(conn, stored, "refused", stored["error_code"])
