@@ -231,6 +231,19 @@ async def test_files_refused_by_chat_upstream_tell_the_agent(pool, dsn, upstream
     ]
 
 
+async def test_files_accepted_by_chat_upstream_are_sent_without_notice(pool, dsn):
+    s, a = await _seed(pool)
+    await insert_turn(pool, a["id"], turn_id="t1", status="completed")
+    async with pool.connection() as conn:
+        await conn.execute("UPDATE turns SET completed_at = now() WHERE turn_id = 't1'")
+    await _insert(pool, _row(s, a, 1, turn_id="t1", files=("a.png", "b.png")))
+    up = Upstream()
+    await _worker(pool, dsn, up).drain()
+    assert up.bodies()[0]["files"] == ["a.png", "b.png"]
+    assert (await _rows(pool))[0][1] == "accepted"
+    assert await _refused_messages(pool, s["id"]) == []
+
+
 async def test_unexpected_error_after_claim_is_unknown_outcome(pool, dsn):
     s, a = await _seed(pool)
     await _insert(pool, _row(s, a, 1))

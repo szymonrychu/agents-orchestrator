@@ -51,61 +51,52 @@ class Row:
     project: str | None = None
 
 
-async def insert_rows(conn: psycopg.AsyncConnection, rows: Sequence[Row]) -> int:
+async def insert_rows(conn: psycopg.AsyncConnection, rows: Sequence[Row]) -> list[dict[str, Any]]:
     """Insert rows; a row already stored for the same (agent, wrapper session, event, index) is
-    ignored. Returns the number of new rows and NOTIFYs `envelope_outbox` per session that got
-    a queued one."""
-    inserted = 0
+    ignored. Returns the stored rows that were actually inserted (conflicting ones excluded) and
+    NOTIFYs `envelope_outbox` per session that got a queued one."""
+    inserted: list[dict[str, Any]] = []
     sessions: set[uuid.UUID] = set()
     for r in rows:
-        cur = await conn.execute(
-            "INSERT INTO envelope_outbox (session_id, agent_id, wrapper_session_id, event_seq,"
-            " envelope_index, turn_id, kind, room, reply_to, files, body, react_key, status,"
-            " error_code, error, target, lane, notify, handled, project)"
-            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
-            " ON CONFLICT (agent_id, wrapper_session_id, event_seq, envelope_index)"
-            " WHERE event_seq IS NOT NULL DO NOTHING RETURNING id",
-            (
-                r.session_id,
-                r.agent_id,
-                r.wrapper_session_id,
-                r.event_seq,
-                r.envelope_index,
-                r.turn_id,
-                r.kind,
-                r.room,
-                r.reply_to,
-                list(r.files) if r.files is not None else None,
-                r.body,
-                r.react_key,
-                r.status,
-                r.error_code,
-                r.error,
-                r.target,
-                r.lane,
-                r.notify,
-                list(r.handled) if r.handled is not None else None,
-                r.project,
-            ),
-        )
-        if await cur.fetchone() is not None:
-            inserted += 1
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                "INSERT INTO envelope_outbox (session_id, agent_id, wrapper_session_id, event_seq,"
+                " envelope_index, turn_id, kind, room, reply_to, files, body, react_key, status,"
+                " error_code, error, target, lane, notify, handled, project)"
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+                " ON CONFLICT (agent_id, wrapper_session_id, event_seq, envelope_index)"
+                " WHERE event_seq IS NOT NULL DO NOTHING RETURNING " + _COLUMNS,
+                (
+                    r.session_id,
+                    r.agent_id,
+                    r.wrapper_session_id,
+                    r.event_seq,
+                    r.envelope_index,
+                    r.turn_id,
+                    r.kind,
+                    r.room,
+                    r.reply_to,
+                    list(r.files) if r.files is not None else None,
+                    r.body,
+                    r.react_key,
+                    r.status,
+                    r.error_code,
+                    r.error,
+                    r.target,
+                    r.lane,
+                    r.notify,
+                    list(r.handled) if r.handled is not None else None,
+                    r.project,
+                ),
+            )
+            stored = await cur.fetchone()
+        if stored is not None:
+            inserted.append(stored)
             if r.status == "queued":
                 sessions.add(r.session_id)
     for session_id in sessions:
         await notify(conn, CHANNEL, {"session_id": str(session_id)})
     return inserted
-
-
-async def row_at(conn: psycopg.AsyncConnection, r: Row) -> dict[str, Any] | None:
-    """The stored row for an inserted Row's (agent, wrapper session, event, index) key."""
-    async with conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(
-            f"SELECT {_COLUMNS} FROM envelope_outbox WHERE agent_id = %s AND wrapper_session_id"
-            " = %s AND event_seq = %s AND envelope_index = %s",
-            (r.agent_id, r.wrapper_session_id, r.event_seq, r.envelope_index),
-        )
-        return await cur.fetchone()
 
 
 async def claim_next(conn: psycopg.AsyncConnection, session_id: uuid.UUID) -> dict[str, Any] | None:

@@ -32,8 +32,10 @@ def _row(sid, aid, idx=1, seq=1, **kw):
 async def test_insert_is_idempotent(pool):
     sid, aid = await _seed(pool)
     async with pool.connection() as conn:
-        assert await outbox.insert_rows(conn, [_row(sid, aid, 1), _row(sid, aid, 2)]) == 2
-        assert await outbox.insert_rows(conn, [_row(sid, aid, 1), _row(sid, aid, 3)]) == 1
+        first = await outbox.insert_rows(conn, [_row(sid, aid, 1), _row(sid, aid, 2)])
+        assert [r["envelope_index"] for r in first] == [1, 2]
+        second = await outbox.insert_rows(conn, [_row(sid, aid, 1), _row(sid, aid, 3)])
+        assert [r["envelope_index"] for r in second] == [3]
         cur = await conn.execute("SELECT count(*) FROM envelope_outbox")
         assert (await cur.fetchone())[0] == 3
 

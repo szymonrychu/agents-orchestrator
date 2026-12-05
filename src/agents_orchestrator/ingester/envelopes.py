@@ -280,19 +280,18 @@ async def project_assistant_text(
     if link_refused:
         tagged = [(tag, _link_checked(r, tag, link_refused)) for tag, r in tagged]
     rows = [r for _, r in tagged]
-    await envelope_outbox.insert_rows(conn, rows)
+    inserted = await envelope_outbox.insert_rows(conn, rows)
     if common["turn_id"] is None:
         # Without a turn the Stop gate cannot see the row: tell the agent now.
-        for r in rows:
-            if r.status == "invalid":
+        # Only rows this call inserted: a re-ingested event stays silent.
+        for stored in inserted:
+            if stored["status"] == "invalid":
                 log.warning(
                     "invalid envelope row without turn_id agent_id=%s event_seq=%s"
                     " envelope_index=%s error_code=%s",
                     agent_id,
                     event_seq,
-                    r.envelope_index,
-                    r.error_code,
+                    stored["envelope_index"],
+                    stored["error_code"],
                 )
-                stored = await envelope_outbox.row_at(conn, r)
-                if stored is not None:
-                    await tell_row(conn, stored, "refused", r.error_code or "invalid")
+                await tell_row(conn, stored, "refused", stored["error_code"] or "invalid")
