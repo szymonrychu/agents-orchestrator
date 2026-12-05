@@ -44,9 +44,8 @@ from agents_orchestrator.api.sessions import (
     init_scripts_view,
 )
 from agents_orchestrator.db import agents as agents_repo
-from agents_orchestrator.db import backups as backups_repo
-from agents_orchestrator.db import events as events_repo
 from agents_orchestrator.db import (
+    artifacts,
     file_locks,
     handoffs,
     hooks,
@@ -55,6 +54,8 @@ from agents_orchestrator.db import (
     project_posts,
     session_messaging,
 )
+from agents_orchestrator.db import backups as backups_repo
+from agents_orchestrator.db import events as events_repo
 from agents_orchestrator.db import projects as projects_repo
 from agents_orchestrator.db import queue as q
 from agents_orchestrator.db import sessions as sessions_repo
@@ -1211,3 +1212,83 @@ async def hook_delete(hook_id: str, agent: Caller, pool: Pool) -> Response:
         if not await hooks.delete_own(conn, agent.session_id, int(number)):
             raise ApiError(404, "not_found", "hook not found")
     return Response(status_code=204)
+
+
+# ---------------------------------------------------------------- project artifacts, S-219
+
+
+class ArtifactIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    html: str
+
+
+class ArtifactPutOut(BaseModel):
+    name: str
+    version: int
+
+
+class ArtifactMetaOut(BaseModel):
+    name: str
+    version: int
+    sha256: str
+    size: int
+    created_by: str
+    created_at: datetime
+
+
+class ArtifactOut(ArtifactMetaOut):
+    body: str
+
+
+class ArtifactsOut(BaseModel):
+    artifacts: list[ArtifactMetaOut]
+
+
+def _artifact_name(name: str) -> str:
+    if not artifacts.NAME_RE.fullmatch(name):
+        raise ApiError(422, "invalid_name", "artifact name must match [a-z0-9][a-z0-9-]{0,62}")
+    return name
+
+
+@router.put("/artifacts/{name}", response_model=ArtifactPutOut, summary="Store an artifact version")
+async def artifact_put(name: str, body: ArtifactIn, agent: Caller, pool: Pool) -> ArtifactPutOut:
+    """Store `html` as the next version of the caller's project artifact `name`; the latest
+    version when the content is unchanged. At most 2 MiB."""
+    _artifact_name(name)
+    try:
+        size = len(body.html.encode())
+    except UnicodeEncodeError:
+        size = -1
+    if size < 0 or "\x00" in body.html:
+        raise ApiError(422, "invalid_html", "html must be valid text without NUL characters")
+    if size > artifacts.MAX_BYTES:
+        raise ApiError(413, "too_large", "an artifact is at most 2 MiB")
+    async with pool.connection() as conn:
+        session = await _session(conn, agent)
+        version = await artifacts.put(
+            conn, session.project, name, body.html, "agent", agent.session_id
+        )
+    return ArtifactPutOut(name=name, version=version)
+
+
+@router.get("/artifacts", response_model=ArtifactsOut, summary="The project's artifacts")
+async def artifact_list(agent: Caller, pool: Pool) -> ArtifactsOut:
+    """The latest version of each artifact of the caller's project, without bodies."""
+    async with pool.connection() as conn:
+        session = await _session(conn, agent)
+        rows = await artifacts.list_latest(conn, session.project)
+    return ArtifactsOut(artifacts=[ArtifactMetaOut(**vars(m)) for m in rows])
+
+
+@router.get("/artifacts/{name}", response_model=ArtifactOut, summary="Read an artifact")
+async def artifact_get(
+    name: str, agent: Caller, pool: Pool, version: Annotated[int | None, Query(ge=1)] = None
+) -> ArtifactOut:
+    """The latest version of the project artifact `name`, or `version`."""
+    _artifact_name(name)
+    async with pool.connection() as conn:
+        session = await _session(conn, agent)
+        found = await artifacts.get(conn, session.project, name, version)
+    if found is None:
+        raise ApiError(404, "not_found", "artifact not found")
+    return ArtifactOut(**vars(found))

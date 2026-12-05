@@ -21,6 +21,7 @@ from agents_orchestrator.api import (
     admin_specs,  # noqa: F401  (registers its routes on admin.router)
     admin_volumes,  # noqa: F401  (registers its routes on admin.router)
     agent,
+    artifacts,
     autoclose,
     backups,
     chat,
@@ -192,6 +193,7 @@ def create_app(  # noqa: PLR0915
     app.include_router(proposal_routes.main_router)
     app.include_router(project_grant_routes.main_router)
     app.include_router(projects.router)
+    app.include_router(artifacts.router)
     app.include_router(project_chat.main_router)
     app.include_router(templates.router)
     app.include_router(backups.router)

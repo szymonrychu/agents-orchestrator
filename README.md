@@ -1135,6 +1135,14 @@ Body with any of `name`, `description`, `archived` (other keys, the slug include
 
 The project room (T-117) for the web UI: a page of posts, newest first, `{next_before_id, posts}`. Each post is `{id, from, sender_kind, sender_session_id, at, text, reply_to, to}` as on the agent read route. Query: `limit` (1 to 100, default 20), `before_id` (older than this id) or `after_id` (newer than this id; a page fetched with `after_id` comes back oldest first); giving both is 422 `invalid_cursor`. Main port only, no further auth; an archived project is readable. Response 200. Errors: 404 `not_found` (unknown project).
 
+### `GET /api/v1/projects/{slug}/artifacts`
+
+The project's artifact gallery (S-219): every version of every artifact, by name, newest version first, without bodies. Each item is `{name, version, size, sha256, created_by, session_id, created_at}`; `session_id` is null once the writing session is gone (artifacts outlive it). Main port only. Response 200. Errors: 404 `not_found` (unknown project).
+
+### `GET /api/v1/projects/{slug}/artifacts/{name}/{version}`
+
+One artifact version as its own `text/html; charset=utf-8` page, for an iframe of the UI. The agent's HTML is served with a small inline listener injected first (after a leading doctype): a `message` from the parent with data `"print"` prints the page, `"png"` renders it with html2canvas 1.4.1 from cdnjs and downloads `<name>-v<version>.png`; the frame never posts back. Headers: `Content-Security-Policy: sandbox allow-scripts allow-modals allow-downloads; default-src 'none'; script-src 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com https://cdn.tailwindcss.com https://code.jquery.com; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data: blob: https:; connect-src 'none'; frame-ancestors 'self'` (an opaque origin: the page reaches neither the api nor the UI), `Cache-Control: private, max-age=31536000, immutable` (a version never changes), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. Errors: 404 `not_found` (unknown project, name or version).
+
 ### `GET /api/v1/proposals`
 
 Lists every session's change proposals, newest first, each with its current revision only. Query `status` (`active` = open, rework or stale, the default; `open`; `closed`; `all`) and `limit` (1 to 200, default 50). Response 200, a list of proposal views. Errors: 422 `invalid_request` (unknown status). Main port only (the agent port answers 404, the service port 403).
@@ -1358,7 +1366,7 @@ Pages stored events. Query `before_id` or `after_id` (mutually exclusive), `limi
 
 ### `GET /api/v1/sessions/{session_id}/events/stream`
 
-SSE stream of the session's stored events after a cursor: query `after_id` or the `Last-Event-ID` header; with neither, it starts at the current end. Each frame has `id` = the event id, `event` = the stored event type and `data` = the event JSON, with the same fields as a page event (`wrapper_session_id` included). Errors before the stream starts: 400 `bad_request`, 404 `not_found`.
+SSE stream of the session's stored events after a cursor: query `after_id` or the `Last-Event-ID` header; with neither, it starts at the current end. Each frame has `id` = the event id, `event` = the stored event type and `data` = the event JSON, with the same fields as a page event (`wrapper_session_id` included). It also carries the live `artifact` frame (see Events), which has no `id` and is never replayed. Errors before the stream starts: 400 `bad_request`, 404 `not_found`.
 
 ### `GET /api/v1/sessions/{session_id}/files`
 
@@ -1549,6 +1557,7 @@ The `/sessions/{session_id}/events/stream` frames are named by the stored wrappe
 | `agent_status` | `/stream` | `{"session_id", "agent": <agent view>}` when an agent changed |
 | `message_status` | `/stream` | `{"session_id", "queued", "failed", "oldest_queued_at", "messages": [<changed message views>]}`; `oldest_queued_at` as in the session `summary`, sent also when only it changed |
 | `session_removed` | `/stream` | `{"session_id"}` when a discard completed |
+| `artifact` | `/sessions/{session_id}/events/stream` | `{"name", "version", "project"}` when this session's agent stored a new artifact version (NOTIFY `artifact` at commit; an identical put sends none); live only, no `id`, not replayed on resume |
 | `leader_changed` | `/stream` | `{"session_id", "agent_id", "epoch", "reason"}` on NOTIFY `leader_changed`; the `session_status` and `agent_status` frames that follow carry the new leader |
 
 ### Session configuration

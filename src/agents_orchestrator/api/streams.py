@@ -18,9 +18,9 @@ from agents_orchestrator.api.listener import Listener, Subscription, Subscriptio
 from agents_orchestrator.api.messages import DEFAULT_ATTEMPTS, message_view
 from agents_orchestrator.api.sessions import Cfg, Pool, agent_view
 from agents_orchestrator.api.sessions import _view as session_view
+from agents_orchestrator.db import artifacts, views
 from agents_orchestrator.db import events as ev
 from agents_orchestrator.db import sessions as repo
-from agents_orchestrator.db import views
 
 router = APIRouter(prefix="/api/v1")
 
@@ -151,14 +151,19 @@ def _matches(payload: dict, session_id: uuid.UUID) -> bool:
     return payload.get("session_id") == str(session_id)
 
 
-async def _wait_for_session(sub: Subscription, session_id: uuid.UUID, poll: float) -> bool:
-    """Wait for a NOTIFY about this session or for the poll interval; other sessions are ignored."""
+async def _wait_for_session(
+    sub: Subscription, session_id: uuid.UUID, poll: float
+) -> list[tuple[str, dict]]:
+    """The NOTIFYs about this session, once one arrives or the poll interval ends (then none);
+    other sessions are ignored."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + poll
     while (remaining := deadline - loop.time()) > 0:
-        if await sub.wait(remaining) and any(_matches(p, session_id) for _, p in sub.drain()):
-            return True
-    return False
+        if await sub.wait(remaining) and (
+            mine := [(c, p) for c, p in sub.drain() if _matches(p, session_id)]
+        ):
+            return mine
+    return []
 
 
 @router.get("/sessions/{session_id}/events/stream", response_class=EventSourceResponse)
@@ -169,7 +174,7 @@ async def stream_events(
     poll: PollSeconds,
 ) -> AsyncIterator[ServerSentEvent]:
     session_id, cursor = start
-    sub = listener.subscribe(["events"])
+    sub = listener.subscribe(["events", artifacts.CHANNEL])
     try:
         while True:
             while True:  # replay stored rows after the cursor, page by page
@@ -184,10 +189,13 @@ async def stream_events(
                 if len(page.events) < _STREAM_PAGE:
                     break
             try:
-                if not await _wait_for_session(sub, session_id, poll):
-                    continue
+                notes = await _wait_for_session(sub, session_id, poll)
             except SubscriptionDropped:
                 return
+            for channel, p in notes:  # live only, no id: a resume never replays it
+                if channel == artifacts.CHANNEL:
+                    data = {k: p[k] for k in ("name", "version", "project")}
+                    yield ServerSentEvent(data=data, event="artifact")
     finally:
         sub.close()
 
