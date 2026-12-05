@@ -1209,7 +1209,7 @@ Asks the reconciler for one sweep now (no body). It uses the stored policy, the 
 
 ### `GET /api/v1/volumes`
 
-The live shared volumes, by name. Optional `project` keeps those whose `projects` contain it. Response 200: a list of `{"id", "name", "projects", "description", "labels", "exclude", "size", "storage_class", "state", "state_reason", "attachments" (presets attaching it), "mounted" (unreleased session claims), "current_version" (current backup version of `volume-<name>` or null), "content_version", "last_save_at", "created_at"}`. `state` is one of provisioning, ready, resizing, restoring, saving, deleting, failed.
+The live shared volumes, by name. Optional `project` keeps those whose `projects` contain it. Response 200: a list of `{"id", "name", "projects", "description", "labels", "exclude", "size", "storage_class", "state", "state_reason", "attachments" (presets attaching it), "mounted" (unreleased session claims), "current_version" (current backup version of `volume-<name>` or null), "content_version", "last_save_at", "last_save_result" (`ok` or `failed`, from the newest finished save, null before any), "last_save_reason" (the fixed reason of a failed save, for example `storage_refused` for an HTTP 403 from the object store, else null), "created_at"}`. `state` is one of provisioning, ready, resizing, restoring, saving, deleting, failed.
 
 ### `POST /api/v1/volumes`
 

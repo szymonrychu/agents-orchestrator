@@ -630,6 +630,7 @@ async def test_failed_restore_keeps_content_version_and_turns_ready(pool, kube, 
     [
         ("OSError: [Errno 13] Permission denied: '/data/secret-dir/f'", "transfer_failed"),
         ("ClientError: NoSuchKey /data/x", "object_missing"),
+        ("ClientError: HTTP 403 Forbidden /data/x", "storage_refused"),
     ],
 )
 async def test_job_failure_text_never_reaches_events(pool, kube, rec, msg, fixed):

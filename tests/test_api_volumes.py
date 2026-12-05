@@ -296,6 +296,30 @@ async def test_events_are_paged_newest_first(http, pool):
     assert [e["kind"] for e in rest["items"]] == ["resized", "created"]
 
 
+@pytest.mark.parametrize(
+    ("kind", "reason", "result", "shown"),
+    [
+        ("saved", None, "ok", None),
+        ("save_failed", "storage_refused", "failed", "storage_refused"),
+    ],
+)
+async def test_the_newest_save_outcome_stays_visible_on_the_volume(
+    http, pool, kind, reason, result, shown
+):
+    v = await ready(http, pool)
+    assert (await http.get(f"{V}/{v['id']}")).json()["last_save_result"] is None
+    async with pool.connection() as conn:
+        vid = uuid.UUID(v["id"])
+        await volumes.request_save(conn, vid, trigger="user", session_slug=None, actor="alice")
+        await volumes.finish_save(conn, vid, kind=kind, version=None, reason=reason)
+    got = (await http.get(f"{V}/{v['id']}")).json()
+    assert (got["state"], got["last_save_result"], got["last_save_reason"]) == (
+        "ready",
+        result,
+        shown,
+    )
+
+
 async def test_save_is_202_then_409_busy(http, pool):
     v = await ready(http, pool)
     r = await http.post(f"{V}/{v['id']}/save")

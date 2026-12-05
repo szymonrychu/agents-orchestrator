@@ -1361,6 +1361,8 @@ class VolumeView(BaseModel):
     current_version: uuid.UUID | None
     content_version: uuid.UUID | None
     last_save_at: datetime | None
+    last_save_result: Literal["ok", "failed"] | None
+    last_save_reason: str | None
     created_at: datetime
 
 
