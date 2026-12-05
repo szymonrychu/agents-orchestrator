@@ -1640,14 +1640,14 @@ async def test_shutdown_before_start_prompt_sent_opens_no_row(env):
     )
     await _shutdown(env, c["id"], a["id"], "too early")
     assert await env.step(c["id"]) == []
-    assert await env.last_row(a["id"]) is None
+    assert await env.rows("SELECT id FROM agent_handoffs WHERE agent_id = %s", (a["id"],)) == []
     await _next_pod(env, a["id"])
     assert await env.step(c["id"]) == []
     assert await _claim(env) == start["id"]
     async with env.pool.connection() as conn:
         assert await queue.mark_sent(conn, start["id"], "t1", delivered=True)
     assert await env.step(c["id"]) == []  # sent after the event: the old event stays inert
-    assert await env.last_row(a["id"]) is None
+    assert await env.rows("SELECT id FROM agent_handoffs WHERE agent_id = %s", (a["id"],)) == []
 
 
 async def test_shutdown_leader_handoff_goes_to_successor_and_old_agent_is_cleared(env):
