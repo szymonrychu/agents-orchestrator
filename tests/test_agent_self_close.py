@@ -205,9 +205,7 @@ async def test_repeat_close_notifies_handled_senders_but_not_creator_again(pool,
     )
     assert r.status_code == 202 and r.json()["already_requested"] is True, r.text
     async with pool.connection() as conn:
-        cur = await conn.execute(
-            "SELECT session_id FROM messages WHERE notice = 'session_closed'"
-        )
+        cur = await conn.execute("SELECT session_id FROM messages WHERE notice = 'session_closed'")
         rows = [sid for (sid,) in await cur.fetchall()]
     assert sorted(map(str, rows)) == sorted(map(str, (first["id"], boss["id"], late["id"])))
 
