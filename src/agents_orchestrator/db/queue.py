@@ -462,7 +462,8 @@ _FRESH_ACK = "delivered_at = NULL, turn_id = NULL"
 
 
 async def retry_message(conn: psycopg.AsyncConnection, id: int) -> bool:
-    """The user's explicit Retry of a failed message: a fresh attempt budget."""
+    """The user's explicit Retry of a failed message (or the handoff watchdog's, for a failed
+    handover notice): a fresh attempt budget."""
     async with conn.transaction():
         row = await _transition(
             conn,

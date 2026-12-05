@@ -14,10 +14,11 @@ import psycopg
 import pytest
 from factories import insert_agent, insert_session, set_agent_status
 from fakes.fake_taskboard import FakeTaskboard
+from psycopg.types.json import Jsonb
 from test_handoff_pass import KEY
 
 from agents_orchestrator import handoff_texts
-from agents_orchestrator.db import chat_activity, handoffs, leadership
+from agents_orchestrator.db import chat_activity, handoffs, leadership, queue
 from agents_orchestrator.dispatcher import handoff, hive
 from agents_orchestrator.settings import Settings
 
@@ -335,3 +336,57 @@ async def test_prune_chat_activity(pool):
         assert [d for (d,) in await cur.fetchall()] == ["out", "in"]
         assert await chat_activity.last_out(conn, session["id"]) == old
         assert await chat_activity.prune(conn) == 0
+
+
+# ---------------------------------------------------------------- successor check (T-1118)
+
+CHECKED = timedelta(seconds=900 + 60)  # past handoff_successor_check_seconds
+
+
+async def _accepted(pool, phase, *, inflight=None):
+    """A leader's accepted handoff `CHECKED` ago, now in `phase`, with its peer as successor."""
+    session = await insert_session(pool, spec={"replicas": 2, "max_replicas": 2})
+    lead, peer = [await insert_agent(pool, session["id"], ordinal=i) for i in range(2)]
+    now = datetime.now(UTC)
+    async with pool.connection() as conn:
+        row = await handoffs.insert(conn, session["id"], lead["id"], "pressure", phase)
+        await conn.execute(
+            "UPDATE agent_handoffs SET submitted_at = %s, discuss_since = %s,"
+            " successor_agent_id = %s, inflight = %s WHERE id = %s",
+            (now - CHECKED, now - FRESH, peer["id"], Jsonb(inflight), row.id),
+        )
+    return session, lead, peer, row
+
+
+async def _statuses(pool, agent_id) -> list[str]:
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT status FROM messages WHERE target_agent_id = %s ORDER BY id", (agent_id,)
+        )
+        return [s for (s,) in await cur.fetchall()]
+
+
+@pytest.mark.parametrize(("status", "after"), [("failed", "queued"), ("sent", "sent")])
+async def test_successor_check_requeues_a_failed_handover_notice_once(
+    pool, settings, tb, status, after
+):
+    session, _, peer, _ = await _accepted(pool, "discussing")
+    async with pool.connection() as conn:
+        msg = await queue.enqueue_message(
+            conn, session["id"], "handover", peer["id"], notice="handover"
+        )
+        await conn.execute("UPDATE messages SET status = %s WHERE id = %s", (status, msg))
+    await _run(pool, settings, tb)
+    assert await _statuses(pool, peer["id"]) == [after]
+    async with pool.connection() as conn:
+        await conn.execute("UPDATE messages SET status = %s WHERE id = %s", (status, msg))
+    await _run(pool, settings, tb)  # once per submit: a second run does nothing
+    assert await _statuses(pool, peer["id"]) == [status]
+
+
+async def test_successor_check_nudges_a_blocked_submit_once(pool, settings, tb):
+    _, lead, _, _ = await _accepted(pool, "submitted", inflight={"waiting_on": ["subagent a1"]})
+    await _run(pool, settings, tb)
+    await _run(pool, settings, tb)
+    (text,) = await _messages(pool, lead["id"])
+    assert "still waiting on: subagent a1." in text

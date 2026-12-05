@@ -56,7 +56,7 @@ _COLUMNS = (
     " l2_tokens_at, submit_tokens, progress_at, stuck_reported_at, leadership_request_id,"
     " successor_agent_id, delivered_at, discuss_since, clear_command_id, clear_attempts,"
     " cleared_at, return_message_id, created_at, closed_at, close_reason,"
-    " escalation_message_ids, escalation_notified_at"
+    " escalation_message_ids, escalation_notified_at, successor_checked_at"
 )
 # A `shutdown_handoff` event (alias `e`) that carries a handoff: the routine's turn completed
 # with a non-blank reply. Anything else leaves today's resume and transcript notice alone.
@@ -127,6 +127,7 @@ class Handoff:
     # it was posted (`handoff.notify_escalations`)
     escalation_message_ids: list[int] = field(default_factory=list)
     escalation_notified_at: datetime | None = None
+    successor_checked_at: datetime | None = None
 
 
 async def _fetch(
@@ -235,7 +236,8 @@ async def submit(
         raise ValueError("submit moves from open phases only")
     cur = await conn.execute(
         "UPDATE agent_handoffs SET phase = 'submitted', handoff = %s, inflight = %s,"
-        " submit_tokens = %s, submitted_at = now(), progress_at = now()"
+        " submit_tokens = %s, submitted_at = now(), progress_at = now(),"
+        " successor_checked_at = NULL"
         " WHERE id = %s AND phase = ANY(%s)",
         (Jsonb(handoff), Jsonb(inflight), submit_tokens, row_id, list(from_phases)),
     )
@@ -303,6 +305,32 @@ async def stuck_rows(conn: psycopg.AsyncConnection, seconds: int) -> list[Handof
             (list(OPEN_PHASES), seconds),
         )
         return [Handoff(**row) for row in await cur.fetchall()]
+
+
+async def successor_check_rows(conn: psycopg.AsyncConnection, seconds: int) -> list[Handoff]:
+    """Rows submitted more than `seconds` ago and not successor-checked since: open, or closed
+    `done` with a successor (T-1118), oldest first."""
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            f"SELECT {_COLUMNS} FROM agent_handoffs WHERE successor_checked_at IS NULL"
+            " AND submitted_at < now() - make_interval(secs => %s)"
+            " AND (phase = ANY(%s) OR (phase = 'done' AND successor_agent_id IS NOT NULL))"
+            " ORDER BY id",
+            (seconds, list(OPEN_PHASES)),
+        )
+        return [Handoff(**row) for row in await cur.fetchall()]
+
+
+async def mark_successor_checked(conn: psycopg.AsyncConnection, row_id: int) -> str | None:
+    """Stamp the successor check once per submit; the row's phase as of the stamp, None when
+    another watchdog stamped it first."""
+    cur = await conn.execute(
+        "UPDATE agent_handoffs SET successor_checked_at = now()"
+        " WHERE id = %s AND successor_checked_at IS NULL RETURNING phase",
+        (row_id,),
+    )
+    row = await cur.fetchone()
+    return None if row is None else row[0]
 
 
 async def mark_nudged(conn: psycopg.AsyncConnection, row_id: int, level: int) -> bool:
