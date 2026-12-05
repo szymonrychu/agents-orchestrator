@@ -11,7 +11,15 @@ from test_api_sessions import assert_error, client_for, make_settings
 from test_api_streams import open_sse, serve
 
 from agents_orchestrator.api.app import create_app
-from agents_orchestrator.api.artifacts import CSP, LISTENER
+from agents_orchestrator.api.artifacts import LISTENER
+
+EXPECTED_CSP = (
+    "sandbox allow-scripts allow-modals allow-downloads; default-src 'none'; "
+    "script-src 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net "
+    "https://unpkg.com https://cdn.tailwindcss.com https://code.jquery.com; "
+    "style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+    "img-src data: blob: https:; connect-src 'none'; frame-ancestors 'self'"
+)
 
 
 @pytest.fixture
@@ -56,8 +64,7 @@ async def test_version_is_a_sandboxed_page_with_the_listener_first(api, seats, b
         assert_error(await c.get("/api/v1/projects/a/artifacts/plan/2"), 404, "not_found")
         assert_error(await c.get("/api/v1/projects/b/artifacts/plan/1"), 404, "not_found")
     assert r.headers["content-type"] == "text/html; charset=utf-8"
-    assert r.headers["content-security-policy"] == CSP
-    assert CSP.startswith("sandbox allow-scripts allow-modals allow-downloads;")
+    assert r.headers["content-security-policy"] == EXPECTED_CSP
     assert r.headers["cache-control"] == "private, max-age=31536000, immutable"
     assert r.headers["x-content-type-options"] == "nosniff"
     assert r.headers["referrer-policy"] == "no-referrer"

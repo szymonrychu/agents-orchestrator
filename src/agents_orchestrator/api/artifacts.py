@@ -58,7 +58,7 @@ class ArtifactVersionOut(ArtifactMetaOut):
 def page(name: str, version: int, body: str) -> str:
     """The listener, then the agent's body; after a leading doctype, which must stay first or
     the page falls into quirks mode."""
-    listener = LISTENER % json.dumps(f"{name}-v{version}.png")
+    listener = LISTENER % json.dumps(f"{name}-v{version}.png").replace("<", "\\u003c")
     doctype = _DOCTYPE.match(body)
     cut = doctype.end() if doctype else 0
     return body[:cut] + listener + body[cut:]
