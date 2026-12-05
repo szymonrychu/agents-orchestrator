@@ -1927,9 +1927,12 @@ async def test_invalid_envelope_without_turn_id_warns_and_refuses(harness, pool,
     h.replay_all = True
     await h.start()
     await wait_until(lambda: len(h.opened) >= 2)
+    # events are processed in order, so the marker proves the replayed invalid event was handled
+    h.fake.emit("assistant_text", {"text": "marker"})
     await h.stored_through(h.last_fake_seq())
     after = await fetch(pool, "SELECT id FROM messages WHERE session_id=%s", (h.session_id,))
     assert len(after) == 1
+    assert len(await outbox_rows(pool, h.agent_id)) == len(rows)
 
 
 async def test_invalid_envelope_with_turn_id_does_not_warn(harness, pool, caplog) -> None:
