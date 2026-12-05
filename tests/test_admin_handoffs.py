@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import uuid
 
+import pytest
 from factories import insert_agent, insert_session
+from psycopg.types.json import Jsonb
 from test_agent_session_messaging import alone
 from test_api_agent import KEY, client_for, headers, make_settings
 from test_api_sessions import assert_error
@@ -12,6 +14,7 @@ from test_api_sessions import assert_error
 from agents_orchestrator.api.admin import ADMIN_PREFIX
 from agents_orchestrator.api.app import create_app
 from agents_orchestrator.db import handoffs
+from agents_orchestrator.handoff_texts import render_handoff
 
 H = f"{ADMIN_PREFIX}/handoffs"
 
@@ -56,7 +59,11 @@ async def test_handoffs_list_and_get(pool, dsn):
         "kind",
         "created_at",
         "size",
+        "empty_reason",
+        "phase",
+        "close_reason",
     }
+    assert first["empty_reason"] is None and first["phase"] == "done"
     assert "handoff_text" not in first
 
     for ref in ("ho-one", str(s1["id"])):
@@ -76,3 +83,44 @@ async def test_handoffs_list_and_get(pool, dsn):
 async def test_handoffs_unknown_ids_are_404(pool, dsn):
     assert_error(await get(pool, dsn, f"{H}/999999"), 404, "handoff_not_found")
     assert_error(await get(pool, dsn, H, session="no-such-slug"), 404, "not_found")
+
+
+async def _row(pool, slug, trigger, phase, *, handoff=None, rejects=0, close_reason=None) -> int:
+    session = await insert_session(pool, slug=slug)
+    agent = await insert_agent(pool, session["id"], ordinal=0, pod_name=f"{slug}-0")
+    async with pool.connection() as conn:
+        row = await handoffs.insert(conn, session["id"], agent["id"], trigger, phase)
+        await conn.execute(
+            "UPDATE agent_handoffs SET handoff = %s, rejects = %s, close_reason = %s WHERE id = %s",
+            (Jsonb(handoff) if handoff else None, rejects, close_reason, row.id),
+        )
+    return row.id
+
+
+async def test_structured_submit_lists_its_rendered_size(pool, dsn):
+    submit = {"doing": "the port", "next": ["a", "b"]}
+    hid = await _row(pool, "ho-struct", "strong", "moving", handoff=submit)
+    text = render_handoff(submit)
+    item = next(h for h in (await get(pool, dsn, H)).json()["handoffs"] if h["id"] == hid)
+    assert item["size"] == len(text) > 0 and item["empty_reason"] is None
+    one = (await get(pool, dsn, f"{H}/{hid}")).json()
+    assert one["handoff_text"] == text and one["size"] == len(text)
+
+
+@pytest.mark.parametrize(
+    ("trigger", "phase", "rejects", "close_reason", "expected"),
+    [
+        ("strong", "pressuring", 0, None, "open"),
+        ("strong", "cancelled", 0, "not_leader", "no_submit"),
+        ("strong", "cancelled", 2, "stale", "rejected"),
+        ("shutdown", "done", 0, "shutdown", "shutdown_no_text"),
+    ],
+)
+async def test_empty_handoff_says_why(pool, dsn, trigger, phase, rejects, close_reason, expected):
+    hid = await _row(pool, "ho-empty", trigger, phase, rejects=rejects, close_reason=close_reason)
+    for item in (
+        next(h for h in (await get(pool, dsn, H)).json()["handoffs"] if h["id"] == hid),
+        (await get(pool, dsn, f"{H}/{hid}")).json(),
+    ):
+        assert item["size"] == 0 and item["empty_reason"] == expected
+        assert item["phase"] == phase and item["close_reason"] == close_reason

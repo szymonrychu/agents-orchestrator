@@ -26,6 +26,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from agents_orchestrator import handoff_texts
 from agents_orchestrator.db import queue
 
 Phase = Literal[
@@ -696,8 +697,29 @@ def _list(projects: tuple[str, ...] | None) -> list[str] | None:
 
 _READ_COLUMNS = (
     "h.id, h.session_id, s.slug AS session_slug, h.agent_id, h.trigger AS kind, h.created_at,"
-    " coalesce(char_length(h.handoff_text), 0) AS size"
+    " h.phase, h.close_reason, h.handoff, h.handoff_text, h.rejects"
 )
+
+
+def _read_view(row: dict[str, Any], *, with_text: bool) -> dict[str, Any]:
+    """A read row with the text the successor gets (the written text, else the structured submit
+    rendered), its `size`, and `empty_reason` when there is none."""
+    handoff, rejects = row.pop("handoff"), row.pop("rejects")
+    text = row["handoff_text"] or (handoff_texts.render_handoff(handoff) if handoff else "")
+    row["size"] = len(text)
+    if with_text:
+        row["handoff_text"] = text or None
+    else:
+        del row["handoff_text"]
+    if text:
+        row["empty_reason"] = None
+    elif row["kind"] == "shutdown":
+        row["empty_reason"] = "shutdown_no_text"
+    elif row["phase"] in OPEN_PHASES:
+        row["empty_reason"] = "open"
+    else:
+        row["empty_reason"] = "rejected" if rejects else "no_submit"
+    return row
 
 
 async def list_handoffs(
@@ -710,7 +732,8 @@ async def list_handoffs(
 ) -> tuple[list[dict[str, Any]], bool]:
     """The handoff rows newest first (id order), optionally of one session and older than
     `before_id`, of sessions in `projects` (home or extra; None: every session); `kind` is the
-    row's trigger and `size` the characters of its text. The bool says whether more rows follow
+    row's trigger, `size` the characters of its text (the structured submit rendered when no
+    text was written) and `empty_reason` why that is 0. The bool says whether more rows follow
     the page."""
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
@@ -721,7 +744,7 @@ async def list_handoffs(
             {"sid": session_id, "before": before_id, "n": limit + 1, "p": _list(projects)},
         )
         rows = await cur.fetchall()
-    return rows[:limit], len(rows) > limit
+    return [_read_view(r, with_text=False) for r in rows[:limit]], len(rows) > limit
 
 
 async def get_handoff(
@@ -731,8 +754,9 @@ async def get_handoff(
     session is in none of `projects` (None: every session)."""
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
-            f"SELECT {_READ_COLUMNS}, h.handoff_text FROM agent_handoffs h"
+            f"SELECT {_READ_COLUMNS} FROM agent_handoffs h"
             f" JOIN sessions s ON s.id = h.session_id WHERE h.id = %(id)s AND {_IN_PROJECTS}",
             {"id": id, "p": _list(projects)},
         )
-        return await cur.fetchone()
+        row = await cur.fetchone()
+    return None if row is None else _read_view(row, with_text=True)

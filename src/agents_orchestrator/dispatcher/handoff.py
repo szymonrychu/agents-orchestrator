@@ -1583,7 +1583,7 @@ async def _act_on_hold(conn: psycopg.AsyncConnection, row: handoffs.Handoff, hol
     (the move, or for a rejected request the solo clear, waits on it), so it is recorded on the
     row and the pressure policy makes its nudge (`handoff_texts.stuck_nudge_text`) every level
     text, delivered from level 1 at any context, without queuing a message."""
-    if hold == leadership.NO_HOLD:
+    if hold == handoff_texts.NO_HOLD:
         await notify(conn, leadership.CHANNEL, {"session_id": str(row.session_id)})
     else:
         await handoffs.set_stuck_hold(conn, row.id, hold)

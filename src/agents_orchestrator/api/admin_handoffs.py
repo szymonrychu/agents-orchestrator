@@ -2,13 +2,15 @@
 the list of `agent_handoffs` rows and one row in full, with its text. Read only. Any agent reads
 the handoffs of the sessions in its projects (home or extra), a superleader every one; a handoff
 outside them is filtered from the list and 404 by id. `kind` is the row's trigger (strong,
-shutdown, voluntary). The `session` filter takes a session id or slug."""
+shutdown, voluntary); `size` counts the text the successor gets (the structured submit
+rendered when no text was written) and `empty_reason` says why it is 0.
+The `session` filter takes a session id or slug."""
 
 from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Query, Request
 from pydantic import BaseModel
@@ -30,6 +32,9 @@ class HandoffItem(BaseModel):
     kind: str
     created_at: datetime
     size: int
+    empty_reason: Literal["open", "no_submit", "rejected", "shutdown_no_text"] | None
+    phase: str
+    close_reason: str | None
 
 
 class HandoffDetail(HandoffItem):

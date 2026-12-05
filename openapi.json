@@ -2661,10 +2661,38 @@
             "title": "Agent Id",
             "type": "string"
           },
+          "close_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Close Reason"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "empty_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "open",
+                  "no_submit",
+                  "rejected",
+                  "shutdown_no_text"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Empty Reason"
           },
           "handoff_text": {
             "anyOf": [
@@ -2683,6 +2711,10 @@
           },
           "kind": {
             "title": "Kind",
+            "type": "string"
+          },
+          "phase": {
+            "title": "Phase",
             "type": "string"
           },
           "session_id": {
@@ -2707,6 +2739,9 @@
           "kind",
           "created_at",
           "size",
+          "empty_reason",
+          "phase",
+          "close_reason",
           "handoff_text"
         ],
         "title": "HandoffDetail",
@@ -2719,10 +2754,38 @@
             "title": "Agent Id",
             "type": "string"
           },
+          "close_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Close Reason"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "empty_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "open",
+                  "no_submit",
+                  "rejected",
+                  "shutdown_no_text"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Empty Reason"
           },
           "id": {
             "title": "Id",
@@ -2730,6 +2793,10 @@
           },
           "kind": {
             "title": "Kind",
+            "type": "string"
+          },
+          "phase": {
+            "title": "Phase",
             "type": "string"
           },
           "session_id": {
@@ -2753,7 +2820,10 @@
           "agent_id",
           "kind",
           "created_at",
-          "size"
+          "size",
+          "empty_reason",
+          "phase",
+          "close_reason"
         ],
         "title": "HandoffItem",
         "type": "object"
