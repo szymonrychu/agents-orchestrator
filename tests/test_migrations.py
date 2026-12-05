@@ -2410,7 +2410,7 @@ def test_0041_applies_after_a_database_that_already_holds_0042(empty_dsn, tmp_pa
     for f in MIGRATIONS_DIR.glob("*.sql"):
         if not f.name.startswith("0041_"):
             shutil.copy(f, tmp_path / f.name)
-    assert run_migrations(empty_dsn, tmp_path)[-12:] == [
+    assert run_migrations(empty_dsn, tmp_path)[-13:] == [
         "0060", "0061", "0062", "0063", "0064", "0065", "0066", "0067", "0068", "0069", "0070",
         "0071",
         "0072",
