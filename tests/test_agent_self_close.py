@@ -158,6 +158,33 @@ async def test_room_post_and_deleting_sender_do_not_block_close(pool, dsn):
     assert r.status_code == 202, r.text
 
 
+async def test_close_forwards_reason_to_handled_senders_and_creator(pool, dsn):
+    """Decision 1110: handled senders and the creating superleader get the reason once; a
+    deleting sender and the closer itself get none."""
+    boss = await insert_session(pool, spec={"replicas": 1, "session_messaging": True})
+    c, _, _ = await hive(pool)
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE sessions SET created_by_session = %s WHERE id = %s", (boss["id"], c["id"])
+        )
+    asker_a = await insert_session(pool)
+    asker_b = await insert_session(pool)
+    gone = await insert_session(pool, desired="deleting")
+    ids = [await inbound(pool, c["id"], s) for s in (asker_a, asker_a, asker_b, boss, gone, c)]
+    r = await post_close(pool, dsn, c["id"], {"reason": "all done", "handled": ids})
+    assert r.status_code == 202, r.text
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT session_id, text FROM messages WHERE notice = 'session_closed'"
+        )
+        rows = await cur.fetchall()
+    text = f"{c['slug']} is closing: all done"
+    assert sorted(map(str, (sid for sid, _ in rows))) == sorted(
+        map(str, (asker_a["id"], asker_b["id"], boss["id"]))
+    )
+    assert {t for _, t in rows} == {text}
+
+
 @pytest.mark.parametrize(
     ("status", "delivered", "blocks"),
     [
