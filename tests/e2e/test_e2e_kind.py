@@ -1269,6 +1269,8 @@ def test_alone_session_has_no_hive_tools(api: httpx.Client, session: dict[str, A
     alone = resp.json()
     try:
         assert alone["hive"] is False and alone["leader_agent_id"] is None, alone
+        # deleting a pod whose wrapper is still starting stalls on slow runners
+        wait_sessions(api, alone["id"], 1)
         name = f"agent-{ALONE_SLUG}-config"
 
         def rendered() -> dict[str, Any] | None:
@@ -1302,7 +1304,11 @@ def test_alone_session_has_no_hive_tools(api: httpx.Client, session: dict[str, A
                 and api.get(f"/sessions/{alone['id']}").status_code == 404
             )
 
-        wait_for(f"session {ALONE_SLUG} objects to be deleted", gone, DISCARD_TIMEOUT)
+        try:
+            wait_for(f"session {ALONE_SLUG} objects to be deleted", gone, DISCARD_TIMEOUT)
+        except AssertionError as exc:
+            diag = session_row_diagnostics(api, alone["id"], ALONE_SLUG)
+            raise AssertionError(f"{exc}; {diag}") from exc
 
 
 def pods_of(slug: str) -> dict[str, str]:
