@@ -33,7 +33,7 @@ import contextlib
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -86,6 +86,7 @@ class AgentRef:
 class _Projected:
     became_idle: bool = False
     closed: bool = False
+    refused: list[dict[str, Any]] = field(default_factory=list)
 
 
 class _AgentStream:
@@ -268,6 +269,18 @@ class _AgentStream:
                 projected = await self._project(conn, env, link_refused)
             if fresh:
                 await status.set_last_seq(conn, ref.agent_id, env.seq)
+        if projected.refused:
+            # the event's transaction is committed: notices go out after commit
+            try:
+                async with self.ing.pool.connection() as conn:
+                    await envelopes.tell_refused(conn, projected.refused)
+            except Exception:
+                log.exception(
+                    "refusal notice failed after commit agent=%s seq=%s type=%s",
+                    ref.agent_id,
+                    env.seq,
+                    env.type,
+                )
         if fresh:
             self.last_seq = env.seq
         return projected
@@ -396,7 +409,7 @@ class _AgentStream:
                 # hive member messages this turn handled with notify="idle" tell their senders
                 await queue.notify_idle(conn, ref.agent_id, turn_id)
         elif env.type == "assistant_text":
-            await envelopes.project_assistant_text(
+            refused = await envelopes.project_assistant_text(
                 conn,
                 session_id=ref.session_id,
                 agent_id=ref.agent_id,
@@ -405,6 +418,7 @@ class _AgentStream:
                 data=data,
                 link_refused=link_refused,
             )
+            return _Projected(refused=refused)
         # user_message and every other type: stored as an events row only
         return _Projected()
 

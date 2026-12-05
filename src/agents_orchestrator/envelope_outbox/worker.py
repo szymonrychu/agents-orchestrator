@@ -349,6 +349,7 @@ class EnvelopeRelay:
                     conn, row["id"], "sending", "failed", error_code=code, attempts=attempts
                 )
                 log.warning("envelope relay: row %s failed after %d attempts", row["id"], attempts)
+                await _tell_if_late(conn, row, "failed", code)
                 return
             await outbox.mark(conn, row["id"], "sending", "queued", error_code=code)
         delay = min(

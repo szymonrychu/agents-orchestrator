@@ -1892,7 +1892,7 @@ async def test_chat_link_guard_shares_one_taskboard_client_closed_on_shutdown(
     assert http.is_closed
 
 
-async def test_invalid_envelope_without_turn_id_logs_warning(harness, pool, caplog) -> None:
+async def test_invalid_envelope_without_turn_id_warns_and_refuses(harness, pool, caplog) -> None:
     h = await harness()
     await h.start()
     with caplog.at_level("WARNING", logger="agents_orchestrator.ingester.envelopes"):
@@ -1905,6 +1905,34 @@ async def test_invalid_envelope_without_turn_id_logs_warning(harness, pool, capl
     msg = warns[0].getMessage()
     assert str(h.agent_id) in msg and "parse_error" in msg
     assert "secret body" not in msg
+
+    async def notice_sent() -> bool:
+        found = await fetch(pool, "SELECT 1 FROM messages WHERE session_id=%s", (h.session_id,))
+        return bool(found)
+
+    # the notice goes out after the event's commit, so last_seq alone does not prove it exists
+    await wait_until(notice_sent)
+    notices = await fetch(pool, "SELECT text FROM messages WHERE session_id=%s", (h.session_id,))
+    [slug] = [
+        r["slug"]
+        for r in await fetch(pool, "SELECT slug FROM sessions WHERE id=%s", (h.session_id,))
+    ]
+    assert [n["text"] for n in notices] == [
+        f'<message-in channel="notice" from="{slug}" for="a{rows[0]["id"]}"'
+        ' status="refused" reason="parse_error"/>\n'
+    ]
+
+    # a replay of the same invalid event stores nothing new and sends no second notice
+    await h.stop()
+    h.replay_all = True
+    await h.start()
+    await wait_until(lambda: len(h.opened) >= 2)
+    # events are processed in order, so the marker proves the replayed invalid event was handled
+    h.fake.emit("assistant_text", {"text": "marker"})
+    await h.stored_through(h.last_fake_seq())
+    after = await fetch(pool, "SELECT id FROM messages WHERE session_id=%s", (h.session_id,))
+    assert len(after) == 1
+    assert len(await outbox_rows(pool, h.agent_id)) == len(rows)
 
 
 async def test_invalid_envelope_with_turn_id_does_not_warn(harness, pool, caplog) -> None:

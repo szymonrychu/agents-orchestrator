@@ -36,6 +36,7 @@ from agents_orchestrator.api.scope import scope_of
 from agents_orchestrator.db import envelope_outbox, leadership
 from agents_orchestrator.db import sessions as sessions_repo
 from agents_orchestrator.db.envelope_outbox import Row
+from agents_orchestrator.envelope_outbox.worker import tell_row
 from agents_orchestrator.settings import Settings
 
 REGISTRY = merge_registries(CHAT_TAGS, HIVE_TAGS)
@@ -249,13 +250,15 @@ async def project_assistant_text(
     event_seq: int,
     data: dict[str, Any],
     link_refused: frozenset[int] = frozenset(),
-) -> None:
+) -> list[dict[str, Any]]:
+    """Store the event's envelope rows. Returns the rows to tell the agent about once the
+    caller's transaction has committed (`tell_refused`): the notice must not go out before it."""
     text = data.get("text")
     if not isinstance(text, str) or not has_marker(text) or not is_main_chain(data):
-        return
+        return []
     parsed = parse(text, REGISTRY)
     if not parsed.envelopes and not parsed.errors:
-        return
+        return []
     turn_id = data.get("turn_id")
     common: dict[str, Any] = {
         "session_id": session_id,
@@ -279,16 +282,26 @@ async def project_assistant_text(
     if link_refused:
         tagged = [(tag, _link_checked(r, tag, link_refused)) for tag, r in tagged]
     rows = [r for _, r in tagged]
-    await envelope_outbox.insert_rows(conn, rows)
-    if common["turn_id"] is None:
-        # Without a turn the Stop gate cannot see the row and no notice can reach the agent.
-        for r in rows:
-            if r.status == "invalid":
-                log.warning(
-                    "invalid envelope row without turn_id agent_id=%s event_seq=%s"
-                    " envelope_index=%s error_code=%s",
-                    agent_id,
-                    event_seq,
-                    r.envelope_index,
-                    r.error_code,
-                )
+    inserted = await envelope_outbox.insert_rows(conn, rows)
+    if common["turn_id"] is not None:
+        return []
+    # Without a turn the Stop gate cannot see the row: the agent is told after commit.
+    # Only rows this call inserted: a re-ingested event stays silent.
+    refused = [stored for stored in inserted if stored["status"] == "invalid"]
+    for stored in refused:
+        log.warning(
+            "invalid envelope row without turn_id agent_id=%s event_seq=%s"
+            " envelope_index=%s error_code=%s",
+            agent_id,
+            event_seq,
+            stored["envelope_index"],
+            stored["error_code"],
+        )
+    return refused
+
+
+async def tell_refused(conn: psycopg.AsyncConnection, rows: list[dict[str, Any]]) -> None:
+    """Queue the `refused` notice of each row from `project_assistant_text`; call it only after
+    the transaction that inserted the rows is committed."""
+    for stored in rows:
+        await tell_row(conn, stored, "refused", stored["error_code"])

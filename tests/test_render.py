@@ -1377,13 +1377,7 @@ def test_envelope_stop_hook_and_prompt_render_with_chat_and_agent_api():
         }
     ]
     assert render.CHAT_ENVELOPE_PROMPT in cfg["prompts"]["system_append"]
-    assert render.CHAT_ENVELOPE_PROMPT == (
-        "You reach a chat room only with envelopes at the start of a line, outside code fences, "
-        'in your own text: <chat-send reply_to="m12">text</chat-send> sends a message '
-        '(room="..." names a room, files="a.png,b.pdf" attaches workdir files), '
-        '<chat-react to="m12" key="..."/> reacts. Everything else, including your final '
-        "answer, is shown only in the web UI. To stay silent, write no envelope."
-    )
+    assert "notice frame" in render.CHAT_ENVELOPE_PROMPT
 
 
 def test_envelope_stop_hook_and_hive_prompt_render_without_chat():

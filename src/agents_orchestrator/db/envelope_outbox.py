@@ -51,11 +51,11 @@ class Row:
     project: str | None = None
 
 
-async def insert_rows(conn: psycopg.AsyncConnection, rows: Sequence[Row]) -> int:
+async def insert_rows(conn: psycopg.AsyncConnection, rows: Sequence[Row]) -> list[dict[str, Any]]:
     """Insert rows; a row already stored for the same (agent, wrapper session, event, index) is
-    ignored. Returns the number of new rows and NOTIFYs `envelope_outbox` per session that got
+    ignored. Returns the rows actually inserted and NOTIFYs `envelope_outbox` per session that got
     a queued one."""
-    inserted = 0
+    inserted: list[dict[str, Any]] = []
     sessions: set[uuid.UUID] = set()
     for r in rows:
         cur = await conn.execute(
@@ -64,7 +64,7 @@ async def insert_rows(conn: psycopg.AsyncConnection, rows: Sequence[Row]) -> int
             " error_code, error, target, lane, notify, handled, project)"
             " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
             " ON CONFLICT (agent_id, wrapper_session_id, event_seq, envelope_index)"
-            " WHERE event_seq IS NOT NULL DO NOTHING RETURNING id",
+            " WHERE event_seq IS NOT NULL DO NOTHING RETURNING " + _COLUMNS,
             (
                 r.session_id,
                 r.agent_id,
@@ -88,8 +88,10 @@ async def insert_rows(conn: psycopg.AsyncConnection, rows: Sequence[Row]) -> int
                 r.project,
             ),
         )
-        if await cur.fetchone() is not None:
-            inserted += 1
+        cur.row_factory = dict_row
+        stored = await cur.fetchone()
+        if stored is not None:
+            inserted.append(stored)
             if r.status == "queued":
                 sessions.add(r.session_id)
     for session_id in sessions:
