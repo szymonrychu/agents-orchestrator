@@ -227,6 +227,7 @@ AGENT_SCOPE: dict[tuple[str, str], ScopeClass] = {
     ("POST", f"{_ADMIN}/schedules/schedules/preview"): "superleader",
     ("GET", f"{_ADMIN}/schedules/schedules/{{schedule_id}}"): "superleader",
     ("PUT", f"{_ADMIN}/schedules/schedules/{{schedule_id}}"): "superleader",
+    ("PATCH", f"{_ADMIN}/schedules/schedules/{{schedule_id}}"): "superleader",
     ("DELETE", f"{_ADMIN}/schedules/schedules/{{schedule_id}}"): "superleader",
     ("POST", f"{_ADMIN}/schedules/schedules/{{schedule_id}}/run"): "superleader",
     ("GET", f"{_ADMIN}/schedules/schedules/{{schedule_id}}/runs"): "superleader",

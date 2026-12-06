@@ -635,9 +635,9 @@ def subagent_allowed_tools(spec: SessionSpec, settings: Settings) -> list[str]:
     """The read-only orchestrator tools a subagent may call (user decision m1223), as the
     wrapper's exact tool names: `READ_ONLY_TOOLS` within the session's member-plus-leader list
     (T-721: a member-start hive pod gets the leader reads too, the routes keep their role checks),
-    never a write. Empty without
-    the orchestrator plugin (no agent API url) or on an image other than the default: the wrapper
-    config is strict and only the default image is known to take the key (wrapper 0.20.0)."""
+    never a write. Empty without the orchestrator plugin (no agent API url) or on an image other
+    than the default: the wrapper config is strict and only the default image is known to take the
+    key (wrapper 0.20.0)."""
     if not settings.agent_api_url or not runs_default_image(spec, settings):
         return []
     allowed = set(orchestrator_allow(spec, mindmap=settings.mindmap_available))
