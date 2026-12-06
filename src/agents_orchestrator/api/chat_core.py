@@ -13,6 +13,7 @@ import json
 import logging
 import uuid
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -126,3 +127,75 @@ async def bound_room(
         if isinstance(room, dict) and room.get("bound") is True:
             return room.get("room_id") if isinstance(room.get("room_id"), str) else None
     return None
+
+
+class RoomLookup:
+    """Where a post of one agent lands, for the owner DM guard (S-252), looked up upstream
+    lazily and memoised: the room list once and each `reply_to` once, so share one per Stop
+    request or ingest batch.
+
+    The destination is the explicit `room`; else the room of an `s<n>` `reply_to` (a send of
+    the session: `GET /messages/s<n>`); else the bound room (an `m<n>` reply quotes a message
+    of the history, which is the bound room's)."""
+
+    def __init__(
+        self, pool: Pool, http: httpx.AsyncClient, settings: Settings, agent_id: uuid.UUID
+    ) -> None:
+        self._pool, self._http, self._settings, self._agent_id = pool, http, settings, agent_id
+        self._bound: list[str | None] = []
+        self._replies: dict[tuple[uuid.UUID, str], str | None] = {}
+
+    async def bound(self, own: Session) -> str | None:
+        if not self._bound:
+            self._bound.append(
+                await bound_room(self._pool, self._http, self._settings, own, self._agent_id)
+            )
+        return self._bound[0]
+
+    async def reply_room(self, own: Session, ref: str) -> str | None:
+        key = (own.id, ref)
+        if key not in self._replies:
+            self._replies[key] = await self._lookup_reply(own, ref)
+        return self._replies[key]
+
+    async def _lookup_reply(self, own: Session, ref: str) -> str | None:
+        settings = self._settings
+        if not settings.chat_available:
+            return None
+        path = f"/messages/{quote(ref, safe='')}"
+        try:
+            status, content = await relay_call(
+                self._pool,
+                self._http,
+                settings,
+                chat_target(settings),
+                own,
+                self._agent_id,
+                "GET",
+                path,
+                None,
+            )
+            room = json.loads(content).get("room_id") if status == 200 else None
+        except (ApiError, ValueError, AttributeError):
+            return None
+        return room if isinstance(room, str) else None
+
+    async def owner_dm(self, own: Session, room: str | None, reply_to: str | None = None) -> bool:
+        """True when a post of `own` with `room` and `reply_to` lands in the owner DM: a
+        `chat_link_owner_rooms` room, or the bound room of a `questions: links` session. A reply
+        to a send whose room cannot be read counts as the owner DM (the strictest rule)."""
+        owners = self._settings.chat_link_owner_rooms
+        links = own.spec.questions == "links"
+        if not (links or owners):
+            return False
+        dest = room
+        if room is None:
+            if reply_to is not None and reply_to[:1] in ("s", "S"):
+                dest = await self.reply_room(own, reply_to)
+                if dest is None:
+                    return True
+            else:
+                dest = await self.bound(own)
+        if dest in owners:
+            return True
+        return links and (dest is None or dest == await self.bound(own))

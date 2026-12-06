@@ -138,21 +138,20 @@ async def relay(
         return _plain(409, refusal)
     text, room = parsed
     prefixed = f"[{own.slug}] {text}"
-    if len(prefixed) > MAX_TEXT_CHARS:
-        raise ApiError(
-            422,
-            "invalid_request",
-            f"text: at most {MAX_TEXT_CHARS} characters including the relay prefix",
-        )
     async with pool.connection() as conn:
         occupier = await sessions_repo.get(conn, occupier_id)
         if occupier is None:
             return _plain(409, refusal)
-        # `room` is always set here and is the occupier's bound room, so it goes in as the
-        # bound room of an omitted one: an owner room, or any room of a `links` occupier
-        owner = chat_links.owner_dm(settings, None, occupier.spec.questions, room)
+        # `room` is the occupier's bound room: an owner room, or any room of a `links` occupier
+        owner = chat_links.owner_room(settings, room, occupier.spec.questions)
         if chat_links.links_only_refused(settings, owner, text):
             raise ApiError(422, chat_links.LINKS_ONLY, chat_links.LINKS_ONLY_TEXT)
+        if len(prefixed) > MAX_TEXT_CHARS:
+            raise ApiError(
+                422,
+                "invalid_request",
+                f"text: at most {MAX_TEXT_CHARS} characters including the relay prefix",
+            )
         if occupier.desired == "deleting":
             raise ApiError(
                 409,

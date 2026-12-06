@@ -19,6 +19,7 @@ from test_chat_relay import ROOM, Rig
 from test_envelope_stop import URL, db_rows, payload, texts
 
 from agents_orchestrator import chat_links
+from agents_orchestrator.api import chat_core
 from agents_orchestrator.api.app import create_app
 from agents_orchestrator.ingester import envelopes
 
@@ -105,7 +106,7 @@ async def test_any_web_ui_link_is_refused(dsn, pool, link):
 async def test_link_rule_by_room(dsn, pool, questions, room, refused):
     c = await chat_session(pool, questions)
     out = await stop_with(dsn, pool, c, send(f"see {WEB}/tasks/T-7", room))
-    assert (out["decision"] == "block") is refused
+    assert (out["decision"] == "block") is refused, out
 
 
 @pytest.mark.parametrize(
@@ -345,7 +346,121 @@ async def test_bound_owner_room_prose_without_room_is_refused_unless_lookup_fail
     else:
         (row,) = await db_rows(pool, "SELECT id FROM agents WHERE session_id = %s", c["id"])
         agent_id = row[0]
+        rooms = chat_core.RoomLookup(
+            pool, rig.app.state.chat_http, rig.app.state.settings, agent_id
+        )
         out = await envelopes.assistant_link_refusals(
-            pool, rig.app.state.settings, c["id"], agent_id, {"text": text}, rig.app.state.chat_http
+            pool, rig.app.state.settings, c["id"], agent_id, {"text": text}, rooms
         )
         assert list(out.values()) == ([chat_links.LINKS_ONLY] if refused else [])
+
+
+# ------------------------------------------------------------- guard gaps (S-252 follow-up)
+
+
+def seed_send(rig: Rig, session_id: Any, send_id: str, room: str) -> None:
+    rig.fake.sends[send_id] = {
+        "session": session_id,
+        "kind": "message",
+        "room_id": room,
+        "created_at": "2026-12-06T00:00:00+00:00",
+    }
+
+
+async def stop_via(rig: Rig, c: Any, text: str) -> dict[str, Any]:
+    async with client_for(rig.app, IP0) as http:
+        r = await http.post(URL, headers=headers(c["id"]), json=payload("t1", texts(text)))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+REPLY_ROOMS = pytest.mark.parametrize(
+    ("reply_room", "refused"),
+    [(OWNER, True), (ROOM, False), (None, True)],
+    ids=["owner", "other", "unknown"],
+)
+
+
+@REPLY_ROOMS
+async def test_http_reply_to_a_send_without_room_is_guarded_by_the_replied_room(
+    pool, dsn, reply_room, refused
+):
+    rig = Rig(pool, dsn, **GUARDED)
+    sender = await alone(pool, "sender-x")
+    if reply_room is not None:
+        seed_send(rig, sender.id, "s1", reply_room)
+    r = await rig.post(sender, text=PROSE, room=None, reply_to="s1")
+    assert r.status_code == (422 if refused else 202), r.text
+    if refused:
+        assert_error(r, 422, "links_only")
+
+
+async def test_links_session_naming_its_bound_room_by_id_is_guarded(pool, dsn):
+    rig = Rig(pool, dsn, **GUARDED)
+    rig.fake.rooms = [{**rig.fake.rooms[0], "room_id": ROOM, "bound": True}]
+    sender = await alone(pool, "sender-x")
+    await exec_sql(pool, 'UPDATE sessions SET spec = spec || \'{"questions": "links"}\'')
+    r = await rig.post(sender, text=PROSE, room=ROOM)
+    assert_error(r, 422, "links_only")
+    c = await chat_session(pool, questions="links")
+    out = await stop_via(rig, c, send(PROSE, ROOM))
+    assert out["decision"] == "block" and "links_only" in out["reason"]
+
+
+async def test_links_session_other_room_by_id_stays_free(pool, dsn):
+    rig = Rig(pool, dsn, **GUARDED)
+    rig.fake.rooms = [{**rig.fake.rooms[0], "room_id": ROOM, "bound": True}]
+    c = await chat_session(pool, questions="links")
+    out = await stop_via(rig, c, send("plain text", "!other:example.org"))
+    assert out == {"decision": "allow"}
+
+
+async def test_http_file_only_post_into_the_owner_dm_is_refused(pool, dsn):
+    rig = Rig(pool, dsn, **GUARDED)
+    sender = await alone(pool, "sender-x")
+    r = await rig.post(sender, text=None, room=OWNER, files=["a.png"])
+    assert_error(r, 422, "links_only")
+    assert rig.fake.calls == []
+
+
+async def test_chat_send_file_only_into_the_owner_dm_is_refused(pool, dsn):
+    rig = Rig(pool, dsn, **GUARDED)
+    c = await chat_session(pool, questions="tasks")
+    out = await stop_via(rig, c, f'<chat-send room="{OWNER}" files="a.png"></chat-send>')
+    assert out["decision"] == "block" and "links_only" in out["reason"]
+
+
+async def test_bound_room_is_looked_up_once_per_stop_and_only_when_needed(pool, dsn):
+    rig = Rig(pool, dsn, **GUARDED)
+    rig.fake.rooms = [{**rig.fake.rooms[0], "room_id": ROOM, "bound": True}]
+    c = await chat_session(pool, questions="tasks")
+    blocks = [f"<chat-send>{LINKS}</chat-send>" for _ in range(3)]
+    async with client_for(rig.app, IP0) as http:
+        r = await http.post(URL, headers=headers(c["id"]), json=payload("t1", texts(*blocks)))
+    assert r.status_code == 200, r.text
+    assert [call.method for call in rig.fake.calls].count("GET") == 1
+    quiet = Rig(pool, dsn, chat_link_hosts=[HOSTS], chat_link_owner_rooms=[])
+    await stop_via(
+        quiet, await chat_session(pool, questions="tasks"), f"<chat-send>{LINKS}</chat-send>"
+    )
+    assert quiet.fake.calls == []
+
+
+async def test_relay_checks_links_only_before_the_length(pool, dsn):
+    rig = Rig(pool, dsn, **GUARDED)
+    cron, occ = await rig.pair()
+    await exec_sql(
+        pool,
+        'UPDATE sessions SET spec = spec || \'{"questions": "links"}\'::jsonb WHERE id = %s',
+        (occ.id,),
+    )
+    r = await rig.post(cron, text="x " * 9000)
+    assert_error(r, 422, "links_only")
+
+
+@pytest.mark.parametrize(
+    ("body", "ok"),
+    [(f"1.\n{WEB}/specs/S-1", False), (f"1) {WEB}/specs/S-1", False), (f"{WEB}/specs/S-1", True)],
+)
+def test_bare_numbered_marker_is_not_links_only(body, ok):
+    assert chat_links.is_links_only(body, [HOSTS]) is ok
