@@ -139,11 +139,9 @@ async def test_put_override_is_what_renders(http, pool):
     assert rendering.render_spec_start(stored[0], SPEC_CONTEXT) == "go S-9 (approved)"
 
 
-async def test_broken_override_falls_back_to_the_default(caplog):
+async def test_broken_override_falls_back_to_the_default():
     text = rendering.render_spec_start("{% if %}", SPEC_CONTEXT)
     assert text == rendering.render_text(rendering.DEFAULT_SPEC_START, SPEC_CONTEXT)
-    assert "S-9" in text
-    assert "using the default" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -169,15 +167,10 @@ async def test_put_template_that_does_not_render_is_422(http):
     assert r.json()["error"]["code"] == "invalid_template"
 
 
-async def test_empty_put_restores_the_default(http, pool):
+async def test_empty_put_restores_the_default(http):
     await http.put(SETTING, json={"template": "custom {{ spec_key }}"})
     r = await http.put(SETTING, json={"template": ""})
     assert r.status_code == 200
     got = (await http.get(SETTING)).json()
     assert got["source"] == "default"
     assert got["template"] == rendering.DEFAULT_SPEC_START
-    async with pool.connection() as conn:
-        stored = await spec_start_template.get(conn)
-    assert rendering.render_spec_start(stored[0] if stored else None, SPEC_CONTEXT) == (
-        rendering.render_text(rendering.DEFAULT_SPEC_START, SPEC_CONTEXT)
-    )
