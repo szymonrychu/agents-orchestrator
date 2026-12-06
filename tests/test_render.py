@@ -1352,22 +1352,22 @@ def test_subagent_list_is_read_only_intersect_role(name, tmp_path, monkeypatch):
     )
 
 
-def test_subagent_tool_args_render_read_ops_only_when_enabled():
-    """T-721: the read ops of merged tools (chat_notes get, schedule reads) reach the wrapper as
-    `claude.subagent_allowed_tool_args`, only once the pinned wrapper takes the key."""
-    off = config_of(
-        render.render_session(make_session(), make_settings(agent_api_url=AGENT_URL), TOKENS)
-    )
-    assert "subagent_allowed_tool_args" not in off["claude"]
-    on_settings = make_settings(agent_api_url=AGENT_URL, subagent_tool_args=True)
-    on = config_of(render.render_session(make_session(), on_settings, TOKENS))
+def test_subagent_tool_args_render_read_ops_of_allowed_tools_only():
+    """T-721: the read ops of merged tools reach the wrapper as `claude.subagent_allowed_tool_args`,
+    only for tools in the pod's allow list: schedule is superleader-only."""
     prefix = "mcp__any-mcp__orchestrator_"
-    assert on["claude"]["subagent_allowed_tool_args"] == {
+    settings = make_settings(agent_api_url=AGENT_URL)
+    plain = config_of(render.render_session(make_session(), settings, TOKENS))
+    assert plain["claude"]["subagent_allowed_tool_args"] == {prefix + "chat_notes": {"op": ["get"]}}
+    leader = config_of(
+        render.render_session(make_session(session_messaging=True), settings, TOKENS)
+    )
+    assert leader["claude"]["subagent_allowed_tool_args"] == {
         prefix + "chat_notes": {"op": ["get"]},
         prefix + "schedule": {"action": ["list", "get", "runs", "runs_all", "run_get"]},
     }
     other = config_of(
-        render.render_session(make_session(image="other.example/agent:1.0.0"), on_settings, TOKENS)
+        render.render_session(make_session(image="other.example/agent:1.0.0"), settings, TOKENS)
     )
     assert "subagent_allowed_tool_args" not in other["claude"]
 

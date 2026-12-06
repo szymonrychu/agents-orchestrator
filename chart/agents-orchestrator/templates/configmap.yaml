@@ -27,9 +27,6 @@ data:
   ORCH_NAMESPACE: {{ .Release.Namespace | quote }}
   ORCH_AGENT_IMAGE: {{ .Values.agentImage | quote }}
   ORCH_CLAUDE_SECRET_NAME: {{ $claude | quote }}
-  {{- if .Values.subagentToolArgs }}
-  ORCH_SUBAGENT_TOOL_ARGS: "true"
-  {{- end }}
   ORCH_AGENT_PORT: {{ .Values.agentApi.port | toString | quote }}
   ORCH_SELF_RESTART_COOLDOWN_SECONDS: {{ .Values.selfRestartCooldownSeconds | int64 | toString | quote }}
   ORCH_USAGE_QUOTA_DEFAULT: {{ .Values.usageQuotaDefault | int64 | toString | quote }}

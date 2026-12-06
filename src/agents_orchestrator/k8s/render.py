@@ -645,12 +645,13 @@ def subagent_allowed_tools(spec: SessionSpec, settings: Settings) -> list[str]:
 
 
 def subagent_allowed_tool_args(spec: SessionSpec, settings: Settings) -> dict[str, Any]:
-    """The read ops of merged tools a subagent may call, as the wrapper's exact tool names. Empty
-    unless `subagent_tool_args` is on (the pinned wrapper takes the key) and the pods run the
-    default image with the orchestrator plugin."""
-    if not settings.subagent_tool_args or not subagent_allowed_tools(spec, settings):
+    """The read ops of merged tools a subagent may call, as the wrapper's exact tool names: only
+    tools in the pod's orchestrator allow list (schedule is superleader-only). Empty when the pods
+    run another image or without the orchestrator plugin."""
+    if not subagent_allowed_tools(spec, settings):
         return {}
-    return {ORCHESTRATOR_TOOL_PREFIX + t: args for t, args in READ_OPS.items()}
+    allowed = set(orchestrator_allow(spec, mindmap=settings.mindmap_available))
+    return {ORCHESTRATOR_TOOL_PREFIX + t: args for t, args in READ_OPS.items() if t in allowed}
 
 
 def _ccw_config(session: Session, settings: Settings) -> dict[str, Any]:  # noqa: C901

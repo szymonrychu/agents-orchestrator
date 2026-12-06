@@ -5,7 +5,7 @@
 # Run it with e2e/agent-test.config.yaml mounted at /etc/ccw/config.yaml.
 ARG BASE_IMAGE=harbor.szymonrichert.pl/containers/claude-code-wrapper:0.24.1
 # Wrapper commit whose tests/fake_claude is copied; keep it equal to the BASE_IMAGE sha.
-ARG WRAPPER_SHA=f6a824702206a95853d1e66c7c03d71355e329df
+ARG WRAPPER_SHA=5d02dc242ea8206a00f1cefe1aebebf59454c0d7
 
 FROM ${BASE_IMAGE}
 ARG WRAPPER_SHA

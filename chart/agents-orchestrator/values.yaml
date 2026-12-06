@@ -218,11 +218,6 @@ env: {}
 # becomes ORCH_AGENT_IMAGE).
 agentImage: ""
 
-# Render claude.subagent_allowed_tool_args into the agent pods (becomes
-# ORCH_SUBAGENT_TOOL_ARGS). Turn on only with an agentImage of a claude-code-wrapper release that
-# takes the key; the wrapper config is strict and an older image refuses it.
-subagentToolArgs: false
-
 # Usage forwarding from the agent pods to agents-usage. url becomes ORCH_AGENT_USAGE_URL (the
 # agents-usage ingest listener, e.g. http://agents-usage:8002, no trailing slash) and secretName becomes
 # ORCH_AGENT_USAGE_SECRET: the Secret (key "token") holding the shared ingest token, which the
