@@ -21,6 +21,7 @@ from test_envelope_stop import URL, db_rows, payload, texts
 from agents_orchestrator import chat_links
 from agents_orchestrator.api import chat_core
 from agents_orchestrator.api.app import create_app
+from agents_orchestrator.db import sessions as sessions_repo
 from agents_orchestrator.ingester import envelopes
 
 WEB = "https://lab.example.org"
@@ -393,6 +394,29 @@ async def test_http_reply_to_a_send_without_room_is_guarded_by_the_replied_room(
     assert r.status_code == (422 if refused else 202), r.text
     if refused:
         assert_error(r, 422, "links_only")
+
+
+@pytest.mark.parametrize(("bound", "refused"), [(OWNER, True), (ROOM, False)])
+async def test_http_m_reply_without_room_is_guarded_by_the_bound_room(pool, dsn, bound, refused):
+    rig = Rig(pool, dsn, **GUARDED)
+    rig.fake.rooms = [{**rig.fake.rooms[0], "room_id": bound, "bound": True}]
+    sender = await alone(pool, "sender-x")
+    r = await rig.post(sender, text=PROSE, room=None, reply_to="m1")
+    assert r.status_code == (422 if refused else 202), r.text
+    if refused:
+        assert_error(r, 422, "links_only")
+
+
+async def test_unreadable_reply_room_is_retried_not_memoised(pool, dsn):
+    rig = Rig(pool, dsn, **GUARDED)
+    c = await chat_session(pool, questions="tasks")
+    (row,) = await db_rows(pool, "SELECT id FROM agents WHERE session_id = %s", c["id"])
+    rooms = chat_core.RoomLookup(pool, rig.app.state.chat_http, rig.app.state.settings, row[0])
+    async with pool.connection() as conn:
+        own = await sessions_repo.get(conn, c["id"])
+    assert await rooms.owner_dm(own, None, "s1") is True  # unreadable counts as the owner DM
+    seed_send(rig, c["id"], "s1", ROOM)
+    assert await rooms.owner_dm(own, None, "s1") is False
 
 
 async def test_links_session_naming_its_bound_room_by_id_is_guarded(pool, dsn):
