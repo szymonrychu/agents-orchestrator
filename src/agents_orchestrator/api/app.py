@@ -12,7 +12,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from psycopg_pool import AsyncConnectionPool
 
-from agents_orchestrator import __version__
+from agents_orchestrator import __version__, handover_transcript
 from agents_orchestrator.api import (
     admin,
     admin_backups,  # noqa: F401  (registers its routes on admin.router)
@@ -119,7 +119,13 @@ def create_app(  # noqa: PLR0915
         )
         app.state.volume_migration_task = migration
         sweeper = asyncio.create_task(
-            autoclose.sweep(app.state.pool, settings, usage), name="autoclose"
+            autoclose.sweep(
+                app.state.pool,
+                settings,
+                usage,
+                listener.subscribe([handover_transcript.SWEEP_CHANNEL]),
+            ),
+            name="autoclose",
         )
         app.state.autoclose_task = sweeper
         proposal_sweeper = asyncio.create_task(proposal_sweep.sweep(app), name="proposal_sweep")

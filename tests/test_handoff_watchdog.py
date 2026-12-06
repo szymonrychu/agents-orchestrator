@@ -18,9 +18,11 @@ from psycopg.types.json import Jsonb
 from test_handoff_pass import KEY
 
 from agents_orchestrator import handoff_texts
+from agents_orchestrator import handover_transcript as ht
 from agents_orchestrator.db import chat_activity, handoffs, leadership, queue
 from agents_orchestrator.dispatcher import handoff, hive
 from agents_orchestrator.settings import Settings
+from agents_orchestrator.wrapper.models import Inflight
 
 TB_TOKEN = "tb-test-token"
 STUCK = 1800
@@ -53,9 +55,11 @@ async def _open(pool, phase="submitted", *, progress=OLD, discuss=None):
     return session, agent, row
 
 
-async def _run(pool, settings, tb) -> list[str]:
+async def _run(pool, settings, tb, fetch=None) -> list[str]:
     async with pool.connection() as conn:
-        return await handoff.watchdog(conn, settings, transport=httpx.MockTransport(tb.handler))
+        return await handoff.watchdog(
+            conn, settings, transport=httpx.MockTransport(tb.handler), fetch=fetch
+        )
 
 
 async def _row(pool, agent_id) -> handoffs.Handoff:
@@ -182,12 +186,14 @@ async def _steering(pool, settings, agent_id) -> str:
     return body["texts"]["l2"]["full"]
 
 
-async def _run_listening(pool, settings, tb, *, during=None) -> tuple[list[str], list[str]]:
-    """One watchdog call, with the `leadership_requested` NOTIFYs it sent."""
+async def _run_listening(
+    pool, settings, tb, *, channel=leadership.CHANNEL, fetch=None
+) -> tuple[list[str], list[str]]:
+    """One watchdog call, with the NOTIFYs on `channel` it sent."""
     listener = await psycopg.AsyncConnection.connect(settings.database_url, autocommit=True)
     try:
-        await listener.execute(f"LISTEN {leadership.CHANNEL}")
-        out = await _run(pool, settings, tb)
+        await listener.execute(f"LISTEN {channel}")
+        out = await _run(pool, settings, tb, fetch)
         heard = [n.payload async for n in listener.notifies(timeout=1.0)]
     finally:
         await listener.close()
@@ -346,7 +352,12 @@ CHECKED = timedelta(seconds=900 + 60)  # past handoff_successor_check_seconds
 async def _accepted(pool, phase, *, inflight=None):
     """A leader's accepted handoff `CHECKED` ago, now in `phase`, with its peer as successor."""
     session = await insert_session(pool, spec={"replicas": 2, "max_replicas": 2})
-    lead, peer = [await insert_agent(pool, session["id"], ordinal=i) for i in range(2)]
+    lead, peer = [
+        await insert_agent(
+            pool, session["id"], ordinal=i, wrapper_session_id=f"s{i}", url=f"http://agent-{i}"
+        )
+        for i in range(2)
+    ]
     now = datetime.now(UTC)
     async with pool.connection() as conn:
         row = await handoffs.insert(conn, session["id"], lead["id"], "pressure", phase)
@@ -366,7 +377,9 @@ async def _statuses(pool, agent_id) -> list[str]:
         return [s for (s,) in await cur.fetchall()]
 
 
-@pytest.mark.parametrize(("status", "after"), [("failed", "queued"), ("sent", "sent")])
+@pytest.mark.parametrize(
+    ("status", "after"), [("failed", "queued"), ("sent", "sent"), ("verifying", "verifying")]
+)
 async def test_successor_check_requeues_a_failed_handover_notice_once(
     pool, settings, tb, status, after
 ):
@@ -403,3 +416,107 @@ async def test_successor_check_nudges_a_blocked_submit_once(pool, settings, tb):
     assert claim is not None
     assert claim.agent_id == lead["id"]
     assert "still waiting on: subagent a1." in claim.text
+
+
+def _inventory(inflight: Inflight | None):
+    async def fetch(session_id, url, wrapper_session_id):
+        return inflight
+
+    return fetch
+
+
+@pytest.mark.parametrize(
+    ("fresh", "nudge"),
+    [
+        (Inflight(subagents=1, subagent_ids=["b2"]), ["still waiting on: subagent:b2 running."]),
+        (Inflight(), []),
+    ],
+)
+async def test_successor_check_judges_a_blocked_submit_on_a_fresh_inventory(
+    pool, settings, tb, fresh, nudge
+):
+    # the stored waiting_on may be stale: the nudge names what blocks now, and a submit that
+    # nothing blocks any more gets no nudge but a wake of the handoff pass
+    session, lead, _, _ = await _accepted(
+        pool, "submitted", inflight={"waiting_on": ["subagent:a1 running"]}
+    )
+    _, heard = await _run_listening(pool, settings, tb, fetch=_inventory(fresh))
+    texts = await _messages(pool, lead["id"])
+    assert len(texts) == len(nudge) and all(n in t for n, t in zip(nudge, texts, strict=True))
+    assert heard == ([] if nudge else [json.dumps({"session_id": str(session["id"])})])
+
+
+async def test_successor_check_ignores_a_gone_agent_when_judging_a_blocked_submit(
+    pool, settings, tb
+):
+    # a gone submitter cannot be read: its row is left out, so the stored waiting_on stands
+    _, lead, _, _ = await _accepted(
+        pool, "submitted", inflight={"waiting_on": ["subagent:a1 running"]}
+    )
+    async with pool.connection() as conn:
+        await conn.execute("UPDATE agents SET gone_at = now() WHERE id = %s", (lead["id"],))
+    await _run(pool, settings, tb, fetch=_inventory(Inflight()))
+    (text,) = await _messages(pool, lead["id"])
+    assert "still waiting on: subagent:a1 running." in text
+
+
+async def test_raising_inventory_fetch_does_not_stop_the_stuck_row_pass(pool, settings, tb):
+    await _accepted(pool, "submitted", inflight={"waiting_on": ["subagent:a1 running"]})
+    _, _, stuck = await _open(pool, "moving")
+
+    async def fetch(session_id, url, wrapper_session_id):
+        raise RuntimeError("wrapper down")
+
+    assert await _run(pool, settings, tb, fetch=fetch) == [f"stuck:{stuck.id}"]
+
+
+async def test_successor_check_wakes_the_pass_for_an_accepted_submit_once(pool, settings, tb):
+    session, lead, _, _ = await _accepted(pool, "submitted")
+    _, heard = await _run_listening(pool, settings, tb)
+    assert heard == [json.dumps({"session_id": str(session["id"])})]
+    assert await _run_listening(pool, settings, tb) == ([], [])
+    assert await _messages(pool, lead["id"]) == []
+
+
+@pytest.mark.parametrize("turn", [True, False])
+async def test_successor_check_acts_on_a_held_move_once(pool, settings, tb, turn):
+    # before the stuck report: a move held by the leader's turn steers it, one the next pass
+    # would apply wakes the pass
+    session, lead, row = await _stuck_limit_move(pool, turn=turn)
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE agent_handoffs SET submitted_at = %s, progress_at = now() WHERE id = %s",
+            (datetime.now(UTC) - CHECKED, row.id),
+        )
+    out, heard = await _run_listening(pool, settings, tb)
+    assert out == [] and tb.created == []
+    hold = (await _row(pool, lead["id"])).inflight or {}
+    if turn:
+        assert (heard, hold.get(handoffs.STUCK_HOLD)) == ([], "not_at_boundary")
+    else:
+        assert heard == [json.dumps({"session_id": str(session["id"])})]
+        assert handoffs.STUCK_HOLD not in hold
+    assert await _run_listening(pool, settings, tb) == ([], [])
+
+
+@pytest.mark.parametrize(("served", "woken"), [(False, True), (True, False)])
+async def test_successor_check_wakes_the_handover_sweeper_for_a_missing_notice_once(
+    pool, settings, tb, served, woken
+):
+    # a leader change whose handover notice was never queued re-drives the api sweeper (the
+    # single writer of handover notices) at once; a served change is left alone
+    session, lead, peer, _ = await _accepted(pool, "discussing")
+    async with pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO session_leaders (session_id, agent_id, epoch, since, reason,"
+            " previous_agent_id) VALUES (%s, %s, 2, now(), 'limit', %s)",
+            (session["id"], peer["id"], lead["id"]),
+        )
+        if served:
+            await conn.execute(
+                "UPDATE sessions SET handover_notice_epoch = 2 WHERE id = %s", (session["id"],)
+            )
+    _, heard = await _run_listening(pool, settings, tb, channel=ht.SWEEP_CHANNEL)
+    assert heard == ([json.dumps({"session_id": str(session["id"])})] if woken else [])
+    assert await _run_listening(pool, settings, tb, channel=ht.SWEEP_CHANNEL) == ([], [])
+    assert await _statuses(pool, peer["id"]) == []

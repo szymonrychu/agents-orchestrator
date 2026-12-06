@@ -16,6 +16,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from agents_orchestrator import inactivity, runaway, taskboard_client, usage_texts
 from agents_orchestrator.api import sessions as sessions_api
+from agents_orchestrator.api.listener import Subscription, SubscriptionDropped
 from agents_orchestrator.api.scope import scope_of
 from agents_orchestrator.api.usage_gate import Breach, UsageSource, UsageWindow
 from agents_orchestrator.db import handover, hooks, sessions, usage_limits
@@ -27,12 +28,23 @@ AUTOCLOSE_POLL_SECONDS = 10
 
 
 async def sweep(
-    pool: AsyncConnectionPool, settings: Settings, usage: UsageSource | None = None
+    pool: AsyncConnectionPool,
+    settings: Settings,
+    usage: UsageSource | None = None,
+    wake: Subscription | None = None,
 ) -> None:
-    """`sweep_once` every poll until cancelled."""
+    """`sweep_once` every poll until cancelled; a NOTIFY on `wake` runs the next one at once
+    (a dropped subscription leaves the poll alone)."""
     while True:
         await sweep_once(pool, settings, usage)
-        await asyncio.sleep(AUTOCLOSE_POLL_SECONDS)
+        if wake is None:
+            await asyncio.sleep(AUTOCLOSE_POLL_SECONDS)
+            continue
+        try:
+            if await wake.wait(AUTOCLOSE_POLL_SECONDS):
+                wake.drain()
+        except SubscriptionDropped:
+            wake = None
 
 
 async def sweep_once(

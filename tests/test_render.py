@@ -1393,7 +1393,22 @@ def test_envelope_stop_hook_and_prompt_render_with_chat_and_agent_api():
         }
     ]
     assert render.CHAT_ENVELOPE_PROMPT in cfg["prompts"]["system_append"]
-    assert "notice frame" in render.CHAT_ENVELOPE_PROMPT
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "only with envelopes in your own text",
+        "never a subagent's",
+        "the tag must start a line, outside code fences",
+        "files= paths are relative to the session workdir, not the shell cwd",
+        "A failed envelope comes back as a notice frame",
+    ],
+)
+def test_chat_envelope_prompt_states_each_delivery_rule(rule):
+    # S-160 step 7: each rule an agent needs so its envelope is not dropped silently
+    cfg = config_of(_render(make_session(replicas=1), **CHAT))
+    assert rule in cfg["prompts"]["system_append"]
 
 
 def test_envelope_stop_hook_and_hive_prompt_render_without_chat():
