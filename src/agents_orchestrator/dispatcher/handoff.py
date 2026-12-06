@@ -1670,7 +1670,7 @@ async def _fresh_waiting_on(
     async with conn.transaction():
         found = await _all(
             conn,
-            "SELECT id, url, wrapper_session_id FROM agents WHERE id = ANY(%s)",
+            "SELECT id, url, wrapper_session_id FROM agents WHERE id = ANY(%s) AND gone_at IS NULL",
             ([r.agent_id for r in blocked],),
         )
     agents = {a["id"]: a for a in found if a["url"] and a["wrapper_session_id"]}
@@ -1679,7 +1679,8 @@ async def _fresh_waiting_on(
         agent = agents[row.agent_id]
         try:
             return row.id, await fetch(row.session_id, agent["url"], agent["wrapper_session_id"])
-        except TimeoutError:
+        except Exception:
+            log.warning("handoff %s: inventory read failed, keeping the stored waiting_on", row.id)
             return row.id, None
 
     got = await asyncio.gather(*(read(r) for r in blocked if r.agent_id in agents))
@@ -1710,10 +1711,11 @@ async def watchdog(
     transport: httpx.AsyncBaseTransport | None = None,
     fetch: InflightFetch | None = None,
 ) -> list[str]:
-    """First the successor check (`_check_successor`, T-1118; `fetch` reads a blocked
-    submitter's inventory so its nudge names what blocks now). Then the stuck-row watchdog
-    (spec 5.11): an open row without progress for
-    `handoff_stuck_seconds` (a `discussing` row: since `discuss_since`) gets one WARNING log
+    """Run the successor check, then the stuck-row watchdog. The successor check
+    (`_check_successor`, T-1118) takes `fetch` to read a blocked submitter's inventory, so its
+    nudge names what blocks now. The stuck-row watchdog (spec 5.11): an open row without
+    progress for `handoff_stuck_seconds` (a `discussing` row: since `discuss_since`) gets one
+    WARNING log
     `handoff_stuck row=<id> session=<slug> phase=<phase> since=<ts>` and one taskboard notice to
     the user. A `moving` row (decision 1026) also names why its leadership request is held
     (`hold=`, `leadership.hold_reason`; `none` when the next pass would apply it) and acts once,

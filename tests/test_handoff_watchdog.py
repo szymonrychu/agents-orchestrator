@@ -446,6 +446,30 @@ async def test_successor_check_judges_a_blocked_submit_on_a_fresh_inventory(
     assert heard == ([] if nudge else [json.dumps({"session_id": str(session["id"])})])
 
 
+async def test_successor_check_ignores_a_gone_agent_when_judging_a_blocked_submit(
+    pool, settings, tb
+):
+    # a gone submitter cannot be read: its row is left out, so the stored waiting_on stands
+    _, lead, _, _ = await _accepted(
+        pool, "submitted", inflight={"waiting_on": ["subagent:a1 running"]}
+    )
+    async with pool.connection() as conn:
+        await conn.execute("UPDATE agents SET gone_at = now() WHERE id = %s", (lead["id"],))
+    await _run(pool, settings, tb, fetch=_inventory(Inflight()))
+    (text,) = await _messages(pool, lead["id"])
+    assert "still waiting on: subagent:a1 running." in text
+
+
+async def test_raising_inventory_fetch_does_not_stop_the_stuck_row_pass(pool, settings, tb):
+    await _accepted(pool, "submitted", inflight={"waiting_on": ["subagent:a1 running"]})
+    _, _, stuck = await _open(pool, "moving")
+
+    async def fetch(session_id, url, wrapper_session_id):
+        raise RuntimeError("wrapper down")
+
+    assert await _run(pool, settings, tb, fetch=fetch) == [f"stuck:{stuck.id}"]
+
+
 async def test_successor_check_wakes_the_pass_for_an_accepted_submit_once(pool, settings, tb):
     session, lead, _, _ = await _accepted(pool, "submitted")
     _, heard = await _run_listening(pool, settings, tb)
