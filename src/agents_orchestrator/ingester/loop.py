@@ -239,7 +239,7 @@ class _AgentStream:
         ref = self.ref
         fresh = env.seq > self.last_seq
         projected = _Projected()
-        link_refused: frozenset[int] = frozenset()
+        link_refused: dict[int, str] = {}
         if fresh and env.type == "assistant_text":
             link_refused = await envelopes.assistant_link_refusals(
                 self.ing.pool,
@@ -283,7 +283,7 @@ class _AgentStream:
         return projected
 
     async def _project(  # noqa: C901, PLR0912, PLR0915
-        self, conn: Any, env: Envelope, link_refused: frozenset[int]
+        self, conn: Any, env: Envelope, link_refused: dict[int, str]
     ) -> _Projected:
         ref, data = self.ref, env.data
         if env.type in _ACTIVITY:

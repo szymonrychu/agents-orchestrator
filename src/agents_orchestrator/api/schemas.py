@@ -74,7 +74,7 @@ class SessionOverrides(ScheduleOverrides):
     it gives and keeps the rest; a request above a limit it lowers is clamped down to that limit.
     `questions` sets where the session asks the user (S-181, a chat room binding sets "chat")."""
 
-    questions: Literal["tasks", "chat"] | None = None
+    questions: Literal["tasks", "chat", "links"] | None = None
 
 
 class OverrideOrigin(BaseModel):

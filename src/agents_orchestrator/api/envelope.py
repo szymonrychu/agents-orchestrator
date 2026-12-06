@@ -5,7 +5,9 @@ of the turn are parsed for envelopes (`ingester.envelopes.REGISTRY`, chat and hi
 malformed envelope, one the caller may not send (`only the leader may send <tag>`; any agent may
 send `<agent-send>`), or one the relay refused (an `<agent-send>` to an unknown agent, itself,
 over its rate or into a full queue included), or a `<chat-send>` linking a web UI page outside
-the owner DM (`link_not_allowed`, S-181, S-187) blocks the Stop once
+the owner DM (`link_not_allowed`, S-181, S-187) or, in a `questions: links` session, asking a
+decision in chat or carrying no lab page link (`chat_question`, `link_required`, S-248) blocks
+the Stop once
 with a numbered reason so the agent resends only the corrected ones. Every later Stop of the
 turn is allowed. When the retry did not repair a `<chat-send>` failure of the leader and nothing
 was delivered to the target room, one `notice` row queues the fixed apology the user sees
@@ -33,7 +35,7 @@ from agents_orchestrator.db import sessions as sessions_repo
 from agents_orchestrator.db.envelope_outbox import Row
 from agents_orchestrator.envelope_outbox.worker import tell_row
 from agents_orchestrator.ingester.envelopes import (
-    LINK_NOT_ALLOWED,
+    LINK_ERRORS,
     REGISTRY,
     has_marker,
     kind_of,
@@ -49,10 +51,7 @@ router = APIRouter(prefix="/agent/v1/envelope", tags=["agent"])
 
 _ROOM = re.compile(r'\broom="([^"]*)"')
 _DELIVERING = ("queued", "sending", "accepted")
-_LINK_REASON = (
-    f"{LINK_NOT_ALLOWED}: web-UI links go only to the owner DM; write plain text here and resend"
-    " the message without the link"
-)
+_LINK_REASONS = {code: f"{code}: {text}" for code, text in LINK_ERRORS.items()}
 
 
 class StopOut(BaseModel):
@@ -86,22 +85,23 @@ _TAG = re.compile(r"<([a-z]+-[a-z]+)")
 
 async def _link_refusals(
     pool: Pool, settings: Settings, agent: Caller, body: dict[str, Any]
-) -> set[tuple[str, int]]:
-    """(message id, index) of each `<chat-send>` of the leader the chat link guard refuses, read
-    before the Stop takes its connection. A later Stop reads them too: a refused link counts as
-    a chat failure of the turn when the retry is judged."""
+) -> dict[tuple[str, int], str]:
+    """(message id, index) to error code of each `<chat-send>` of the leader the chat link guard
+    refuses, read before the Stop takes its connection. A later Stop reads them too: a refused
+    link counts as a chat failure of the turn when the retry is judged."""
     turn_id, blocks = _turn(body)
     if turn_id is None or not blocks:
-        return set()
+        return {}
     async with pool.connection() as conn:
         session = await sessions_repo.get(conn, agent.session_id)
         if session is None:
-            return set()
+            return {}
         if not await leadership.leads(conn, agent.session_id, agent.id, alone=session.spec.alone):
-            return set()
-    out: set[tuple[str, int]] = set()
+            return {}
+    out: dict[tuple[str, int], str] = {}
     for message_id, text in blocks:
-        out.update((message_id, i) for i in link_refusals(settings, session, text))
+        refused = link_refusals(settings, session, text)
+        out.update(((message_id, i), code) for i, code in refused.items())
     return out
 
 
@@ -113,7 +113,7 @@ def _turn(body: dict[str, Any]) -> tuple[str | None, list[tuple[str, str]]]:
 
 
 def _parse(
-    blocks: list[tuple[str, str]], leads: bool, links: set[tuple[str, int]]
+    blocks: list[tuple[str, str]], leads: bool, links: dict[tuple[str, int], str]
 ) -> tuple[list[Problem], list[str]]:
     """(problems, tags of the deliverable envelopes) over the blocks; `links` are the
     envelopes the chat link guard refused."""
@@ -131,7 +131,7 @@ def _parse(
             if needs_leader(env.tag) and not leads:
                 msg = f"only the leader may send <{env.tag}>"
             elif (message_id, env.index) in links:
-                msg = _LINK_REASON
+                msg = _LINK_REASONS[links[(message_id, env.index)]]
             else:
                 valid.append(env.tag)
                 continue
@@ -243,10 +243,10 @@ async def decide(
     session_id: uuid.UUID,
     agent_id: uuid.UUID,
     body: dict[str, Any],
-    links: set[tuple[str, int]] | None = None,
+    links: dict[tuple[str, int], str] | None = None,
 ) -> StopOut:
     """`links`: the envelopes the chat link guard refused (`_link_refusals`)."""
-    links = links or set()
+    links = links or {}
     turn_id, blocks = _turn(body)
     if turn_id is None:
         return StopOut()
@@ -278,7 +278,7 @@ async def decide(
     refused_chat = [
         r
         for r in rows
-        if r["kind"] == "send" and (r["status"] == "refused" or r["error_code"] == LINK_NOT_ALLOWED)
+        if r["kind"] == "send" and (r["status"] == "refused" or r["error_code"] in LINK_ERRORS)
     ]
     later_valid_chat = [t for t in later_valid if t.startswith("chat-")]
     failed = bool(later_chat) or (bool(first_chat or refused_chat) and not later_valid_chat)
@@ -328,7 +328,7 @@ async def stop(request: Request, agent: Caller, pool: Pool) -> StopOut:
     if not isinstance(body, dict):
         return StopOut()
     settings: Settings = request.app.state.settings
-    links = set()
+    links: dict[tuple[str, int], str] = {}
     if link_guard_on(settings):
         links = await _link_refusals(pool, settings, agent, body)
     async with pool.connection() as conn:

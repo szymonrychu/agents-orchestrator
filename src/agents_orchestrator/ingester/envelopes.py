@@ -6,7 +6,9 @@ error an `invalid` row, in the transaction that stores the event. The chat tags,
 send>` and `<project-post>` need the session's leadership: a caller that does not lead gets
 `invalid` `not_leader` rows for those tags only. `<agent-send>` may come from any agent (the
 relay's core refuses it outside a hive). A `<chat-send>` linking a web UI page outside the owner
-DM (`link_not_allowed`) is `invalid` too (S-181, S-187). Rows are
+DM (`link_not_allowed`) is `invalid` too (S-181, S-187), and so is a `questions: links`
+session's `<chat-send>` asking a decision in chat (`chat_question`) or carrying no link to a
+spec, task, approval or proposal page (`link_required`, S-248). Rows are
 keyed by (agent, wrapper session, event seq, index), so a replay of the event inserts nothing.
 """
 
@@ -41,7 +43,26 @@ MARKERS = tuple(f"<{family}" for family in REGISTRY.families)
 
 _ERROR_TAG = re.compile(r"<([a-z]+-[a-z]+)")
 LINK_NOT_ALLOWED = "link_not_allowed"
-LINK_ERROR = "web-UI links go only to the owner DM; write plain text here"
+LINK_REQUIRED = "link_required"
+CHAT_QUESTION = "chat_question"
+LINK_ERRORS = {
+    LINK_NOT_ALLOWED: (
+        "web-UI links go only to the owner DM; write plain text here and resend the message"
+        " without the link"
+    ),
+    LINK_REQUIRED: (
+        "a message of this session must carry a link to the lab web UI (a spec, task, approval or"
+        " proposal page); rewrite it with the link"
+    ),
+    CHAT_QUESTION: (
+        "a message of this session may not ask a decision in chat (reply yes, yes/no, a numbered"
+        " question); ask it with orchestrator_decision_ask and send only a lab link to it"
+    ),
+}
+_CHAT_QUESTION = re.compile(
+    r'\breply(?:ing)?\s+"?yes\b|\byes\s*/\s*no\b|^\s*\d+[.)]\s.*\?\s*$',
+    re.IGNORECASE | re.MULTILINE,
+)
 
 log = logging.getLogger(__name__)
 
@@ -163,17 +184,35 @@ def link_not_allowed(
     return room not in settings.chat_link_owner_rooms
 
 
+def links_refusal(settings: Settings, body: str | None) -> str | None:
+    """The error code of a `questions: links` `<chat-send>` body (S-248): a decision asked in
+    chat, else no link to a spec, task, approval or proposal page on a `chat_link_hosts` host,
+    else None. An empty body passes."""
+    if not body:
+        return None
+    if _CHAT_QUESTION.search(body):
+        return CHAT_QUESTION
+    if not chat_links.has_page_link(body, settings.chat_link_hosts):
+        return LINK_REQUIRED
+    return None
+
+
+def _refusal(settings: Settings, session: sessions_repo.Session, env: Envelope) -> str | None:
+    room = env.attrs.get("room")
+    if session.spec.questions == "links" and (code := links_refusal(settings, env.body)):
+        return code
+    return LINK_NOT_ALLOWED if link_not_allowed(settings, session, env.body, room) else None
+
+
 def link_refusals(
     settings: Settings, session: sessions_repo.Session | None, text: str
-) -> frozenset[int]:
-    """Envelope indexes of the `<chat-send>` envelopes in `text` the chat link guard refuses."""
+) -> dict[int, str]:
+    """Envelope index to error code of the `<chat-send>` envelopes in `text` the chat link guard
+    refuses."""
     if session is None or not link_guard_on(settings) or not has_marker(text):
-        return frozenset()
-    return frozenset(
-        e.index
-        for e in parse(text, REGISTRY).envelopes
-        if e.tag == "chat-send" and link_not_allowed(settings, session, e.body, e.attrs.get("room"))
-    )
+        return {}
+    sends = (e for e in parse(text, REGISTRY).envelopes if e.tag == "chat-send")
+    return {e.index: code for e in sends if (code := _refusal(settings, session, e))}
 
 
 async def assistant_link_refusals(
@@ -182,27 +221,28 @@ async def assistant_link_refusals(
     session_id: uuid.UUID,
     agent_id: uuid.UUID,
     data: dict[str, Any],
-) -> frozenset[int]:
+) -> dict[int, str]:
     """`link_refusals` of a fresh `assistant_text` event of a leading agent, read before the
     event's transaction on a short connection of its own."""
     text = data.get("text")
     if not link_guard_on(settings) or not isinstance(text, str) or not has_marker(text):
-        return frozenset()
+        return {}
     if not is_main_chain(data):
-        return frozenset()
+        return {}
     async with pool.connection() as conn:
         session = await sessions_repo.get(conn, session_id)
         if session is None:
-            return frozenset()
+            return {}
         if not await leadership.leads(conn, session_id, agent_id, alone=session.spec.alone):
-            return frozenset()
+            return {}
     return link_refusals(settings, session, text)
 
 
-def _link_checked(r: Row, tag: str, refused: frozenset[int]) -> Row:
-    if tag != "chat-send" or r.status != "queued" or r.envelope_index not in refused:
+def _link_checked(r: Row, tag: str, refused: dict[int, str]) -> Row:
+    code = refused.get(r.envelope_index) if r.envelope_index is not None else None
+    if tag != "chat-send" or r.status != "queued" or code is None:
         return r
-    return replace(r, status="invalid", error_code=LINK_NOT_ALLOWED, error=LINK_ERROR)
+    return replace(r, status="invalid", error_code=code, error=LINK_ERRORS[code])
 
 
 async def project_assistant_text(
@@ -213,7 +253,7 @@ async def project_assistant_text(
     wrapper_session_id: str,
     event_seq: int,
     data: dict[str, Any],
-    link_refused: frozenset[int] = frozenset(),
+    link_refused: dict[int, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Store the event's envelope rows. Returns the rows to tell the agent about once the
     caller's transaction has committed (`tell_refused`): the notice must not go out before it."""

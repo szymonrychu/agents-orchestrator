@@ -811,7 +811,7 @@ class SessionSpec(BaseModel):
     # records each question and answer on the task afterwards (the taskboard relay refuses a
     # decision or approval ask without `answered`); "tasks" asks through task decisions.
     # Sparse: unset is not stored or dumped in a preset, and means "tasks".
-    questions: Literal["tasks", "chat"] | None = None
+    questions: Literal["tasks", "chat", "links"] | None = None
     # Full read-write Kubernetes access in every namespace for the agent pods; refused until
     # ORCH_KUBE_CLUSTER_ACCESS_ENABLED is set. Sparse: unset is not stored or dumped in a preset.
     kube_cluster_access: bool | None = Field(default=None, strict=True)

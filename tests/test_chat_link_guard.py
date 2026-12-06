@@ -1,6 +1,8 @@
-"""Chat link guard (S-181, S-187): a `<chat-send>` may link a web UI page (a host of
+"""Chat link guard (S-181, S-187, S-248): a `<chat-send>` may link a web UI page (a host of
 `chat_link_hosts`) only into an owner DM room (`chat_link_owner_rooms`). An omitted room is the
-bound room: it passes for a session that asks through tasks, never for a `questions: chat` one."""
+bound room: it passes for a session that asks through tasks, never for a `questions: chat` one.
+A `questions: links` session's `<chat-send>` must link a spec, task, approval or proposal page
+and may not ask a decision in chat."""
 
 from __future__ import annotations
 
@@ -144,3 +146,59 @@ async def test_apology_notice_goes_to_the_room_of_the_refused_link(dsn, pool):
     async with pool.connection() as conn:
         cur = await conn.execute("SELECT room FROM envelope_outbox WHERE kind = 'notice'")
         assert await cur.fetchall() == [("!other:example.org",)]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"answer at {WEB}/tasks/T-7 please",
+        f"answer at {WEB}/tasks/T-7.",
+        f"{WEB}/approvals",
+        f"{WEB}/settings/proposals",
+        f"see [x]({WEB}/specs/S-1)",
+        f"see ({WEB}/tasks/T-7)",
+        f"{WEB}/tasks/T-7 and I replied yesterday",
+        f"{WEB}/tasks/T-7 eyes / nose",
+    ],
+)
+async def test_links_session_chat_send_with_a_lab_page_link_is_allowed(dsn, pool, body):
+    c = await chat_session(pool, questions="links")
+    out = await stop_with(dsn, pool, c, send(body))
+    assert out == {"decision": "allow"}
+
+
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        ("no link at all", "link_required"),
+        ("see https://github.com/o/r/pull/1 only", "link_required"),
+        (f"see {WEB}/sessions/x", "link_required"),
+        (f"see {WEB}", "link_required"),
+        (f"answer at {WEB}/tasks/T-7 and reply yes to go", "chat_question"),
+        (f'{WEB}/tasks/T-7 Reply "yes" to accept', "chat_question"),
+        (f"{WEB}/tasks/T-7 merge? yes / no", "chat_question"),
+        (f"{WEB}/tasks/T-7\n1. Merge it?\n2. Deploy", "chat_question"),
+        ("reply yes to this", "chat_question"),
+    ],
+)
+async def test_links_session_chat_send_without_a_lab_page_link_or_asking_is_refused(
+    dsn, pool, body, code
+):
+    c = await chat_session(pool, questions="links")
+    out = await stop_with(dsn, pool, c, send(body))
+    assert out["decision"] == "block" and code in out["reason"]
+    again = await stop_with(dsn, pool, c, send(body))
+    assert again == {"decision": "allow"}
+
+
+async def test_links_session_lab_link_outside_the_owner_dm_is_refused(dsn, pool):
+    c = await chat_session(pool, questions="links")
+    out = await stop_with(dsn, pool, c, send(f"see {WEB}/tasks/T-7", "!other:example.org"))
+    assert out["decision"] == "block" and "link_not_allowed" in out["reason"]
+
+
+@pytest.mark.parametrize("questions", ["tasks", "chat", None])
+async def test_session_without_links_questions_never_needs_a_link(dsn, pool, questions):
+    c = await chat_session(pool, questions=questions)
+    out = await stop_with(dsn, pool, c, send("reply yes, no link"))
+    assert out == {"decision": "allow"}
