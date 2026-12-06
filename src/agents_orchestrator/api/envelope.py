@@ -5,8 +5,8 @@ of the turn are parsed for envelopes (`ingester.envelopes.REGISTRY`, chat and hi
 malformed envelope, one the caller may not send (`only the leader may send <tag>`; any agent may
 send `<agent-send>`), or one the relay refused (an `<agent-send>` to an unknown agent, itself,
 over its rate or into a full queue included), or a `<chat-send>` linking a web UI page outside
-the owner DM (`link_not_allowed`, S-181, S-187) or, in a `questions: links` session, asking a
-decision in chat or carrying no lab page link (`chat_question`, `link_required`, S-248) blocks
+the owner DM (`link_not_allowed`, S-181, S-187) or, into the owner DM, holding more than lab page
+links and one short neutral sentence (`links_only`, S-252) blocks
 the Stop once
 with a numbered reason so the agent resends only the corrected ones. Every later Stop of the
 turn is allowed. When the retry did not repair a `<chat-send>` failure of the leader and nothing

@@ -1,16 +1,21 @@
 """Chat link guard (S-181, S-187, S-248): a `<chat-send>` may link a web UI page (a host of
 `chat_link_hosts`) only into an owner DM room (`chat_link_owner_rooms`). An omitted room is the
 bound room: it passes for a session that asks through tasks, never for a `questions: chat` one.
-A `questions: links` session's `<chat-send>` must link a spec, task, approval or proposal page
-and may not ask a decision in chat."""
+Every post into the owner DM (S-252: a `chat_link_owner_rooms` room, or the bound room of a
+`questions: links` session) holds only lab page links plus at most one short neutral sentence,
+whoever sends it: a `<chat-send>`, an occupier relay or the HTTP send."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
 from factories import insert_agent, insert_session
+from test_agent_session_messaging import _exec, alone
 from test_api_agent import IP0, client_for, headers, make_settings, set_ip
+from test_api_sessions import assert_error
+from test_chat_relay import ROOM, Rig, _pair
 from test_envelope_stop import URL, payload, texts
 
 from agents_orchestrator.api.app import create_app
@@ -167,28 +172,68 @@ async def test_links_session_chat_send_with_a_lab_page_link_is_allowed(dsn, pool
     assert out == {"decision": "allow"}
 
 
+RESEARCH_OFFENDERS = [
+    f"The spec is S-248. It has 5 decisions for you; once answered, a hive implements it."
+    f" {WEB}/tasks/T-1158",
+    f"Your answer to decision 1262 was recorded, re-filed as 1269; one click {WEB}/tasks/T-1",
+    f"S-249 has 3 decisions for you: format, importing, who counts as admin. {WEB}/specs/S-249",
+    f"work update:\ndelivered: S-240 {WEB}/specs/S-240\nin progress: T-9 {WEB}/tasks/T-9"
+    "\nscheduled: the any-rag sync later today",
+    f"The any-rag mind-map spec is up: 9 questions are waiting for you {WEB}/specs/S-250",
+    f"The session-launch spec is up: 4 questions are waiting for you {WEB}/specs/S-251",
+    f"{WEB}/tasks/T-7\n1. Merge it\n2. Deploy",
+    f"{WEB}/tasks/T-7 reply yes to go",
+]
+
+
 @pytest.mark.parametrize(
-    ("body", "code"),
+    "body",
     [
-        ("no link at all", "link_required"),
-        ("see https://github.com/o/r/pull/1 only", "link_required"),
-        (f"see {WEB}/sessions/x", "link_required"),
-        (f"see {WEB}", "link_required"),
-        (f"answer at {WEB}/tasks/T-7 and reply yes to go", "chat_question"),
-        (f'{WEB}/tasks/T-7 Reply "yes" to accept', "chat_question"),
-        (f"{WEB}/tasks/T-7 merge? yes / no", "chat_question"),
-        (f"{WEB}/tasks/T-7\n1. Merge it?\n2. Deploy", "chat_question"),
-        ("reply yes to this", "chat_question"),
+        "no link at all",
+        "see https://github.com/o/r/pull/1 only",
+        f"see {WEB}/sessions/x",
+        f"see {WEB}",
+        f"answer at {WEB}/tasks/T-7 and reply yes to go",
+        f'{WEB}/tasks/T-7 Reply "yes" to accept',
+        f"{WEB}/tasks/T-7 merge? yes / no",
+        f"{WEB}/tasks/T-7 ready to merge?",
+        f"{WEB}/tasks/T-7 please approve the merge",
+        f"{WEB}/tasks/T-7 two short ones. Second sentence here.",
+        f"{WEB}/tasks/T-7 one two three four five six seven eight nine ten eleven twelve 13",
+        "reply yes to this",
+        *RESEARCH_OFFENDERS,
     ],
 )
-async def test_links_session_chat_send_without_a_lab_page_link_or_asking_is_refused(
-    dsn, pool, body, code
-):
+async def test_owner_dm_prose_around_links_is_refused(dsn, pool, body):
     c = await chat_session(pool, questions="links")
     out = await stop_with(dsn, pool, c, send(body))
-    assert out["decision"] == "block" and code in out["reason"]
+    assert out["decision"] == "block" and "links_only" in out["reason"]
+    assert "one short neutral sentence" in out["reason"]
     again = await stop_with(dsn, pool, c, send(body))
     assert again == {"decision": "allow"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"S-250 {WEB}/specs/S-250\nT-1181 {WEB}/tasks/T-1181\nReady for your review.",
+        f"- S-250 {WEB}/specs/S-250\n- approval {WEB}/approvals/12"
+        f"\n- P-3 {WEB}/settings/proposals/3",
+        f"D-4: {WEB}/tasks/T-1181.2",
+    ],
+)
+async def test_owner_dm_key_and_link_lines_with_one_short_sentence_pass(dsn, pool, body):
+    c = await chat_session(pool, questions="links")
+    assert await stop_with(dsn, pool, c, send(body)) == {"decision": "allow"}
+    assert await stop_with(dsn, pool, c, send(body, OWNER)) == {"decision": "allow"}
+
+
+@pytest.mark.parametrize("questions", ["tasks", "chat", None])
+async def test_owner_dm_guard_holds_for_any_sender_preset(dsn, pool, questions):
+    c = await chat_session(pool, questions=questions)
+    body = f"S-249 has 3 decisions for you {WEB}/specs/S-249"
+    out = await stop_with(dsn, pool, c, send(body, OWNER))
+    assert out["decision"] == "block" and "links_only" in out["reason"]
 
 
 async def test_links_session_plain_text_to_a_non_owner_room_is_allowed(dsn, pool):
@@ -201,7 +246,7 @@ async def test_links_session_plain_text_to_a_non_owner_room_is_allowed(dsn, pool
 async def test_links_session_owner_dm_send_without_a_link_is_still_refused(dsn, pool, room):
     c = await chat_session(pool, questions="links")
     out = await stop_with(dsn, pool, c, send("plain text, no link", room))
-    assert out["decision"] == "block" and "link_required" in out["reason"]
+    assert out["decision"] == "block" and "links_only" in out["reason"]
 
 
 async def test_links_session_lab_link_outside_the_owner_dm_is_refused(dsn, pool):
@@ -215,3 +260,50 @@ async def test_session_without_links_questions_never_needs_a_link(dsn, pool, que
     c = await chat_session(pool, questions=questions)
     out = await stop_with(dsn, pool, c, send("reply yes, no link"))
     assert out == {"decision": "allow"}
+
+
+PROSE = f"S-249 has 3 decisions for you {WEB}/specs/S-249"
+LINKS = f"S-249 {WEB}/specs/S-249"
+GUARDED = {"chat_link_hosts": [HOSTS], "chat_link_owner_rooms": [OWNER]}
+
+
+@pytest.mark.parametrize(("room", "text", "status"), [(OWNER, PROSE, 422), (ROOM, PROSE, 202)])
+async def test_http_send_to_the_owner_dm_is_guarded(pool, dsn, room, text, status):
+    rig = Rig(pool, dsn, **GUARDED)
+    sender = await alone(pool, "sender-x")
+    r = await rig.post(sender, text=text, room=room)
+    assert r.status_code == status, r.text
+    if status == 422:
+        assert_error(r, 422, "links_only")
+        assert rig.fake.calls == []
+
+
+async def test_http_send_of_a_links_session_to_its_bound_room_is_guarded(pool, dsn):
+    rig = Rig(pool, dsn, **GUARDED)
+    sender = await alone(pool, "sender-x")
+    await _exec(pool, 'UPDATE sessions SET spec = spec || \'{"questions": "links"}\'')
+    async with client_for(rig.app, sender.leader_ip) as http:
+        r = await http.post(
+            "/agent/v1/chat/messages", json={"text": PROSE}, headers=headers(sender.id)
+        )
+    assert_error(r, 422, "links_only")
+
+
+@pytest.mark.parametrize(
+    ("occupier", "text", "status"),
+    [("links", PROSE, 422), ("links", LINKS, 202), ("tasks", PROSE, 202)],
+)
+async def test_occupier_relay_into_a_links_session_room_is_guarded(
+    pool, dsn, occupier, text, status
+):
+    rig = Rig(pool, dsn, **GUARDED)
+    cron, occ = await _pair(rig)
+    spec = json.dumps({"questions": occupier})
+    await _exec(pool, "UPDATE sessions SET spec = spec || %s::jsonb WHERE id = %s", (spec, occ.id))
+    r = await rig.post(cron, text=text)
+    assert r.status_code == status, r.text
+    if status == 422:
+        assert_error(r, 422, "links_only")
+        assert len(rig.fake.calls) == 1
+    else:
+        assert rig.fake.calls[-1].json() == {"text": f"[cron-x] {text}", "room": ROOM}

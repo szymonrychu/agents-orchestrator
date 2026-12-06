@@ -13,7 +13,10 @@ carries only the chat bearer (`ORCH_CHAT_TOKEN`), `X-Orch-Session` and `X-Orch-S
 application/json` (a GET or DELETE carries no body); no inbound header and never the agent token.
 The upstream status and JSON body come back unchanged, except that the `occupier` field of a
 409 `room_bound` never reaches the agent, and `POST /messages` answered 409 `room_bound` with an
-occupier is relayed through the occupier's session (`chat_relay`, 202 `relayed`); a connection
+occupier is relayed through the occupier's session (`chat_relay`, 202 `relayed`). A `POST
+/messages` into the owner DM (a `chat_link_owner_rooms` room, or no room from a `questions: links`
+session) that is not only lab page links plus at most one short neutral sentence is answered 422
+`links_only` before it is forwarded (S-252); a connection
 error, a timeout or a non-JSON answer is 503 `chat_unavailable`.
 The room notes routes (`/notes`, `/notes/sections/{section}`) are relayed the same way;
 the upstream resolves the room from the caller's session binding, so no route takes a room.
@@ -26,6 +29,7 @@ carry the method, path and status only, never a token or a body.
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Annotated, Any
 from urllib.parse import quote
@@ -34,12 +38,13 @@ import httpx
 from fastapi import APIRouter, FastAPI, Query, Request, Response
 from pydantic import BaseModel, ConfigDict
 
-from agents_orchestrator import chat_client
+from agents_orchestrator import chat_client, chat_links
 from agents_orchestrator.api import chat_core, chat_relay
 from agents_orchestrator.api import forward as forward_core
 from agents_orchestrator.api.agent import Caller, _leads, _session
 from agents_orchestrator.api.errors import ApiError
 from agents_orchestrator.api.sessions import Cfg, Pool
+from agents_orchestrator.db.sessions import Session
 from agents_orchestrator.settings import Settings
 
 log = logging.getLogger(__name__)
@@ -123,6 +128,21 @@ def _json_body(model: type[BaseModel]) -> dict[str, Any]:
     return {"requestBody": {"required": True, "content": schema}}
 
 
+def _guard_owner_dm(settings: Settings, own: Session, body: bytes) -> None:
+    """422 `links_only` for a message into the owner DM that is not links only (S-252). A body
+    that is not a JSON object with a string `text` is left to the upstream to refuse."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return
+    if not isinstance(data, dict) or not isinstance(data.get("text"), str):
+        return
+    room = data.get("room") if isinstance(data.get("room"), str) else None
+    owner = chat_links.owner_dm(settings, room, own.spec.questions)
+    if chat_links.links_only_refused(settings, owner, data["text"]):
+        raise ApiError(422, chat_links.LINKS_ONLY, chat_links.LINKS_ONLY_TEXT)
+
+
 def _target(settings: Settings) -> forward_core.Target:
     return chat_core.chat_target(settings, TIMEOUT_SECONDS)
 
@@ -138,6 +158,7 @@ async def _relay(
     counts_as_update: bool = False,
     relay_bound: bool = False,
     records_activity: bool = False,
+    owner_guard: bool = False,
 ) -> Response:
     async with pool.connection() as conn:
         own = await _session(conn, agent)
@@ -146,6 +167,8 @@ async def _relay(
     if not settings.chat_available:
         raise ApiError(503, "chat_unconfigured", "no chat upstream is configured")
     body = await forward_core.capped_body(request) if method in ("POST", "PUT") else None
+    if owner_guard and body is not None:
+        _guard_owner_dm(settings, own, body)
     status, content = await chat_core.relay_call(
         pool,
         forward_core.client(request.app, STATE_ATTR),
@@ -188,6 +211,10 @@ async def rooms(request: Request, agent: Caller, pool: Pool, settings: Cfg) -> R
             "description": "room_bound or another upstream conflict, or files_not_relayable: the"
             " room is held by another session and the body has files"
         },
+        422: {
+            "description": "links_only: a message into the owner DM holds more than lab page"
+            " links and one short neutral sentence (S-252), or an upstream validation error"
+        },
     },
     openapi_extra=_json_body(ChatMessageIn),
 )
@@ -202,6 +229,7 @@ async def send_message(request: Request, agent: Caller, pool: Pool, settings: Cf
         counts_as_update=True,
         relay_bound=True,
         records_activity=True,
+        owner_guard=True,
     )
 
 

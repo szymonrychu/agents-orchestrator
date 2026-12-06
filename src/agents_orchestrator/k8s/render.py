@@ -135,6 +135,17 @@ RELAY_OPEN_ONLY_PROMPT = (
     "Before relaying a question, re-read its task with orchestrator_task_get view "
     "open_decisions; relay only open ones."
 )
+# Added for a `questions: links` session, the owner DM (S-252); the chat guard refuses anything
+# else there with links_only.
+LINKS_ONLY_PROMPT = (
+    "Your bound room is the owner's DM and takes only lab links: every message there is lab "
+    "web-UI links to spec, task, approval or proposal pages, one per line with an optional key "
+    "prefix (S-250 <url>, T-1181 <url>, approval <url>), plus at most one short neutral sentence. "
+    "No counts, no summaries, no questions, no next-step prose; the user reads and answers "
+    "decisions and approvals on the linked pages. A work update is a bare list of links to the "
+    "delivered tasks and specs. When you relay other sessions' questions or approvals, relay "
+    "bare links to their task or approval pages."
+)
 
 
 def workdir_path(spec: SessionSpec) -> str:
@@ -575,7 +586,12 @@ VOLUME_SAVE_PROMPT = (
 def _ask_prompt(spec: SessionSpec, settings: Settings) -> str:
     """Questions go through taskboard decisions when the agent relay and taskboard are reachable,
     or for a `questions: chat` session into its chat room, recorded on the task afterwards.
-    `taskboard_relay` stands for the taskboard where the reconciler holds no URL (S-248)."""
+    `taskboard_relay` stands for the taskboard where the reconciler holds no URL (S-248). A
+    `questions: links` session (the owner DM) always asks through decisions and sends bare links
+    (S-252), never the ask-in-writing prompt."""
+    if spec.questions == "links":
+        relay = f"\n\n{RELAY_OPEN_ONLY_PROMPT}" if spec.session_messaging else ""
+        return f"{ASK_VIA_DECISIONS_PROMPT}{relay}\n\n{LINKS_ONLY_PROMPT}"
     if not (settings.agent_api_url and (settings.taskboard_available or settings.taskboard_relay)):
         return ASK_IN_WRITING_PROMPT
     if spec.questions != "chat":

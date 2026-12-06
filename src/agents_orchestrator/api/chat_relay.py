@@ -6,7 +6,9 @@ may start a chat in) to a session that is not the occupier. `chat._relay` hands 
 queued to the occupier under the session message limits, and the sender gets 202 `relayed`.
 Every other answer goes back without any `occupier` field: agents never see the occupier id.
 A body with `files` is never relayed (the files live in the sender's workdir, not the occupier's):
-it is answered 409 `files_not_relayable`.
+it is answered 409 `files_not_relayable`. A post into the owner DM (a `chat_link_owner_rooms`
+room, or the room of a `questions: links` occupier) that is not links only is answered 422
+`links_only` before anything is posted (S-252); the `[slug]` prefix is not part of the check.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import httpx
 from fastapi import Response
 from pydantic import BaseModel
 
+from agents_orchestrator import chat_links
 from agents_orchestrator.api import forward as forward_core
 from agents_orchestrator.api import session_limits
 from agents_orchestrator.api.errors import ApiError
@@ -145,6 +148,9 @@ async def relay(
         occupier = await sessions_repo.get(conn, occupier_id)
         if occupier is None:
             return _plain(409, refusal)
+        owner = room in settings.chat_link_owner_rooms or occupier.spec.questions == "links"
+        if chat_links.links_only_refused(settings, owner, text):
+            raise ApiError(422, chat_links.LINKS_ONLY, chat_links.LINKS_ONLY_TEXT)
         if occupier.desired == "deleting":
             raise ApiError(
                 409,

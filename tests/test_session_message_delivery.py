@@ -179,6 +179,32 @@ async def test_relay_notice_is_delivered_framed(env):
     }
 
 
+async def test_relay_notice_to_a_links_session_does_not_ask_to_tell_the_user(env):
+    sender = await insert_session(env.pool, slug="caller")
+    await env.agent(free_ago=20)
+    await _exec(
+        env.pool,
+        'UPDATE sessions SET spec = spec || \'{"questions": "links"}\' WHERE id = %s',
+        (env.cid,),
+    )
+    async with env.pool.connection() as conn:
+        await session_messaging.enqueue_relay_notice(
+            conn,
+            env.cid,
+            "hello",
+            sender_session_id=sender["id"],
+            sender_slug="caller",
+            hop=1,
+            send_id="s9",
+            room_id="!r:x",
+        )
+    d = env.dispatcher()
+    await d.drain()
+    await d.aclose()
+    (text,) = env.fake.turn_texts
+    assert '<session-send to="caller">' in text and "tell the user" not in text
+
+
 async def test_fanout_row_delivered_with_room_trailer(env):
     sender = await insert_session(env.pool, slug="caller")
     await env.agent(free_ago=20)

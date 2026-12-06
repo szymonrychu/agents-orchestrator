@@ -6,9 +6,9 @@ error an `invalid` row, in the transaction that stores the event. The chat tags,
 send>` and `<project-post>` need the session's leadership: a caller that does not lead gets
 `invalid` `not_leader` rows for those tags only. `<agent-send>` may come from any agent (the
 relay's core refuses it outside a hive). A `<chat-send>` linking a web UI page outside the owner
-DM (`link_not_allowed`) is `invalid` too (S-181, S-187), and so is a `questions: links`
-session's `<chat-send>` asking a decision in chat (`chat_question`) or carrying no link to a
-spec, task, approval or proposal page (`link_required`, S-248). Rows are
+DM (`link_not_allowed`) is `invalid` too (S-181, S-187), and so is any session's `<chat-send>`
+into the owner DM that is not only lab page links plus at most one short neutral sentence
+(`links_only`, S-252, `chat_links.is_links_only`). Rows are
 keyed by (agent, wrapper session, event seq, index), so a replay of the event inserts nothing.
 """
 
@@ -43,26 +43,13 @@ MARKERS = tuple(f"<{family}" for family in REGISTRY.families)
 
 _ERROR_TAG = re.compile(r"<([a-z]+-[a-z]+)")
 LINK_NOT_ALLOWED = "link_not_allowed"
-LINK_REQUIRED = "link_required"
-CHAT_QUESTION = "chat_question"
 LINK_ERRORS = {
     LINK_NOT_ALLOWED: (
         "web-UI links go only to the owner DM; write plain text here and resend the message"
         " without the link"
     ),
-    LINK_REQUIRED: (
-        "a message of this session must carry a link to the lab web UI (a spec, task, approval or"
-        " proposal page); rewrite it with the link"
-    ),
-    CHAT_QUESTION: (
-        "a message of this session may not ask a decision in chat (reply yes, yes/no, a numbered"
-        " question); ask it with orchestrator_decision_ask and send only a lab link to it"
-    ),
+    chat_links.LINKS_ONLY: chat_links.LINKS_ONLY_TEXT,
 }
-_CHAT_QUESTION = re.compile(
-    r'\breply(?:ing)?\s+"?yes\b|\byes\s*/\s*no\b|^\s*\d+[.)]\s.*\?\s*$',
-    re.IGNORECASE | re.MULTILINE,
-)
 
 log = logging.getLogger(__name__)
 
@@ -184,29 +171,11 @@ def link_not_allowed(
     return room not in settings.chat_link_owner_rooms
 
 
-def links_refusal(settings: Settings, body: str | None) -> str | None:
-    """The error code of a `questions: links` `<chat-send>` body (S-248): a decision asked in
-    chat, else no link to a spec, task, approval or proposal page on a `chat_link_hosts` host,
-    else None. An empty body passes. `_refusal` applies it only to a send into the owner DM (the
-    bound room or a `chat_link_owner_rooms` room), never to an explicit other room."""
-    if not body:
-        return None
-    if _CHAT_QUESTION.search(body):
-        return CHAT_QUESTION
-    if not chat_links.has_page_link(body, settings.chat_link_hosts):
-        return LINK_REQUIRED
-    return None
-
-
 def _refusal(settings: Settings, session: sessions_repo.Session, env: Envelope) -> str | None:
     room = env.attrs.get("room")
-    owner_dm = room is None or room in settings.chat_link_owner_rooms
-    if (
-        session.spec.questions == "links"
-        and owner_dm
-        and (code := links_refusal(settings, env.body))
-    ):
-        return code
+    owner = chat_links.owner_dm(settings, room, session.spec.questions)
+    if chat_links.links_only_refused(settings, owner, env.body):
+        return chat_links.LINKS_ONLY
     return LINK_NOT_ALLOWED if link_not_allowed(settings, session, env.body, room) else None
 
 

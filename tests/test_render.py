@@ -520,6 +520,20 @@ def test_system_append_of_a_tasks_session_asks_via_decisions(superleader):
     assert ("view open_decisions; relay only open ones" in text) is superleader
 
 
+@pytest.mark.parametrize("over", [{}, DECIDING])
+@pytest.mark.parametrize("superleader", [False, True])
+def test_system_append_of_a_links_session_sends_bare_links(over, superleader):
+    session = make_session(questions="links", session_messaging=superleader or None)
+    text = config_of(render.render_session(session, make_settings(**over), TOKENS))["prompts"][
+        "system_append"
+    ]
+    assert render.ASK_IN_WRITING_PROMPT not in text
+    assert text.startswith(render.ASK_VIA_DECISIONS_PROMPT)
+    assert render.LINKS_ONLY_PROMPT in text
+    assert "No counts, no summaries" in text and "bare list of links" in text
+    assert (render.RELAY_OPEN_ONLY_PROMPT in text) is superleader
+
+
 @pytest.mark.parametrize(
     ("prompt", "sentence"),
     [
