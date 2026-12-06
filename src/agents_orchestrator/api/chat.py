@@ -54,17 +54,16 @@ router = APIRouter(prefix="/agent/v1/chat", tags=["agent"])
 MAX_BODY_BYTES = forward_core.MAX_BODY_BYTES
 TIMEOUT_SECONDS = forward_core.TIMEOUT_SECONDS
 UPSTREAM_PREFIX = chat_client.UPSTREAM_PREFIX
-STATE_ATTR = "chat_http"
 AGENT_HEADER = chat_core.AGENT_HEADER
 
 
 def client(app: FastAPI) -> httpx.AsyncClient:
     """The app's upstream client, created on first use; tests set `app.state.chat_http`."""
-    return forward_core.client(app, STATE_ATTR)
+    return forward_core.client(app, chat_core.STATE_ATTR)
 
 
 async def close_client(app: FastAPI) -> None:
-    await forward_core.close_client(app, STATE_ATTR)
+    await forward_core.close_client(app, chat_core.STATE_ATTR)
 
 
 class ChatMessageIn(BaseModel):
@@ -143,8 +142,8 @@ async def _guard_owner_dm(
         return
     room = data.get("room") if isinstance(data.get("room"), str) else None
     bound = None
-    if room is None and own.spec.questions != "links" and settings.chat_link_owner_rooms:
-        http = forward_core.client(request.app, STATE_ATTR)
+    if chat_links.bound_room_matters(settings, room, own.spec.questions):
+        http = forward_core.client(request.app, chat_core.STATE_ATTR)
         bound = await chat_core.bound_room(pool, http, settings, own, agent_id)
     owner = chat_links.owner_dm(settings, room, own.spec.questions, bound)
     if chat_links.links_only_refused(settings, owner, data["text"]):
@@ -179,7 +178,7 @@ async def _relay(
         await _guard_owner_dm(request, pool, settings, own, agent.id, body)
     status, content = await chat_core.relay_call(
         pool,
-        forward_core.client(request.app, STATE_ATTR),
+        forward_core.client(request.app, chat_core.STATE_ATTR),
         settings,
         _target(settings),
         own,

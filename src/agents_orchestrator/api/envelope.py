@@ -28,7 +28,7 @@ from agents_common.envelope import parse
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
-from agents_orchestrator.api import chat, chat_core
+from agents_orchestrator.api import chat_core
 from agents_orchestrator.api import forward as forward_core
 from agents_orchestrator.api.agent import Caller
 from agents_orchestrator.api.sessions import Pool
@@ -100,7 +100,7 @@ async def _link_refusals(
             return {}
         if not await leadership.leads(conn, agent.session_id, agent.id, alone=session.spec.alone):
             return {}
-    http = forward_core.client(request.app, chat.STATE_ATTR)
+    http = forward_core.client(request.app, chat_core.STATE_ATTR)
     out: dict[tuple[str, int], str] = {}
     for message_id, text in blocks:
         refused = await link_refusals(

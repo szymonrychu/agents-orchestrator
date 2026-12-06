@@ -202,11 +202,10 @@ async def link_refusals(
         return {}
     sends = [e for e in parse(text, REGISTRY).envelopes if e.tag == "chat-send"]
     bound = None
-    if (
-        bound_room is not None
-        and settings.chat_link_owner_rooms
-        and session.spec.questions != "links"
-        and any(e.body and e.attrs.get("room") is None for e in sends)
+    questions = session.spec.questions
+    if bound_room is not None and any(
+        e.body and chat_links.bound_room_matters(settings, e.attrs.get("room"), questions)
+        for e in sends
     ):
         bound = await bound_room()
     return {e.index: code for e in sends if (code := _refusal(settings, session, e, bound))}
@@ -218,7 +217,7 @@ async def assistant_link_refusals(
     session_id: uuid.UUID,
     agent_id: uuid.UUID,
     data: dict[str, Any],
-    chat_http: httpx.AsyncClient | None = None,
+    chat_http: httpx.AsyncClient,
 ) -> dict[int, str]:
     """`link_refusals` of a fresh `assistant_text` event of a leading agent, read before the
     event's transaction on a short connection of its own."""
@@ -233,8 +232,6 @@ async def assistant_link_refusals(
             return {}
         if not await leadership.leads(conn, session_id, agent_id, alone=session.spec.alone):
             return {}
-    if chat_http is None:
-        return await link_refusals(settings, session, text)
     return await link_refusals(
         settings,
         session,

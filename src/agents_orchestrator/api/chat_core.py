@@ -27,6 +27,7 @@ from agents_orchestrator.settings import Settings
 
 log = logging.getLogger(__name__)
 
+STATE_ATTR = "chat_http"  # app.state attribute of the chat upstream client
 AGENT_HEADER = "X-Orch-Agent"  # the calling agent, whose workdir holds `files`
 
 
@@ -37,7 +38,7 @@ def chat_target(
         "chat relay",
         settings.chat_url.rstrip("/") + chat_client.UPSTREAM_PREFIX,
         settings.chat_token,
-        "chat_http",
+        STATE_ATTR,
         "chat_unavailable",
         timeout,
     )

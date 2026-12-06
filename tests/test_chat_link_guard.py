@@ -16,9 +16,11 @@ from test_agent_session_messaging import alone
 from test_api_agent import IP0, client_for, headers, make_settings, set_ip
 from test_api_sessions import assert_error
 from test_chat_relay import ROOM, Rig
-from test_envelope_stop import URL, payload, texts
+from test_envelope_stop import URL, db_rows, payload, texts
 
+from agents_orchestrator import chat_links
 from agents_orchestrator.api.app import create_app
+from agents_orchestrator.ingester import envelopes
 
 WEB = "https://lab.example.org"
 HOSTS = "lab.example.org"
@@ -318,3 +320,32 @@ async def test_occupier_relay_into_a_links_session_room_is_guarded(
         assert len(rig.fake.calls) == 1
     else:
         assert rig.fake.calls[-1].json() == {"text": f"[cron-x] {text}", "room": ROOM}
+
+
+@pytest.mark.parametrize("path", ["stop", "ingester"])
+@pytest.mark.parametrize(("rooms_down", "refused"), [(False, True), (True, False)])
+async def test_bound_owner_room_prose_without_room_is_refused_unless_lookup_fails(
+    pool, dsn, path, rooms_down, refused
+):
+    """A non-links session bound to the owner DM sending prose with no room is refused on the
+    Stop hook and the ingester; when the room list fails the send passes (fail open)."""
+    rig = Rig(pool, dsn, **GUARDED)
+    rig.fake.rooms = [{**rig.fake.rooms[0], "room_id": OWNER, "bound": True}]
+    if rooms_down:
+        rig.fake.refuse("GET /chat/v1/rooms", 503, "chat_unavailable")
+    c = await chat_session(pool, questions="tasks")
+    text = send(PROSE)
+    if path == "stop":
+        async with client_for(rig.app, IP0) as http:
+            r = await http.post(URL, headers=headers(c["id"]), json=payload("t1", texts(text)))
+        assert r.status_code == 200, r.text
+        blocked = r.json()["decision"] == "block"
+        assert blocked is refused
+        assert (chat_links.LINKS_ONLY in r.json().get("reason", "")) is refused
+    else:
+        (row,) = await db_rows(pool, "SELECT id FROM agents WHERE session_id = %s", c["id"])
+        agent_id = row[0]
+        out = await envelopes.assistant_link_refusals(
+            pool, rig.app.state.settings, c["id"], agent_id, {"text": text}, rig.app.state.chat_http
+        )
+        assert list(out.values()) == ([chat_links.LINKS_ONLY] if refused else [])

@@ -99,6 +99,12 @@ def owner_dm(
     return room in settings.chat_link_owner_rooms
 
 
+def bound_room_matters(settings: Settings, room: str | None, questions: str | None) -> bool:
+    """True when the bound room of the sender can change `owner_dm`: the room is omitted, the
+    session is not `questions: links` and an owner room is configured (S-252)."""
+    return room is None and questions != "links" and bool(settings.chat_link_owner_rooms)
+
+
 def links_only_refused(settings: Settings, owner: bool, body: str | None) -> bool:
     """True when `body`, posted to the owner DM (`owner`), is not links only (S-252), whoever
     sends it: the `<chat-send>` guard, the occupier relay and the HTTP send apply it. Off without
