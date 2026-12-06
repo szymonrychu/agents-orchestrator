@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 import pytest
 from factories import (
+    exec_sql,
     insert_agent,
     insert_message,
     insert_session,
@@ -54,14 +55,9 @@ def _spec(base: dict, superleader: bool) -> dict:
     return {**base, "session_messaging": True} if superleader else base
 
 
-async def _exec(pool, query: str, params: tuple = ()) -> None:
-    async with pool.connection() as conn:
-        await conn.execute(query, params)
-
-
 async def other_project(pool, slug: str = "other") -> str:
     """A second project, so two sessions can sit in different projects."""
-    await _exec(pool, "INSERT INTO projects (slug, name) VALUES (%s, %s)", (slug, slug))
+    await exec_sql(pool, "INSERT INTO projects (slug, name) VALUES (%s, %s)", (slug, slug))
     return slug
 
 
@@ -103,7 +99,7 @@ async def hive(
     await set_ip(pool, a0["id"], ip0)
     await set_ip(pool, a1["id"], ip1)
     if leader:
-        await _exec(
+        await exec_sql(
             pool,
             "INSERT INTO session_leaders (session_id, agent_id, epoch, since, reason)"
             " VALUES (%s, %s, 1, now(), 'start')",
@@ -166,13 +162,15 @@ async def test_superleader_lists_all_sessions(pool, dsn):
     plain_hive = await hive(pool, "m-c-hive")
     leaderless = await hive(pool, "m-d-leaderless", leader=False)
     gone_leader = await hive(pool, "m-e-gone-leader")
-    await _exec(pool, "UPDATE agents SET gone_at = now() WHERE id = %s", (gone_leader.leader_id,))
+    await exec_sql(
+        pool, "UPDATE agents SET gone_at = now() WHERE id = %s", (gone_leader.leader_id,)
+    )
     plain_alone = await alone(pool, "m-b-alone")
     gone_alone = await alone(pool, "m-f-gone-alone")
-    await _exec(pool, "UPDATE agents SET gone_at = now() WHERE id = %s", (gone_alone.leader_id,))
+    await exec_sql(pool, "UPDATE agents SET gone_at = now() WHERE id = %s", (gone_alone.leader_id,))
     await hive(pool, "m-g-deleting", desired="deleting")
     await alone(pool, "m-h-deleting-boss", superleader=True, desired="deleting")
-    await _exec(
+    await exec_sql(
         pool, "UPDATE sessions SET preset_name = 'reviewer' WHERE id = %s", (plain_alone.id,)
     )
     app = _app(pool, dsn)
@@ -332,7 +330,7 @@ async def _delivered(pool, receiver: Sess, sender: Sess, *, hop: int, turn: str)
     row = await insert_message(
         pool, receiver.id, status="sent", agent_id=receiver.leader_id, turn_id=turn
     )
-    await _exec(
+    await exec_sql(
         pool,
         "UPDATE messages SET sender_session_id = %s, sender_slug = %s, hop = %s WHERE id = %s",
         (sender.id, sender.slug, hop, row["id"]),
@@ -384,7 +382,7 @@ async def test_rate_limit_and_queue_cap(pool, dsn):
     # a send older than 60 s does not count
     old = await _send(app, boss, targets[0].slug)
     assert old.status_code == 202, old.text
-    await _exec(
+    await exec_sql(
         pool,
         "UPDATE messages SET created_at = now() - interval '61 seconds' WHERE id = %s",
         (old.json()["message_id"],),
@@ -392,7 +390,7 @@ async def test_rate_limit_and_queue_cap(pool, dsn):
     for t in targets[:3]:
         assert (await _send(app, boss, t.slug)).status_code == 202
     # rows of any status count toward the rate
-    await _exec(
+    await exec_sql(
         pool, "UPDATE messages SET status = 'sent' WHERE sender_session_id = %s", (boss.id,)
     )
     before = len(await _rows(pool))
@@ -421,7 +419,7 @@ async def test_pair_budget_stops_cross_turn_ping_pong(pool, dsn):
     # every send is made from a turn that delivered no cross-session message: hop 1
     stale = await _send(app, boss, peer.slug)
     assert stale.status_code == 202, stale.text
-    await _exec(
+    await exec_sql(
         pool,
         "UPDATE messages SET created_at = %s WHERE id = %s",
         (datetime(2020, 1, 1, tzinfo=UTC), stale.json()["message_id"]),
@@ -443,7 +441,7 @@ async def test_pair_budget_stops_cross_turn_ping_pong(pool, dsn):
 async def _said(pool, sender: Sess, receiver: Sess, *, hours_ago: float = 0) -> None:
     """A message sender -> receiver of any status, `hours_ago` old."""
     row = await insert_message(pool, receiver.id)
-    await _exec(
+    await exec_sql(
         pool,
         "UPDATE messages SET sender_session_id = %s, sender_slug = %s, hop = 1,"
         " created_at = now() - make_interval(secs => %s::float8 * 3600) WHERE id = %s",

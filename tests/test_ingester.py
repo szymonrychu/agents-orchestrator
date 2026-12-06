@@ -1867,8 +1867,8 @@ async def test_links_session_chat_send_without_a_lab_page_link_is_invalid(
     h.fake.emit("assistant_text", {"text": text, "turn_id": "t-1"})
     await h.stored_through(h.last_fake_seq())
     rows = await outbox_rows(pool, h.agent_id)
-    assert [(r["status"], r["error_code"]) for r in rows] == [("invalid", "link_required")]
-    assert "a spec, task, approval or proposal page" in rows[0]["error"]
+    assert [(r["status"], r["error_code"]) for r in rows] == [("invalid", "links_only")]
+    assert "one short neutral sentence" in rows[0]["error"]
 
 
 async def test_invalid_envelope_without_turn_id_warns_and_refuses(harness, pool, caplog) -> None:

@@ -6,9 +6,9 @@ sets extra projects directly on the main port."""
 from __future__ import annotations
 
 import pytest
-from factories import attach_preset
+from factories import attach_preset, exec_sql
 from psycopg.rows import dict_row
-from test_agent_session_messaging import _exec, alone
+from test_agent_session_messaging import alone
 from test_api_agent import client_for, headers, make_settings
 from test_api_sessions import assert_error
 from test_api_sessions import client_for as main_client
@@ -24,7 +24,7 @@ from agents_orchestrator.db import sessions as sessions_repo
 async def world(pool):
     """Projects a, b, c (c archived); the superleader S in a; the target T in b on a manageable
     preset; W a plain session in a."""
-    await _exec(
+    await exec_sql(
         pool,
         "INSERT INTO projects (slug, name, archived_at) VALUES ('a', 'A', NULL), ('b', 'B', NULL),"
         " ('c', 'C', now())",
@@ -181,7 +181,7 @@ async def test_sweeper_marks_stale_and_target_gone(pool, app, world):
     other = await alone(pool, "grant-gone", project="b")
     await attach_preset(pool, other.id)
     gone = await _full(app, await _grant(app, world["S"], other.slug, "a"))
-    await _exec(pool, "UPDATE sessions SET desired = 'deleting' WHERE id = %s", (other.id,))
+    await exec_sql(pool, "UPDATE sessions SET desired = 'deleting' WHERE id = %s", (other.id,))
     await proposal_sweep.sweep_once(pool)
     async with main_client(app) as http:
         got = (await http.get(f"/api/v1/proposals/{gone['id']}")).json()
@@ -278,7 +278,7 @@ async def test_human_sets_extra_projects_directly(pool, app, world):
         assert_error(await http.put(url, json={"extra_projects": ["zz"]}), 422, "unknown_project")
         r = await http.put(url, json={"extra_projects": ["a", "a"]})
         assert_error(r, 422, "invalid_request")
-    await _exec(pool, "UPDATE projects SET archived_at = now() WHERE slug = 'a'")
+    await exec_sql(pool, "UPDATE projects SET archived_at = now() WHERE slug = 'a'")
     async with main_client(app) as http:
         r = await http.put(url, json={"extra_projects": ["a"]})  # kept, though archived now
         assert r.status_code == 200, r.text
@@ -290,7 +290,7 @@ async def test_human_sets_extra_projects_directly(pool, app, world):
             f"/api/v1/presets/{preset.id}/extra-projects", json={"extra_projects": ["a"]}
         )
     assert_error(r, 422, "project_archived")
-    await _exec(pool, "UPDATE projects SET archived_at = NULL WHERE slug = 'a'")
+    await exec_sql(pool, "UPDATE projects SET archived_at = NULL WHERE slug = 'a'")
     async with main_client(app) as http:
         r = await http.put(
             f"/api/v1/presets/{preset.id}/extra-projects", json={"extra_projects": ["a"]}

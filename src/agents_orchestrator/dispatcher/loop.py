@@ -367,6 +367,11 @@ class Dispatcher:
                         if mark is None
                         else None
                     )
+                    receiver = (
+                        await sessions_repo.get(conn, claim.session_id)
+                        if mark is not None
+                        else None
+                    )
                     if mark is None and not await self._still_in_scope(conn, claim, room):
                         await queue.release_agent(
                             conn,
@@ -389,7 +394,12 @@ class Dispatcher:
                     text = frame(claim.text, claim.sender_slug, claim.message_id)
                 else:
                     text = relay_notice(
-                        claim.text, claim.sender_slug, claim.message_id, mark.send_id, mark.room_id
+                        claim.text,
+                        claim.sender_slug,
+                        claim.message_id,
+                        mark.send_id,
+                        mark.room_id,
+                        links=receiver is not None and receiver.spec.questions == "links",
                     )
                 metadata["orch_sender_session"] = claim.sender_slug
             # The stable id names the attachment dir and comes back in the wrapper's

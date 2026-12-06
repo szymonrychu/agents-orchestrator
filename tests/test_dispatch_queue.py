@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 import psycopg
 import pytest
-from factories import insert_agent, insert_message, insert_session, set_agent_status
+from factories import exec_sql, insert_agent, insert_message, insert_session, set_agent_status
 
 from agents_orchestrator.db import queue as q
 
@@ -38,11 +38,6 @@ async def _set_free(pool, agent_id, ago: float = 0, state: str = "idle") -> None
             " WHERE agent_id=%s",
             (state, ago, agent_id),
         )
-
-
-async def _exec(pool, query: str, params: tuple = ()) -> None:
-    async with pool.connection() as conn:
-        await conn.execute(query, params)
 
 
 async def _msg(pool, message_id) -> dict:
@@ -98,7 +93,7 @@ async def test_claim_picks_oldest_free_since(pool):
     await _ready_agent(pool, cid, free_ago=100, state="busy")
     await _ready_agent(pool, cid, free_ago=100, state="booting")
     gone = await _ready_agent(pool, cid, free_ago=100)
-    await _exec(pool, "UPDATE agents SET gone_at=now() WHERE id=%s", (gone["id"],))
+    await exec_sql(pool, "UPDATE agents SET gone_at=now() WHERE id=%s", (gone["id"],))
     mid = await _enqueue(pool, cid, "task")
 
     claim = await _claim(pool)
@@ -238,7 +233,7 @@ async def test_cancel_and_retry_guards(pool):
             agent_id=agent["id"],
         )
     )["id"]
-    await _exec(
+    await exec_sql(
         pool,
         "UPDATE messages SET not_before=now() + interval '1 hour', ambiguous_at=now() WHERE id=%s",
         (failed,),
@@ -281,7 +276,7 @@ async def test_requeue_with_backoff_and_fail_at_max_attempts(pool, dsn):
             # Not dispatching any more: the guard loses.
             assert await q.record_failure(conn, mid, "unavailable", 4, 2, 5) is None
             assert (await _msg(pool, mid))["attempts"] == attempt
-            await _exec(pool, "UPDATE messages SET status='dispatching' WHERE id=%s", (mid,))
+            await exec_sql(pool, "UPDATE messages SET status='dispatching' WHERE id=%s", (mid,))
         assert await q.record_failure(conn, mid, "session_gone", 4, 2, 5) == "failed"
         await conn.commit()
     finally:
@@ -305,7 +300,7 @@ async def test_stale_dispatching_moves_to_verifying(pool):
     m1 = await _enqueue(pool, cid, "slow")
     claim = await _claim(pool)
     assert claim.message_id == m1
-    await _exec(
+    await exec_sql(
         pool,
         "UPDATE messages SET dispatched_at = now() - interval '120 seconds',"
         " heartbeat_at = NULL WHERE id=%s",
@@ -332,7 +327,7 @@ async def test_heartbeat_defers_stale_cutoff(pool):
     old = "now() - interval '120 seconds'"
     beating = (await insert_message(pool, cid, status="dispatching"))["id"]
     silent = (await insert_message(pool, cid, status="dispatching"))["id"]
-    await _exec(
+    await exec_sql(
         pool,
         f"UPDATE messages SET dispatched_at={old}, heartbeat_at={old} WHERE id = ANY(%s)",
         ([beating, silent],),
@@ -355,7 +350,7 @@ async def test_backoff_holds_session_head_fifo(pool):
     await _ready_agent(pool, held, free_ago=4)
     other_agent = await _ready_agent(pool, other)
     head = (await insert_message(pool, held, attempts=1, error="unavailable"))["id"]
-    await _exec(
+    await exec_sql(
         pool, "UPDATE messages SET not_before = now() + interval '1 hour' WHERE id=%s", (head,)
     )
     later = await _enqueue(pool, held, "later")
@@ -368,7 +363,7 @@ async def test_backoff_holds_session_head_fifo(pool):
     assert await _claim(pool) is None
     assert (await _msg(pool, head))["status"] == "queued"
 
-    await _exec(
+    await exec_sql(
         pool, "UPDATE messages SET not_before = now() - interval '1 second' WHERE id=%s", (head,)
     )
     first = await _claim(pool)
@@ -425,7 +420,9 @@ async def test_release_makes_agent_pickable_after_non_accept(pool):
         async with pool.connection() as conn:
             await q.release_agent(conn, nxt.agent_id, nxt.previous_dispatched_at)
             assert await q.mark_sent(conn, nxt.message_id, f"t{nxt.message_id}") is True
-        await _exec(pool, "UPDATE agents SET last_dispatched_at = NULL WHERE id=%s", (agent["id"],))
+        await exec_sql(
+            pool, "UPDATE agents SET last_dispatched_at = NULL WHERE id=%s", (agent["id"],)
+        )
 
 
 async def test_release_is_guarded_by_claim_time(pool):
@@ -434,7 +431,7 @@ async def test_release_is_guarded_by_claim_time(pool):
     await _enqueue(pool, cid)
     claim = await _claim(pool)
     # Another dispatcher has since re-reserved the agent: a late release must not undo it.
-    await _exec(pool, "UPDATE agents SET last_dispatched_at = now() WHERE id=%s", (agent["id"],))
+    await exec_sql(pool, "UPDATE agents SET last_dispatched_at = now() WHERE id=%s", (agent["id"],))
     later = (await _agent(pool, agent["id"]))["last_dispatched_at"]
     async with pool.connection() as conn:
         released = await q.release_agent(
@@ -519,7 +516,7 @@ async def test_advisory_lock_keeps_fifo_under_two_dispatchers(pool, dsn):
 async def test_gone_target_fails_with_target_gone(pool):
     cid = (await insert_session(pool))["id"]
     gone = await _ready_agent(pool, cid, free_ago=60)
-    await _exec(pool, "UPDATE agents SET gone_at=now() WHERE id=%s", (gone["id"],))
+    await exec_sql(pool, "UPDATE agents SET gone_at=now() WHERE id=%s", (gone["id"],))
     free = await _ready_agent(pool, cid, free_ago=5)
     to_gone = await _enqueue(pool, cid, "for gone", gone["id"])
     to_missing = await _enqueue(pool, cid, "for nobody", uuid.uuid4())
@@ -554,7 +551,7 @@ async def test_verifying_transitions_and_guarded_release(pool):
     m = await _msg(pool, started.message_id)
     assert (m["status"], m["turn_id"], m["error"]) == ("sent", "turn-9", None)
     assert (await _agent(pool, agent["id"]))["last_dispatched_at"] == started.dispatched_at
-    await _exec(pool, "UPDATE agents SET last_dispatched_at = NULL WHERE id=%s", (agent["id"],))
+    await exec_sql(pool, "UPDATE agents SET last_dispatched_at = NULL WHERE id=%s", (agent["id"],))
 
     # Not started, reservation still this message's: requeued with backoff, reservation cleared.
     ns = await claim_verifying("not started")
@@ -568,11 +565,11 @@ async def test_verifying_transitions_and_guarded_release(pool):
 
     # Not started at max attempts, while another claim now owns the reservation: fails,
     # and the newer reservation is left alone.
-    await _exec(pool, "UPDATE messages SET not_before = NULL WHERE id=%s", (ns.message_id,))
+    await exec_sql(pool, "UPDATE messages SET not_before = NULL WHERE id=%s", (ns.message_id,))
     again = await _claim(pool)
     assert again.message_id == ns.message_id
     assert await _call(pool, q.mark_verifying, again.message_id, "dispatcher_lost") is True
-    await _exec(pool, "UPDATE agents SET last_dispatched_at = now() WHERE id=%s", (agent["id"],))
+    await exec_sql(pool, "UPDATE agents SET last_dispatched_at = now() WHERE id=%s", (agent["id"],))
     newer = (await _agent(pool, agent["id"]))["last_dispatched_at"]
     assert newer != again.dispatched_at
     assert await _call(pool, q.resolve_not_started, ns.message_id, 2, 2, 60) == "failed"
@@ -581,7 +578,7 @@ async def test_verifying_transitions_and_guarded_release(pool):
     assert (await _agent(pool, agent["id"]))["last_dispatched_at"] == newer
 
     # No answer by the deadline: failed as ambiguous.
-    await _exec(pool, "UPDATE agents SET last_dispatched_at = NULL WHERE id=%s", (agent["id"],))
+    await exec_sql(pool, "UPDATE agents SET last_dispatched_at = NULL WHERE id=%s", (agent["id"],))
     amb = await claim_verifying("no answer")
     assert await _call(pool, q.fail_ambiguous, amb.message_id) is True
     assert await _call(pool, q.fail_ambiguous, amb.message_id) is False
@@ -595,7 +592,7 @@ async def test_list_verifying_age_from_db_clock(pool):
     mid = await _enqueue(pool, cid, "check me")
     claim = await _claim(pool)
     assert await _call(pool, q.mark_verifying, mid, "ambiguous") is True
-    await _exec(
+    await exec_sql(
         pool, "UPDATE messages SET ambiguous_at = now() - interval '42 seconds' WHERE id=%s", (mid,)
     )
     await insert_message(pool, cid, status="dispatching")
@@ -752,7 +749,7 @@ async def test_attachments_deleted_with_message(pool):
         mid = await q.enqueue_message(
             conn, sid, "hi", attachments=[q.StoredAttachment("a.txt", "text/plain", b"x")]
         )
-    await _exec(pool, "DELETE FROM messages WHERE id=%s", (mid,))
+    await exec_sql(pool, "DELETE FROM messages WHERE id=%s", (mid,))
     async with pool.connection() as conn:
         cur = await conn.execute("SELECT count(*) FROM message_attachments")
         assert (await cur.fetchone())[0] == 0
@@ -803,7 +800,7 @@ async def test_resolve_started_clears_attachment_bytes(pool):
     await _ready_agent(pool, sid)
     mid = await _enqueue_with_attachment(pool, sid)
     await _claim(pool)
-    await _exec(pool, "UPDATE messages SET status='verifying' WHERE id=%s", (mid,))
+    await exec_sql(pool, "UPDATE messages SET status='verifying' WHERE id=%s", (mid,))
     assert await _call(pool, q.resolve_started, mid, "t1", None) is True
     assert await _attachment_rows(pool, mid) == [("a.png", "image/png", 7, None)]
 

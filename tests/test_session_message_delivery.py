@@ -6,7 +6,7 @@ import uuid
 
 import pytest
 import pytest_asyncio
-from factories import insert_agent, insert_session, set_agent_status
+from factories import exec_sql, insert_agent, insert_session, set_agent_status
 from psycopg.rows import dict_row
 from test_dispatcher import make_env
 
@@ -15,11 +15,6 @@ from agents_orchestrator.db import queue as q
 from agents_orchestrator.dispatcher.session_frame import frame, project_post, relay_notice
 
 pytestmark = pytest.mark.critical
-
-
-async def _exec(pool, query: str, params: tuple = ()) -> None:
-    async with pool.connection() as conn:
-        await conn.execute(query, params)
 
 
 async def _row(pool, message_id: int) -> dict:
@@ -40,7 +35,7 @@ async def _idle_agent(pool, session_id, *, free_ago: float, ordinal: int):
         url=f"http://agent-{uuid.uuid4().hex[:6]}:8080",
     )
     await set_agent_status(pool, agent["id"], state="idle")
-    await _exec(
+    await exec_sql(
         pool,
         "UPDATE agent_status SET free_since = now() - make_interval(secs => %s) WHERE agent_id=%s",
         (free_ago, agent["id"]),
@@ -53,7 +48,7 @@ async def test_sender_message_routes_to_leader(pool):
     target = await insert_session(pool)
     other = await _idle_agent(pool, target["id"], free_ago=100, ordinal=0)
     leader = await _idle_agent(pool, target["id"], free_ago=1, ordinal=1)
-    await _exec(
+    await exec_sql(
         pool,
         "INSERT INTO session_leaders (session_id, agent_id, epoch, since, reason)"
         " VALUES (%s, %s, 1, now(), 'initial')",
@@ -87,7 +82,7 @@ async def test_sender_message_routes_to_leader(pool):
     async with pool.connection() as conn:
         plain = await q.enqueue_message(conn, target["id"], "from the user")
     assert (await _row(pool, plain))["hop"] == 0
-    await _exec(
+    await exec_sql(
         pool,
         "UPDATE agent_status SET free_since = now() WHERE agent_id=%s",
         (leader["id"],),
@@ -179,11 +174,37 @@ async def test_relay_notice_is_delivered_framed(env):
     }
 
 
+async def test_relay_notice_to_a_links_session_does_not_ask_to_tell_the_user(env):
+    sender = await insert_session(env.pool, slug="caller")
+    await env.agent(free_ago=20)
+    await exec_sql(
+        env.pool,
+        'UPDATE sessions SET spec = spec || \'{"questions": "links"}\' WHERE id = %s',
+        (env.cid,),
+    )
+    async with env.pool.connection() as conn:
+        await session_messaging.enqueue_relay_notice(
+            conn,
+            env.cid,
+            "hello",
+            sender_session_id=sender["id"],
+            sender_slug="caller",
+            hop=1,
+            send_id="s9",
+            room_id="!r:x",
+        )
+    d = env.dispatcher()
+    await d.drain()
+    await d.aclose()
+    (text,) = env.fake.turn_texts
+    assert '<session-send to="caller">' in text and "tell the user" not in text
+
+
 async def test_fanout_row_delivered_with_room_trailer(env):
     sender = await insert_session(env.pool, slug="caller")
     await env.agent(free_ago=20)
-    await _exec(env.pool, "INSERT INTO projects (slug, name) VALUES ('alpha', 'alpha')")
-    await _exec(
+    await exec_sql(env.pool, "INSERT INTO projects (slug, name) VALUES ('alpha', 'alpha')")
+    await exec_sql(
         env.pool, "UPDATE sessions SET extra_projects = '{alpha}' WHERE id = %s", (env.cid,)
     )
     async with env.pool.connection() as conn:
@@ -215,7 +236,9 @@ async def test_fanout_row_delivered_with_room_trailer(env):
 
 
 async def _fanout(env, *, project: str):
-    await _exec(env.pool, "INSERT INTO projects (slug, name) VALUES (%s, %s)", (project, project))
+    await exec_sql(
+        env.pool, "INSERT INTO projects (slug, name) VALUES (%s, %s)", (project, project)
+    )
     sender = await insert_session(env.pool, slug="caller", project=project)
     await env.agent(free_ago=20)
     async with env.pool.connection() as conn:
@@ -251,7 +274,7 @@ async def test_fanout_row_of_a_project_the_receiver_left_is_not_delivered(env):
 
 
 async def test_peer_message_without_shared_project_is_not_delivered(env):
-    await _exec(env.pool, "INSERT INTO projects (slug, name) VALUES ('other', 'other')")
+    await exec_sql(env.pool, "INSERT INTO projects (slug, name) VALUES ('other', 'other')")
     sender = await insert_session(env.pool, slug="caller", project="other")
     await env.agent(free_ago=20)
     async with env.pool.connection() as conn:
@@ -267,7 +290,7 @@ async def test_peer_message_without_shared_project_is_not_delivered(env):
 
 
 async def test_reply_inside_the_window_is_still_delivered(env):
-    await _exec(env.pool, "INSERT INTO projects (slug, name) VALUES ('other', 'other')")
+    await exec_sql(env.pool, "INSERT INTO projects (slug, name) VALUES ('other', 'other')")
     other = await insert_session(env.pool, slug="caller", project="other")
     await env.agent(free_ago=20)
     async with env.pool.connection() as conn:

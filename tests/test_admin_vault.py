@@ -9,8 +9,9 @@ import uuid
 
 import httpx
 import pytest
+from factories import exec_sql
 from psycopg.rows import dict_row
-from test_agent_session_messaging import _exec, alone
+from test_agent_session_messaging import alone
 from test_api_agent import client_for as agent_client
 from test_api_agent import headers
 from test_api_agent import make_settings as agent_settings
@@ -441,7 +442,7 @@ async def test_vault_list_keeps_readable_values_of_the_callers_extra_projects(
 ):
     """A superleader that also belongs to project `other` (T-120 Q5) keeps readable values of
     its entries; the third project's entry is listed without values."""
-    await _exec(pool, "INSERT INTO projects (slug, name) VALUES ('other', 'Other')")
+    await exec_sql(pool, "INSERT INTO projects (slug, name) VALUES ('other', 'Other')")
     async with pool.connection() as conn:
         await sessions_repo.set_extra_projects(conn, boss.id, ["other"])
     mine = await make(app, "mine")

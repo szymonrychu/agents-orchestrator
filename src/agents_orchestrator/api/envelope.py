@@ -5,8 +5,8 @@ of the turn are parsed for envelopes (`ingester.envelopes.REGISTRY`, chat and hi
 malformed envelope, one the caller may not send (`only the leader may send <tag>`; any agent may
 send `<agent-send>`), or one the relay refused (an `<agent-send>` to an unknown agent, itself,
 over its rate or into a full queue included), or a `<chat-send>` linking a web UI page outside
-the owner DM (`link_not_allowed`, S-181, S-187) or, in a `questions: links` session, asking a
-decision in chat or carrying no lab page link (`chat_question`, `link_required`, S-248) blocks
+the owner DM (`link_not_allowed`, S-181, S-187) or, into the owner DM, holding more than lab page
+links and one short neutral sentence (`links_only`, S-252) blocks
 the Stop once
 with a numbered reason so the agent resends only the corrected ones. Every later Stop of the
 turn is allowed. When the retry did not repair a `<chat-send>` failure of the leader and nothing
@@ -28,6 +28,8 @@ from agents_common.envelope import parse
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
+from agents_orchestrator.api import chat_core
+from agents_orchestrator.api import forward as forward_core
 from agents_orchestrator.api.agent import Caller
 from agents_orchestrator.api.sessions import Pool
 from agents_orchestrator.db import envelope_outbox, leadership
@@ -84,7 +86,7 @@ _TAG = re.compile(r"<([a-z]+-[a-z]+)")
 
 
 async def _link_refusals(
-    pool: Pool, settings: Settings, agent: Caller, body: dict[str, Any]
+    request: Request, pool: Pool, settings: Settings, agent: Caller, body: dict[str, Any]
 ) -> dict[tuple[str, int], str]:
     """(message id, index) to error code of each `<chat-send>` of the leader the chat link guard
     refuses, read before the Stop takes its connection. A later Stop reads them too: a refused
@@ -98,9 +100,15 @@ async def _link_refusals(
             return {}
         if not await leadership.leads(conn, agent.session_id, agent.id, alone=session.spec.alone):
             return {}
+    http = forward_core.client(request.app, chat_core.STATE_ATTR)
     out: dict[tuple[str, int], str] = {}
     for message_id, text in blocks:
-        refused = link_refusals(settings, session, text)
+        refused = await link_refusals(
+            settings,
+            session,
+            text,
+            lambda: chat_core.bound_room(pool, http, settings, session, agent.id),
+        )
         out.update(((message_id, i), code) for i, code in refused.items())
     return out
 
@@ -330,6 +338,6 @@ async def stop(request: Request, agent: Caller, pool: Pool) -> StopOut:
     settings: Settings = request.app.state.settings
     links: dict[tuple[str, int], str] = {}
     if link_guard_on(settings):
-        links = await _link_refusals(pool, settings, agent, body)
+        links = await _link_refusals(request, pool, settings, agent, body)
     async with pool.connection() as conn:
         return await decide(conn, agent.session_id, agent.id, body, links)

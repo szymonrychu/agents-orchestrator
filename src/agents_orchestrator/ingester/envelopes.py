@@ -6,9 +6,9 @@ error an `invalid` row, in the transaction that stores the event. The chat tags,
 send>` and `<project-post>` need the session's leadership: a caller that does not lead gets
 `invalid` `not_leader` rows for those tags only. `<agent-send>` may come from any agent (the
 relay's core refuses it outside a hive). A `<chat-send>` linking a web UI page outside the owner
-DM (`link_not_allowed`) is `invalid` too (S-181, S-187), and so is a `questions: links`
-session's `<chat-send>` asking a decision in chat (`chat_question`) or carrying no link to a
-spec, task, approval or proposal page (`link_required`, S-248). Rows are
+DM (`link_not_allowed`) is `invalid` too (S-181, S-187), and so is any session's `<chat-send>`
+into the owner DM that is not only lab page links plus at most one short neutral sentence
+(`links_only`, S-252, `chat_links.is_links_only`). Rows are
 keyed by (agent, wrapper session, event seq, index), so a replay of the event inserts nothing.
 """
 
@@ -17,9 +17,11 @@ from __future__ import annotations
 import logging
 import re
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any
 
+import httpx
 import psycopg
 from agents_common.envelope import (
     CHAT_TAGS,
@@ -32,6 +34,7 @@ from agents_common.envelope import (
 from psycopg_pool import AsyncConnectionPool
 
 from agents_orchestrator import chat_links
+from agents_orchestrator.api import chat_core
 from agents_orchestrator.db import envelope_outbox, leadership
 from agents_orchestrator.db import sessions as sessions_repo
 from agents_orchestrator.db.envelope_outbox import Row
@@ -43,26 +46,13 @@ MARKERS = tuple(f"<{family}" for family in REGISTRY.families)
 
 _ERROR_TAG = re.compile(r"<([a-z]+-[a-z]+)")
 LINK_NOT_ALLOWED = "link_not_allowed"
-LINK_REQUIRED = "link_required"
-CHAT_QUESTION = "chat_question"
 LINK_ERRORS = {
     LINK_NOT_ALLOWED: (
         "web-UI links go only to the owner DM; write plain text here and resend the message"
         " without the link"
     ),
-    LINK_REQUIRED: (
-        "a message of this session must carry a link to the lab web UI (a spec, task, approval or"
-        " proposal page); rewrite it with the link"
-    ),
-    CHAT_QUESTION: (
-        "a message of this session may not ask a decision in chat (reply yes, yes/no, a numbered"
-        " question); ask it with orchestrator_decision_ask and send only a lab link to it"
-    ),
+    chat_links.LINKS_ONLY: chat_links.LINKS_ONLY_TEXT,
 }
-_CHAT_QUESTION = re.compile(
-    r'\breply(?:ing)?\s+"?yes\b|\byes\s*/\s*no\b|^\s*\d+[.)]\s.*\?\s*$',
-    re.IGNORECASE | re.MULTILINE,
-)
 
 log = logging.getLogger(__name__)
 
@@ -184,41 +174,41 @@ def link_not_allowed(
     return room not in settings.chat_link_owner_rooms
 
 
-def links_refusal(settings: Settings, body: str | None) -> str | None:
-    """The error code of a `questions: links` `<chat-send>` body (S-248): a decision asked in
-    chat, else no link to a spec, task, approval or proposal page on a `chat_link_hosts` host,
-    else None. An empty body passes. `_refusal` applies it only to a send into the owner DM (the
-    bound room or a `chat_link_owner_rooms` room), never to an explicit other room."""
-    if not body:
-        return None
-    if _CHAT_QUESTION.search(body):
-        return CHAT_QUESTION
-    if not chat_links.has_page_link(body, settings.chat_link_hosts):
-        return LINK_REQUIRED
-    return None
-
-
-def _refusal(settings: Settings, session: sessions_repo.Session, env: Envelope) -> str | None:
+def _refusal(
+    settings: Settings, session: sessions_repo.Session, env: Envelope, bound: str | None
+) -> str | None:
     room = env.attrs.get("room")
-    owner_dm = room is None or room in settings.chat_link_owner_rooms
-    if (
-        session.spec.questions == "links"
-        and owner_dm
-        and (code := links_refusal(settings, env.body))
-    ):
-        return code
+    owner = chat_links.owner_dm(settings, room, session.spec.questions, bound)
+    if chat_links.links_only_refused(settings, owner, env.body):
+        return chat_links.LINKS_ONLY
     return LINK_NOT_ALLOWED if link_not_allowed(settings, session, env.body, room) else None
 
 
-def link_refusals(
-    settings: Settings, session: sessions_repo.Session | None, text: str
+BoundRoom = Callable[[], Awaitable[str | None]]
+
+
+async def link_refusals(
+    settings: Settings,
+    session: sessions_repo.Session | None,
+    text: str,
+    bound_room: BoundRoom | None = None,
 ) -> dict[int, str]:
     """Envelope index to error code of the `<chat-send>` envelopes in `text` the chat link guard
-    refuses."""
+    refuses. `bound_room` resolves the session's bound room (None when unknown); it is awaited
+    at most once, and only when an envelope omits its room, the session is not `questions:
+    links` and an owner room is configured, the one case where the bound room can change the
+    answer (S-252)."""
     if session is None or not link_guard_on(settings) or not has_marker(text):
         return {}
-    sends = (e for e in parse(text, REGISTRY).envelopes if e.tag == "chat-send")
-    return {e.index: code for e in sends if (code := _refusal(settings, session, e))}
+    sends = [e for e in parse(text, REGISTRY).envelopes if e.tag == "chat-send"]
+    bound = None
+    questions = session.spec.questions
+    if bound_room is not None and any(
+        e.body and chat_links.bound_room_matters(settings, e.attrs.get("room"), questions)
+        for e in sends
+    ):
+        bound = await bound_room()
+    return {e.index: code for e in sends if (code := _refusal(settings, session, e, bound))}
 
 
 async def assistant_link_refusals(
@@ -227,6 +217,7 @@ async def assistant_link_refusals(
     session_id: uuid.UUID,
     agent_id: uuid.UUID,
     data: dict[str, Any],
+    chat_http: httpx.AsyncClient,
 ) -> dict[int, str]:
     """`link_refusals` of a fresh `assistant_text` event of a leading agent, read before the
     event's transaction on a short connection of its own."""
@@ -241,7 +232,12 @@ async def assistant_link_refusals(
             return {}
         if not await leadership.leads(conn, session_id, agent_id, alone=session.spec.alone):
             return {}
-    return link_refusals(settings, session, text)
+    return await link_refusals(
+        settings,
+        session,
+        text,
+        lambda: chat_core.bound_room(pool, chat_http, settings, session, agent_id),
+    )
 
 
 def _link_checked(r: Row, tag: str, refused: dict[int, str]) -> Row:

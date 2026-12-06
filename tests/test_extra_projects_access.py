@@ -4,10 +4,10 @@ extra projects has the access of a member of each, read live on every request (n
 from __future__ import annotations
 
 import pytest
-from factories import two_project_fixture
+from factories import exec_sql, two_project_fixture
 from test_agent_project_chat import PATH as ROOM
 from test_agent_scope import _client, _projects, _taskboard_app
-from test_agent_session_messaging import _exec, alone, hive
+from test_agent_session_messaging import alone, hive
 from test_api_agent import headers, make_settings
 
 from agents_orchestrator.api.app import create_app
@@ -91,7 +91,7 @@ async def test_peers_and_messaging_cover_every_shared_project(pool, dsn):
 
 
 async def test_project_room_of_an_extra_project(pool, dsn):
-    await _exec(pool, "INSERT INTO projects (slug, name) VALUES ('a', 'A'), ('b', 'B')")
+    await exec_sql(pool, "INSERT INTO projects (slug, name) VALUES ('a', 'A'), ('b', 'B')")
     alpha = await hive(pool, "room-alpha", project="a")
     delta = await hive(pool, "room-delta", project="b")
     app = create_app(make_settings(dsn), pool)
@@ -124,7 +124,7 @@ async def test_project_room_of_an_extra_project(pool, dsn):
 
 
 async def test_init_scripts_write_a_preset_of_an_extra_project(pool):
-    await _exec(pool, "INSERT INTO projects (slug, name) VALUES ('a', 'A'), ('b', 'B')")
+    await exec_sql(pool, "INSERT INTO projects (slug, name) VALUES ('a', 'A'), ('b', 'B')")
     seat = await alone(pool, "init-extra", project="b")
     async with pool.connection() as conn:
         preset = await presets_repo.create(conn, "init-extra-p", {}, project="a")

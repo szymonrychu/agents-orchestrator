@@ -14,10 +14,10 @@ from typing import Any
 
 import httpx
 import pytest
-from factories import insert_message, set_agent_status
+from factories import exec_sql, insert_message, set_agent_status
 from fakes.fake_chat import FakeChat
 from test_agent_chat import CHAT_TOKEN, CHAT_URL
-from test_agent_session_messaging import Sess, _delivered, _exec, _rows, alone
+from test_agent_session_messaging import Sess, _delivered, _rows, alone
 from test_api_agent import client_for, headers, make_settings
 from test_api_sessions import assert_error
 
@@ -80,17 +80,17 @@ class Rig:
         extra = {"occupier": str(occupier)} if occupier is not None else None
         self.fake.refuse(MESSAGES, 409, "room_bound", extra=extra, session=str(cron.id), **kw)
 
+    async def pair(self, **kw: Any) -> tuple[Sess, Sess]:
+        """A cron session and an occupier session (spec overrides `kw`) holding the room."""
+        cron = await alone(self.pool, "cron-x")
+        occ = await alone(self.pool, "occ-x", **kw)
+        self.refuse_for(cron, occ.id)
+        return cron, occ
+
     async def post(self, caller: Sess, **body: Any) -> httpx.Response:
         body = {"text": "hello", "room": ROOM, **body}
         async with client_for(self.app, caller.leader_ip) as http:
             return await http.post("/agent/v1/chat/messages", json=body, headers=headers(caller.id))
-
-
-async def _pair(rig: Rig, **kw: Any) -> tuple[Sess, Sess]:
-    cron = await alone(rig.pool, "cron-x")
-    occ = await alone(rig.pool, "occ-x", **kw)
-    rig.refuse_for(cron, occ.id)
-    return cron, occ
 
 
 async def _last_update(pool: Any, session_id: Any) -> Any:
@@ -101,8 +101,8 @@ async def _last_update(pool: Any, session_id: Any) -> Any:
 
 async def test_relay_posts_as_occupier_and_queues_notice(pool, dsn):
     rig = Rig(pool, dsn)
-    cron, occ = await _pair(rig)
-    await _exec(pool, "UPDATE sessions SET last_update_at = now() - interval '5 h'")
+    cron, occ = await rig.pair()
+    await exec_sql(pool, "UPDATE sessions SET last_update_at = now() - interval '5 h'")
     old = await _last_update(pool, occ.id)
     r = await rig.post(cron)
     assert r.status_code == 202, r.text
@@ -138,7 +138,7 @@ async def test_room_bound_without_occupier_passes_through(pool, dsn):
 
 async def test_room_bound_with_files_not_relayed(pool, dsn):
     rig = Rig(pool, dsn)
-    cron, _ = await _pair(rig)
+    cron, _ = await rig.pair()
     r = await rig.post(cron, files=["a.png"])
     assert_error(r, 409, "files_not_relayable")
     assert "occupier" not in r.text
@@ -148,7 +148,7 @@ async def test_room_bound_with_files_not_relayed(pool, dsn):
 
 async def test_room_bound_without_files_still_relayed(pool, dsn):
     rig = Rig(pool, dsn)
-    cron, _ = await _pair(rig)
+    cron, _ = await rig.pair()
     assert (await rig.post(cron, files=[])).status_code == 202
     assert len(rig.fake.calls) == 2
     assert len(await _rows(pool)) == 1
@@ -167,7 +167,7 @@ async def test_unknown_occupier_passes_plain_room_bound(pool, dsn):
 
 async def test_occupier_closing(pool, dsn):
     rig = Rig(pool, dsn)
-    cron, _ = await _pair(rig, desired="deleting")
+    cron, _ = await rig.pair(desired="deleting")
     r = await rig.post(cron)
     assert_error(r, 409, "occupier_closing")
     assert r.json()["error"]["retry_after"] == 60
@@ -179,7 +179,7 @@ async def test_occupier_closing(pool, dsn):
 async def _refused_before_post(pool: Any, dsn: str, code: str, status: int, prepare: Any) -> None:
     overrides, setup = prepare
     rig = Rig(pool, dsn, **overrides)
-    cron, occ = await _pair(rig)
+    cron, occ = await rig.pair()
     third = await alone(pool, "third-x")
     await setup(pool, cron, occ, third)
     before = len(await _rows(pool))
@@ -191,7 +191,7 @@ async def _refused_before_post(pool: Any, dsn: str, code: str, status: int, prep
 async def _said(pool: Any, sender: Sess, receiver: Sess) -> None:
     """A queued session message sender -> receiver."""
     row = await insert_message(pool, receiver.id)
-    await _exec(
+    await exec_sql(
         pool,
         "UPDATE messages SET sender_session_id = %s, sender_slug = %s, hop = 1 WHERE id = %s",
         (sender.id, sender.slug, row["id"]),
@@ -223,13 +223,13 @@ async def test_relay_limits_refuse_before_post(pool, dsn):
         "target_queue_full": (409, {"session_message_queued_max": 1}, _queue_setup),
     }
     for code, (status, overrides, setup) in cases.items():
-        await _exec(pool, "TRUNCATE sessions CASCADE")
+        await exec_sql(pool, "TRUNCATE sessions CASCADE")
         await _refused_before_post(pool, dsn, code, status, (overrides, setup))
 
 
 async def test_relay_text_cap_counts_prefix(pool, dsn):
     rig = Rig(pool, dsn)
-    cron, _ = await _pair(rig)
+    cron, _ = await rig.pair()
     over = "x" * (16000 - len("[cron-x] ") + 1)
     assert_error(await rig.post(cron, text=over), 422, "invalid_request")
     assert len(rig.fake.calls) == 1
@@ -240,7 +240,7 @@ async def test_relay_text_cap_counts_prefix(pool, dsn):
 
 async def test_occupier_post_refusal_passes_back(pool, dsn):
     rig = Rig(pool, dsn)
-    cron, occ = await _pair(rig)
+    cron, occ = await rig.pair()
     rig.fake.refuse(MESSAGES, 422, "pseudonym_disclosed", session=str(occ.id))
     r = await rig.post(cron)
     assert_error(r, 422, "pseudonym_disclosed")
@@ -250,7 +250,7 @@ async def test_occupier_post_refusal_passes_back(pool, dsn):
 
 async def test_reply_to_is_never_relayed(pool, dsn):
     rig = Rig(pool, dsn)
-    cron, _ = await _pair(rig)
+    cron, _ = await rig.pair()
     r = await rig.post(cron, reply_to="m1")
     assert r.status_code == 409 and r.json()["error"]["code"] == "room_bound"
     assert "occupier" not in r.text
@@ -260,7 +260,7 @@ async def test_reply_to_is_never_relayed(pool, dsn):
 
 async def test_notice_lost_after_post_still_answers_202(pool, dsn, caplog, monkeypatch):
     rig = Rig(pool, dsn)
-    cron, occ = await _pair(rig)
+    cron, occ = await rig.pair()
 
     async def broken(*_a: Any, **_kw: Any) -> int:
         raise queue.SessionBeingDeleted("gone")
@@ -277,7 +277,7 @@ async def test_notice_lost_after_post_still_answers_202(pool, dsn, caplog, monke
 
 async def test_relay_logs_no_text(pool, dsn, caplog):
     rig = Rig(pool, dsn)
-    cron, occ = await _pair(rig)
+    cron, occ = await rig.pair()
     marker = "relay-body-marker"
     with caplog.at_level(logging.INFO):
         assert (await rig.post(cron, text=marker)).status_code == 202

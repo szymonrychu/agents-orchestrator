@@ -18936,7 +18936,7 @@
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "links_only: a message into the owner DM holds more than lab page links and one short neutral sentence (S-252), or an upstream validation error"
           },
           "503": {
             "description": "chat_unconfigured or chat_unavailable"
