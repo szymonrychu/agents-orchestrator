@@ -3,7 +3,7 @@
 # (tests/fakes/real_wrapper.py) and kind-e2e. Build from the repo root:
 #   docker build -f e2e/agent-test.Dockerfile -t agents-orchestrator-agent-test:local .
 # Run it with e2e/agent-test.config.yaml mounted at /etc/ccw/config.yaml.
-ARG BASE_IMAGE=harbor.szymonrichert.pl/containers/claude-code-wrapper:0.24.1
+ARG BASE_IMAGE=harbor.szymonrichert.pl/containers/claude-code-wrapper:0.26.0
 # Wrapper commit whose tests/fake_claude is copied; keep it equal to the BASE_IMAGE sha.
 ARG WRAPPER_SHA=5d02dc242ea8206a00f1cefe1aebebf59454c0d7
 
