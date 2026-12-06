@@ -126,6 +126,41 @@
         "title": "PreviewView",
         "type": "object"
       },
+      "ResourcesOverride": {
+        "additionalProperties": false,
+        "properties": {
+          "limits": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "propertyNames": {
+              "enum": [
+                "cpu",
+                "memory"
+              ]
+            },
+            "title": "Limits",
+            "type": "object"
+          },
+          "requests": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "propertyNames": {
+              "enum": [
+                "cpu",
+                "memory"
+              ]
+            },
+            "title": "Requests",
+            "type": "object"
+          }
+        },
+        "title": "ResourcesOverride",
+        "type": "object"
+      },
       "RunView": {
         "properties": {
           "chain_depth": {
@@ -214,6 +249,18 @@
               }
             ],
             "title": "Message Id"
+          },
+          "not_before": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Not Before"
           },
           "previous_name": {
             "anyOf": [
@@ -384,6 +431,16 @@
             "title": "Prompt",
             "type": "string"
           },
+          "session_overrides": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionOverrides"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "then_schedule_ids": {
             "items": {
               "format": "uuid",
@@ -412,6 +469,108 @@
           "prompt"
         ],
         "title": "ScheduleIn",
+        "type": "object"
+      },
+      "SchedulePatch": {
+        "additionalProperties": false,
+        "description": "RFC 7396 merge patch of a schedule: every write field optional; null removes a key.",
+        "properties": {
+          "cron": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cron"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "preset_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset Id"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt"
+          },
+          "session_overrides": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Overrides"
+          },
+          "then_schedule_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Then Schedule Ids"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          }
+        },
+        "title": "SchedulePatch",
         "type": "object"
       },
       "ScheduleView": {
@@ -465,6 +624,16 @@
             "title": "Prompt",
             "type": "string"
           },
+          "session_overrides": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionOverrides"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "then_schedule_ids": {
             "items": {
               "format": "uuid",
@@ -491,6 +660,7 @@
           "preset_id",
           "prompt",
           "enabled",
+          "session_overrides",
           "then_schedule_ids",
           "next_fires",
           "last_run",
@@ -498,6 +668,154 @@
           "updated_at"
         ],
         "title": "ScheduleView",
+        "type": "object"
+      },
+      "SessionOverrides": {
+        "additionalProperties": false,
+        "description": "Per-schedule overrides of the preset's session (the entrypoint overrides of S-128): exactly\nthe orchestrator's whitelist; any other key is refused, never dropped. The orchestrator judges\nthe values against the preset (`check_overrides`).",
+        "properties": {
+          "effort": {
+            "anyOf": [
+              {
+                "maxLength": 50,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effort"
+          },
+          "max_replicas": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Replicas"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "replicas": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replicas"
+          },
+          "resources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourcesOverride"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "start_prompt": {
+            "anyOf": [
+              {
+                "maxLength": 16384,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Prompt"
+          },
+          "start_prompt_append": {
+            "anyOf": [
+              {
+                "maxLength": 16384,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Prompt Append"
+          },
+          "usage_quota": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsageQuotaOverride"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "SessionOverrides",
+        "type": "object"
+      },
+      "UsageQuotaOverride": {
+        "additionalProperties": false,
+        "properties": {
+          "five_hour_pct": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Five Hour Pct"
+          },
+          "seven_day_pct": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seven Day Pct"
+          },
+          "seven_day_soft_pct": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seven Day Soft Pct"
+          }
+        },
+        "title": "UsageQuotaOverride",
         "type": "object"
       }
     }
@@ -907,6 +1225,130 @@
           }
         },
         "summary": "Get Schedule"
+      },
+      "patch": {
+        "description": "RFC 7396 merge patch onto the stored schedule, written like a PUT (same `If-Match`,\nvalidation and errors). The preset is not re-checked when preset_id and session_overrides are\nunchanged, so a schedule whose preset is gone can still be disabled. Without `If-Match` the\nstored `updated_at` is the expected version, so a lost race answers 412.",
+        "operationId": "patch_schedule_schedules_api_v1_schedules__schedule_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "title": "Schedule Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SchedulePatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "malformed If-Match header (bad_request)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "source address is not allowed (forbidden)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "not found (not_found)"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "a schedule with this name already exists (conflict)"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "the schedule changed since the If-Match value was read (precondition_failed)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "invalid request (invalid_request, invalid_cron, invalid_timezone, unknown_preset, invalid_prompt)"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "orchestrator unreachable or rejecting the token (orchestrator_unavailable, orchestrator_auth_failed)"
+          }
+        },
+        "summary": "Patch Schedule"
       },
       "put": {
         "description": "Optional `If-Match: \"<updated_at>\"`: replace only if the schedule is unchanged, else 412.",

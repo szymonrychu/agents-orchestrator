@@ -419,6 +419,9 @@ class Settings(BaseSettings):
     # The taskboard relay is on, without the URL or token: the reconciler renders the ask prompt
     # from it (S-248). Set by the chart next to taskboard.url.
     taskboard_relay: bool = False
+    # Render claude.subagent_allowed_tool_args (wrapper config is strict): on once the agent image
+    # is a claude-code-wrapper release that takes the key.
+    subagent_tool_args: bool = False
     taskboard_token: str = Field(default="", repr=False)
     # web UI hosts whose links a `<chat-send>` may carry only into the owner DM (S-181, S-187)
     chat_link_hosts: CsvList = []

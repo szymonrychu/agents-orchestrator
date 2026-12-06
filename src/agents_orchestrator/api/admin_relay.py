@@ -145,6 +145,7 @@ _SCHEDULES = [
     ("POST", "/schedules/preview", 200),
     ("GET", "/schedules/{schedule_id}", 200),
     ("PUT", "/schedules/{schedule_id}", 200),
+    ("PATCH", "/schedules/{schedule_id}", 200),
     ("DELETE", "/schedules/{schedule_id}", 204),
     ("POST", "/schedules/{schedule_id}/run", 202),
     ("GET", "/schedules/{schedule_id}/runs", 200),
@@ -253,6 +254,9 @@ GUARDS: dict[tuple[str, str, str], Guard] = {
     ("schedule", "POST", "/schedules/preview"): Guard(body_preset=True),
     ("schedule", "GET", "/schedules/{schedule_id}"): Guard(),
     ("schedule", "PUT", "/schedules/{schedule_id}"): Guard(
+        body_preset=True, stored=_S, chain_targets="body"
+    ),
+    ("schedule", "PATCH", "/schedules/{schedule_id}"): Guard(
         body_preset=True, stored=_S, chain_targets="body"
     ),
     ("schedule", "DELETE", "/schedules/{schedule_id}"): Guard(stored=_S),
