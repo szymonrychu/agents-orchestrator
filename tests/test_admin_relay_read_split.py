@@ -67,6 +67,7 @@ WRITES_ON_STORED = [
     ("webhook", "PUT", "/endpoints/{id}/filters"),
     ("webhook", "POST", "/endpoints/{id}/rotate"),
     ("schedule", "PUT", "/schedules/{schedule_id}"),
+    ("schedule", "PATCH", "/schedules/{schedule_id}"),
     ("schedule", "DELETE", "/schedules/{schedule_id}"),
     ("schedule", "POST", "/schedules/{schedule_id}/run"),
 ]
@@ -97,6 +98,7 @@ async def test_patch_endpoint_of_unmanageable_403_not_forwarded(rig):
         ("webhook", "POST", "/endpoints/{id}/clone"),
         ("schedule", "POST", "/schedules"),
         ("schedule", "PUT", "/schedules/{schedule_id}"),
+        ("schedule", "PATCH", "/schedules/{schedule_id}"),
     ],
 )
 async def test_create_with_unmanageable_body_preset_403(rig, service, method, template):
@@ -158,3 +160,16 @@ async def test_usage_unconfigured_503(pool, dsn):
     async with client_for(app, boss.leader_ip) as http:
         r = await http.get(ADMIN_PREFIX + "/usage/history", headers=headers(boss.id))
     assert_error(r, 503, "upstream_unconfigured")
+
+
+async def test_patch_schedule_without_preset_is_checked_against_the_stored_preset(rig):
+    """A partial body without `preset_id` must not bypass the guard (S-179)."""
+    tpl = "/schedules/{schedule_id}"
+    body = _body_for(rig, "schedule", "PATCH", tpl, rig.vis)
+    body.pop("preset_id")
+    r = await rig.call("PATCH", relay_url("schedule", tpl, 8), json=body)
+    assert_error(r, 403, "not_manageable")
+    assert not _sent(rig, "schedule", "PATCH", tpl, 8)
+    r = await rig.call("PATCH", relay_url("schedule", tpl, 7), json=body)
+    assert r.status_code == 200, r.text
+    assert _sent(rig, "schedule", "PATCH", tpl, 7)
