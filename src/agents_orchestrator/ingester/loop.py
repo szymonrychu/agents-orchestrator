@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -40,7 +41,7 @@ from typing import Any
 import httpx
 from psycopg_pool import AsyncConnectionPool
 
-from agents_orchestrator.api import forward
+from agents_orchestrator.api import chat_core, forward
 from agents_orchestrator.db import events, leadership, queue, status
 from agents_orchestrator.db.pool import notify
 from agents_orchestrator.envelope_outbox.worker import EnvelopeRelay
@@ -48,6 +49,8 @@ from agents_orchestrator.ingester import envelopes
 from agents_orchestrator.settings import Settings
 from agents_orchestrator.tokens import tokens_for
 from agents_orchestrator.wrapper import Envelope, WrapperClient, WrapperError, WrapperUnreachable
+
+_ROOMS_TTL = 30.0
 
 log = logging.getLogger(__name__)
 
@@ -96,6 +99,8 @@ class _AgentStream:
         self.ing = ingester
         self.ref = ref
         self.last_seq = 0
+        self._rooms_lookup: chat_core.RoomLookup | None = None
+        self._rooms_at = 0.0
         self.delay = ingester.backoff_initial
 
     async def run(self) -> None:
@@ -237,6 +242,18 @@ class _AgentStream:
 
     # ------------------------------------------------------------------ envelopes
 
+    def _rooms(self) -> chat_core.RoomLookup:
+        """The room lookup of this stream's link guard, kept for `_ROOMS_TTL` seconds so a burst
+        of events asks the chat upstream once."""
+        now = time.monotonic()
+        if self._rooms_lookup is None or now - self._rooms_at > _ROOMS_TTL:
+            ing = self.ing
+            self._rooms_lookup = chat_core.RoomLookup(
+                ing.pool, ing.chat_http, ing.settings, self.ref.agent_id
+            )
+            self._rooms_at = now
+        return self._rooms_lookup
+
     async def _store(self, env: Envelope) -> _Projected:
         ref = self.ref
         fresh = env.seq > self.last_seq
@@ -249,7 +266,7 @@ class _AgentStream:
                 ref.session_id,
                 ref.agent_id,
                 env.data,
-                self.ing.chat_http,
+                self._rooms(),
             )
         async with self.ing.pool.connection() as conn:
             if env.seq > self.last_seq + 1:
