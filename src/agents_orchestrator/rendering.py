@@ -53,23 +53,29 @@ SAMPLES: dict[str, dict[str, Any]] = {
 }
 
 # The built-in spec start prompt: keys, a link and fixed workflow text, never spec content.
-# `created` and `approved` start a session on the spec; `approved` also nudges a live owner;
-# `unblocked` resumes an implementation that waited on decisions.
+# Each text holds for a fresh session and for a live owner session that may already have a plan:
+# `created` = a session started with the spec attached; `approved` = the spec was approved, take
+# it into implementation; `unblocked` = every decision was answered, continue the implementation.
 DEFAULT_SPEC_START = (
-    "{% if trigger == 'unblocked' %}"
-    "All decisions on spec {{ spec_key }} were answered and nobody is implementing it:"
-    " {{ spec_url }}. Gate task: {{ gate_task_key or 'none' }}. Resume its implementation in the"
-    " workbench superpowers flow without asking again: claim the gate task, pull the spec"
-    " and its plan, read the answers, continue from the first unfinished step with"
-    " superpowers:subagent-driven-development, reviews, release and deploy, the final"
-    " review with retro.md, archive the spec, close the task, then self-close."
-    "{% else %}"
-    "Spec {{ spec_key }} was approved and is yours to implement: {{ spec_url }}."
+    "{% if trigger == 'created' %}"
+    "This session was started with spec {{ spec_key }} attached: {{ spec_url }}."
+    " Gate task: {{ gate_task_key or 'none' }}. Pull the spec and work from it in the"
+    " workbench superpowers flow."
+    "{% elif trigger == 'approved' %}"
+    "Spec {{ spec_key }} was approved - take it into implementation now: {{ spec_url }}."
     " Gate task: {{ gate_task_key or 'none' }}. Follow the workbench superpowers flow without"
-    " asking again: claim the gate task, pull the spec, run superpowers:writing-plans from the"
-    " approved spec (plan header and steps on the spec), then"
-    " superpowers:subagent-driven-development with reviews, release and deploy, the final"
-    " review with retro.md, archive the spec, close the task, then self-close."
+    " asking again: claim the gate task if it is not yet claimed, pull the spec; if its plan"
+    " already exists continue from it, else run superpowers:writing-plans from the approved spec"
+    " (plan header and steps on the spec). Then superpowers:subagent-driven-development with"
+    " reviews, release and deploy, the final review with retro.md, archive the spec, close the"
+    " task, then self-close."
+    "{% else %}"
+    "All decisions on spec {{ spec_key }} were answered - continue its implementation:"
+    " {{ spec_url }}. Gate task: {{ gate_task_key or 'none' }}. Resume in the workbench"
+    " superpowers flow without asking again: claim the gate task if it is not yet claimed, pull"
+    " the spec and its plan, read the answers, continue from the existing plan at the first"
+    " unfinished step with superpowers:subagent-driven-development, reviews, release and deploy,"
+    " the final review with retro.md, archive the spec, close the task, then self-close."
     "{% endif %}"
 )
 

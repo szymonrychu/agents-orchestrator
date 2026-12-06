@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 import pytest_asyncio
 from test_api_sessions import client_for, make_settings
 
@@ -145,6 +146,38 @@ async def test_broken_override_falls_back_to_the_default(caplog):
     assert "using the default" in caplog.text
 
 
-async def test_default_branches_on_trigger():
-    resumed = rendering.render_spec_start(None, {**SPEC_CONTEXT, "trigger": "unblocked"})
-    assert resumed.startswith("All decisions on spec S-9 were answered")
+@pytest.mark.parametrize(
+    ("trigger", "wording", "absent"),
+    [
+        ("created", "started with spec S-9 attached", "approved"),
+        ("approved", "approved - take it into implementation now", "All decisions"),
+        ("unblocked", "All decisions on spec S-9 were answered - continue", "approved"),
+    ],
+)
+async def test_default_branches_on_trigger(trigger, wording, absent):
+    text = rendering.render_spec_start(None, {**SPEC_CONTEXT, "trigger": trigger})
+    assert wording in text
+    assert absent not in text
+    if trigger != "created":
+        assert "claim the gate task if it is not yet claimed" in text
+        assert "T-9" in text
+
+
+async def test_put_template_that_does_not_render_is_422(http):
+    r = await http.put(SETTING, json={"template": "{% if %}"})
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "invalid_template"
+
+
+async def test_empty_put_restores_the_default(http, pool):
+    await http.put(SETTING, json={"template": "custom {{ spec_key }}"})
+    r = await http.put(SETTING, json={"template": ""})
+    assert r.status_code == 200
+    got = (await http.get(SETTING)).json()
+    assert got["source"] == "default"
+    assert got["template"] == rendering.DEFAULT_SPEC_START
+    async with pool.connection() as conn:
+        stored = await spec_start_template.get(conn)
+    assert rendering.render_spec_start(stored[0] if stored else None, SPEC_CONTEXT) == (
+        rendering.render_text(rendering.DEFAULT_SPEC_START, SPEC_CONTEXT)
+    )
