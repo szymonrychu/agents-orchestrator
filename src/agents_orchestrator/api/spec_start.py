@@ -26,6 +26,7 @@ from agents_orchestrator.settings import Settings
 Trigger = Literal["created", "approved", "unblocked"]
 
 UNKNOWN_SPEC = "unknown_spec: the taskboard has no such spec"
+PROJECT_MISMATCH = "spec_project_mismatch: the spec belongs to another project than the session"
 TASKBOARD_UNAVAILABLE = "taskboard_unavailable: the taskboard is not configured or cannot answer"
 
 
@@ -34,6 +35,7 @@ class SpecStart:
     key: str
     version: int
     text: str
+    project: str
 
 
 def http_client(app: FastAPI) -> httpx.AsyncClient:
@@ -68,7 +70,17 @@ async def prepare(
     text = await run_in_threadpool(
         rendering.render_spec_start, stored[0] if stored else None, context
     )
-    return SpecStart(spec.key, spec.version, text)
+    return SpecStart(spec.key, spec.version, text, spec.project)
+
+
+def check_project(start: SpecStart, session: sessions_repo.Session) -> None:
+    """422 `spec_project_mismatch` unless the spec and the session are of one project."""
+    if start.project != session.project:
+        raise ApiError(
+            422,
+            "spec_project_mismatch",
+            f"spec {start.key} is of project {start.project}, the session of {session.project}",
+        )
 
 
 async def assign(

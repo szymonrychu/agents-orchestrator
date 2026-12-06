@@ -49,6 +49,7 @@ class SpecRef:
     title: str
     version: int
     url: str
+    project: str
 
 
 @dataclass(frozen=True)
@@ -123,7 +124,7 @@ async def create_notice_task(
 
 
 def _session_headers(
-    settings: Settings, session_id: uuid.UUID, slug: str, projects: str
+    settings: Settings, session_id: uuid.UUID | str, slug: str, projects: str
 ) -> dict[str, str]:
     return {
         "Authorization": f"Bearer {settings.taskboard_token}",
@@ -289,12 +290,7 @@ async def _spec_call(
     if not settings.taskboard_available:
         raise TaskboardUnavailable("not configured")
     url = settings.taskboard_url.rstrip("/") + UPSTREAM_PREFIX + path
-    headers = {
-        "Authorization": f"Bearer {settings.taskboard_token}",
-        "X-Orch-Session": session,
-        "X-Orch-Slug": slug,
-        PROJECTS_HEADER: ALL_PROJECTS,
-    }
+    headers = _session_headers(settings, session, slug, ALL_PROJECTS)
     try:
         response = await http.request(
             method, url, headers=headers, json=payload, timeout=TIMEOUT_SECONDS
@@ -314,7 +310,13 @@ async def get_spec(http: httpx.AsyncClient, settings: Settings, key: str) -> Spe
         raise TaskboardUnavailable(f"status {response.status_code}")
     try:
         body = response.json()
-        return SpecRef(str(body["key"]), str(body["title"]), int(body["version"]), str(body["url"]))
+        return SpecRef(
+            str(body["key"]),
+            str(body["title"]),
+            int(body["version"]),
+            str(body["url"]),
+            str(body["project"]),
+        )
     except (ValueError, KeyError, TypeError) as exc:
         raise TaskboardUnavailable(type(exc).__name__) from None
 

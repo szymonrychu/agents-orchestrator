@@ -439,7 +439,7 @@ async def list_sessions(
         )
 
 
-async def create(  # noqa: C901, PLR0912
+async def create(  # noqa: C901, PLR0912, PLR0915
     pool,
     settings: Settings,
     body: schemas.CreateSession,
@@ -495,7 +495,7 @@ async def create(  # noqa: C901, PLR0912
         except ValueError as exc:
             raise ApiError(422, "invalid_request", str(exc)) from None
     started = (
-        await spec_start.prepare(taskboard, settings, pool, body.spec_key, "created")
+        await spec_start.prepare(taskboard, settings, pool, body.spec_key, body.spec_trigger)
         if body.spec_key is not None
         else None
     )
@@ -537,6 +537,8 @@ async def create(  # noqa: C901, PLR0912
                         entrypoint=body.entrypoint,
                         soft_drop=soft_drop,
                     )
+                if started is not None:
+                    spec_start.check_project(started, session)
                 usage_gate.check(
                     windows,
                     session.spec.usage_quota,

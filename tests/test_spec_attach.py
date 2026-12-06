@@ -16,10 +16,16 @@ from agents_orchestrator.api.app import create_app
 
 C = "/api/v1/sessions"
 TB_URL = "http://taskboard.test:9002"
-SPEC = {"key": "S-7", "title": "Launch specs", "version": 3, "url": "https://tb/specs/S-7"}
+SPEC = {
+    "key": "S-7",
+    "title": "Launch specs",
+    "version": 3,
+    "url": "https://tb/specs/S-7",
+    "project": "default",
+}
 
 
-def make_app(dsn, pool, seen, *, stale_first=False, down=False):
+def make_app(dsn, pool, seen, *, stale_first=False, down=False, spec_project="default"):
     settings = make_settings(
         dsn, service_tokens=TOKENS, taskboard_url=TB_URL, taskboard_token="tb-token"
     )
@@ -34,7 +40,9 @@ def make_app(dsn, pool, seen, *, stale_first=False, down=False):
         if path == "/taskboard/api/v1/specs/S-7/gate":
             return httpx.Response(200, json={"gate_task": "T-9"})
         if path == "/taskboard/api/v1/specs/S-7" and request.method == "GET":
-            return httpx.Response(200, json={**SPEC, "version": 4 if not stale[0] else 3})
+            return httpx.Response(
+                200, json={**SPEC, "version": 4 if not stale[0] else 3, "project": spec_project}
+            )
         if path == "/taskboard/api/v1/specs/S-7" and request.method == "PATCH":
             if stale[0]:
                 stale[0] = False
@@ -83,23 +91,49 @@ async def test_create_with_spec_key_sends_one_start_message_with_the_spec_prompt
     app = make_app(dsn, pool, seen)
     async with client_for(app) as http:
         r = await http.post(
-            C, json={"slug": "impl", "spec": {"start_prompt": "Preset start."}, "spec_key": "S-7"}
+            C,
+            json={
+                "slug": "impl",
+                "spec": {"start_prompt": "Preset start."},
+                "spec_key": "S-7",
+                "spec_trigger": "approved",
+            },
         )
     assert r.status_code == 201, r.text
     [text] = await _texts(pool, r.json()["id"])
-    assert text.startswith("Preset start.\n\nThis session was started with spec S-7 attached")
+    assert text.startswith("Preset start.\n\nSpec S-7 was approved")
     [patch] = [q for q in seen if q.method == "PATCH"]
     assert patch.headers["x-orch-session"] == r.json()["id"]
 
 
-async def test_create_without_spec_key_ignores_a_taskboard_outage(pool, dsn):
+async def test_create_without_spec_key_never_calls_the_taskboard(pool, dsn):
     seen: list[httpx.Request] = []
     app = make_app(dsn, pool, seen, down=True)
     async with client_for(app) as http:
         r = await http.post(C, json={"slug": "plain", "spec": {"start_prompt": "go"}})
-        refused = await http.post(C, json={"slug": "other", "spec": {}, "spec_key": "S-7"})
     assert r.status_code == 201, r.text
     assert await _texts(pool, r.json()["id"]) == ["go"]
-    assert refused.status_code == 503
-    assert refused.json()["error"]["code"] == "taskboard_unavailable"
-    assert all(q.url.path.startswith("/taskboard/api/v1/specs/S-7") for q in seen)
+    assert seen == []
+
+
+async def test_create_with_spec_key_during_an_outage_is_a_503(pool, dsn):
+    app = make_app(dsn, pool, [], down=True)
+    async with client_for(app) as http:
+        r = await http.post(C, json={"slug": "other", "spec": {}, "spec_key": "S-7"})
+    assert r.status_code == 503
+    assert r.json()["error"]["code"] == "taskboard_unavailable"
+
+
+async def test_a_spec_of_another_project_is_refused_on_create_and_attach(pool, dsn):
+    app = make_app(dsn, pool, [], spec_project="other")
+    async with client_for(app) as http:
+        r = await http.post(C, json={"slug": "x", "spec": {}, "spec_key": "S-7"})
+        plain = await http.post(C, json={"slug": "y", "spec": {}})
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "spec_project_mismatch"
+    async with service_client(app, 8002) as svc:
+        a = await svc.post(
+            f"{C}/{plain.json()['id']}/spec", json={"spec_key": "S-7", "trigger": "created"}
+        )
+    assert a.status_code == 422
+    assert a.json()["error"]["code"] == "spec_project_mismatch"

@@ -125,7 +125,7 @@ async def post_message(
             "description": "session_deleting: the session is being discarded; spec_conflict: "
             "the spec changed twice while it was assigned"
         },
-        422: {"description": spec_start.UNKNOWN_SPEC},
+        422: {"description": spec_start.UNKNOWN_SPEC + "; " + spec_start.PROJECT_MISMATCH},
         503: {"description": spec_start.TASKBOARD_UNAVAILABLE},
     },
 )
@@ -139,6 +139,7 @@ async def attach_spec(
         session = await _require_open_session(conn, session_id)
     http = spec_start.http_client(request.app)
     started = await spec_start.prepare(http, settings, pool, body.spec_key, body.trigger)
+    spec_start.check_project(started, session)
     await spec_start.assign(http, settings, session, started)
     async with pool.connection() as conn, conn.transaction():
         await _require_open_session(conn, session_id)

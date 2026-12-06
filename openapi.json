@@ -1943,6 +1943,16 @@
               }
             ],
             "title": "Spec Key"
+          },
+          "spec_trigger": {
+            "default": "created",
+            "enum": [
+              "created",
+              "approved",
+              "unblocked"
+            ],
+            "title": "Spec Trigger",
+            "type": "string"
           }
         },
         "title": "CreateSession",
@@ -26355,7 +26365,7 @@
             "description": "session_deleting: the session is being discarded; spec_conflict: the spec changed twice while it was assigned"
           },
           "422": {
-            "description": "unknown_spec: the taskboard has no such spec"
+            "description": "unknown_spec: the taskboard has no such spec; spec_project_mismatch: the spec belongs to another project than the session"
           },
           "503": {
             "description": "taskboard_unavailable: the taskboard is not configured or cannot answer"

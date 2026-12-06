@@ -137,8 +137,9 @@ class CreateSession(BaseModel):
     # service port only (422 entrypoint_service_only elsewhere), preset_id only
     entrypoint: EntrypointRef | None = None
     # a taskboard spec to attach (S-251): the session becomes its assignee and the rendered
-    # spec_start prompt (trigger created) follows the start prompt in the first message
+    # spec_start prompt (`spec_trigger`) follows the start prompt in the first message
     spec_key: str | None = Field(default=None, pattern=SPEC_KEY)
+    spec_trigger: Literal["created", "approved", "unblocked"] = "created"
 
 
 class PresetIn(BaseModel):
