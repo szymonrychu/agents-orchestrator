@@ -1416,6 +1416,8 @@ def test_schedule_default_preset_generated_slug(api: httpx.Client) -> None:
         assert created["spec"]["replicas"] == 1, created["spec"]
         assert created["preset_id"] == default["id"], created
         assert created["preset_name"] == "Default", created
+        # deleting a pod whose wrapper is still starting stalls on slow runners
+        wait_sessions(api, cid, 1)
     finally:  # the session costs a reconcile for nothing: discard it at once
         api.delete(f"/sessions/{cid}")
     wait_session_row_gone(api, cid, created["slug"])
@@ -1620,6 +1622,8 @@ def test_agent_scale_leader_only(api: httpx.Client, session: dict[str, Any]) -> 
 def test_static_single_pod_is_alone(api: httpx.Client, baseline: dict) -> None:
     with scale_session(api, "single", {"replicas": 1, "max_replicas": 1, "static": True}) as c:
         assert c["hive"] is False and c["static"] is True and c["leader_agent_id"] is None, c
+        # deleting a pod whose wrapper is still starting stalls on slow runners
+        wait_sessions(api, c["id"], 1)
         name = f"agent-{c['slug']}-config"
 
         def rendered() -> dict[str, Any] | None:
@@ -1943,6 +1947,8 @@ def test_session_without_init_scripts_skipped(api: httpx.Client, baseline: dict)
     ):
         view = wait_init_state(api, created["id"], ("skipped",))
         assert view["status"]["init"]["state"] == "skipped", view["status"]
+        # deleting a pod whose wrapper is still starting stalls on slow runners
+        wait_sessions(api, created["id"], 1)
 
 
 # ------------------------------------------------------------------ configuration: A6
@@ -3068,6 +3074,8 @@ def test_superleader_reads_unmanageable_but_cannot_write(
         resp = api.post("/sessions", json={"preset_id": pid, "slug": slug})
         assert resp.status_code == 201, resp.text
         cid = resp.json()["id"]
+        # deleting a pod whose wrapper is still starting stalls on slow runners
+        wait_sessions(api, cid, 1)
         # decisions 388 and 394: reads of an unmanageable target are open, writes are refused
         assert admin_call(pod, "GET", f"/presets/{pid}")[0] == 200
         assert admin_call(pod, "GET", f"/sessions/{slug}")[0] == 200
@@ -3101,11 +3109,15 @@ def test_superleader_reads_unmanageable_but_cannot_write(
     finally:
         if cid is not None:
             api.delete(f"/sessions/{cid}")  # the main route takes the id, not the slug
-        wait_for(
-            f"session {slug} objects to be deleted",
-            lambda: not labelled_objects(slug),
-            DISCARD_TIMEOUT,
-        )
+        try:
+            wait_for(
+                f"session {slug} objects to be deleted",
+                lambda: not labelled_objects(slug),
+                DISCARD_TIMEOUT,
+            )
+        except AssertionError as exc:
+            diag = session_row_diagnostics(api, cid, slug) if cid else "no session row"
+            raise AssertionError(f"{exc}; {diag}") from exc
         api.delete(f"/presets/{pid}")
 
 
