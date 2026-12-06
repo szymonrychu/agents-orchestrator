@@ -19,6 +19,9 @@ from agents_common.frames import escape_body
 from agents_orchestrator.db.handoffs import FORCED_REASONS
 
 NOTICE_HANDOVER = "handover"
+# NOTIFY {"session_id"}: wakes the api sweeper that queues handover notices (the handoff
+# watchdog's re-drive of a leader change whose notice is still missing, T-1118).
+SWEEP_CHANNEL = "handover_sweep"
 # The web recognises the notice in the chat log by this prefix.
 HANDOVER_PREFIX = "Orchestrator notice (leadership handover):"
 REREAD_RULE = (

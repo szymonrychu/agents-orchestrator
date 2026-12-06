@@ -410,6 +410,15 @@ def _snapshot(
     return snap
 
 
+def _gate(row: handoffs.Handoff, inflight: Inflight | None) -> handoff_gate.GateResult:
+    """The in-flight gate of `inflight` with the row's submitted `abandon` list."""
+    abandon = [
+        SimpleNamespace(item=str(a.get("item") or ""), why=str(a.get("why") or ""))
+        for a in (row.handoff or {}).get("abandon") or []
+    ]
+    return handoff_gate.evaluate(inflight, abandon)
+
+
 class _Lost(Exception):
     """A guarded update lost to a concurrent writer: roll back the savepoint's enqueue."""
 
@@ -561,11 +570,7 @@ class _Pass:
 
     def gate(self, row: handoffs.Handoff) -> handoff_gate.GateResult:
         """The in-flight gate of the row's agent as of this pass (no answer: blocked)."""
-        abandon = [
-            SimpleNamespace(item=str(a.get("item") or ""), why=str(a.get("why") or ""))
-            for a in (row.handoff or {}).get("abandon") or []
-        ]
-        return handoff_gate.evaluate(self.inflight.get(row.agent_id), abandon)
+        return _gate(row, self.inflight.get(row.agent_id))
 
     def background_tasks(self, agent_id: uuid.UUID) -> bool:
         got = self.inflight.get(agent_id)
@@ -1606,12 +1611,19 @@ _HANDOVER_NOTICE = (
 
 
 async def _check_successor(
-    conn: psycopg.AsyncConnection, row: handoffs.Handoff, phase: str, policy: leadership.PassPolicy
+    conn: psycopg.AsyncConnection,
+    row: handoffs.Handoff,
+    phase: str,
+    policy: leadership.PassPolicy,
+    waiting_on: list[str] | None,
 ) -> None:
     """T-1118, once per submit after `handoff_successor_check_seconds`: re-drive a handover
-    that stalled. Never enqueues a second handover notice: a failed one is retried in place."""
+    that stalled. Never enqueues a second handover notice: a failed one is retried in place, a
+    missing one wakes the api sweeper, the single writer of handover notices. `waiting_on` is
+    what still blocks a submitted row by a fresh inventory (None: the stored list stands)."""
     if phase == "submitted":
-        waiting_on = (row.inflight or {}).get("waiting_on")
+        if waiting_on is None:
+            waiting_on = (row.inflight or {}).get("waiting_on")
         if waiting_on:
             text = handoff_texts.waiting_on_text().replace("{waiting_on}", ", ".join(waiting_on))
             # a plain message: the delivery gate cancels a `handoff_nudge` once the row submitted
@@ -1639,17 +1651,56 @@ async def _check_successor(
             await queue.retry_message(conn, got["id"])
             log.info("handoff %s: failed handover notice %s re-queued", row.id, got["id"])
         elif got["id"] is None and (got["handover_notice_epoch"] or 0) < (got["epoch"] or 0):
-            # the api sweeper polls every AUTOCLOSE_POLL_SECONDS and has no channel to wake
-            log.warning("handoff %s: handover notice to the successor still pending", row.id)
+            # the sweeper's epoch guard keeps the re-driven notice to one per leader change
+            await notify(
+                conn, handover_transcript.SWEEP_CHANNEL, {"session_id": str(row.session_id)}
+            )
+            log.warning("handoff %s: handover notice to the successor missing, re-driven", row.id)
+
+
+async def _fresh_waiting_on(
+    conn: psycopg.AsyncConnection, rows: list[handoffs.Handoff], fetch: InflightFetch | None
+) -> dict[int, list[str]]:
+    """What still blocks each blocked submit of `rows` (stored `waiting_on`), by the gate
+    re-evaluated on the agent's inventory read now (as `_inventories` reads, no lock held across
+    the wrapper calls); a row whose inventory did not arrive is left out."""
+    blocked = [r for r in rows if r.phase == "submitted" and (r.inflight or {}).get("waiting_on")]
+    if fetch is None or not blocked:
+        return {}
+    async with conn.transaction():
+        found = await _all(
+            conn,
+            "SELECT id, url, wrapper_session_id FROM agents WHERE id = ANY(%s)",
+            ([r.agent_id for r in blocked],),
+        )
+    agents = {a["id"]: a for a in found if a["url"] and a["wrapper_session_id"]}
+
+    async def read(row: handoffs.Handoff) -> tuple[int, Inflight | None]:
+        agent = agents[row.agent_id]
+        try:
+            return row.id, await fetch(row.session_id, agent["url"], agent["wrapper_session_id"])
+        except TimeoutError:
+            return row.id, None
+
+    got = await asyncio.gather(*(read(r) for r in blocked if r.agent_id in agents))
+    by_id = {r.id: r for r in blocked}
+    return {i: _gate(by_id[i], inv).waiting_on for i, inv in got if inv is not None}
 
 
 async def _check_successors(
-    conn: psycopg.AsyncConnection, settings: Settings, policy: leadership.PassPolicy
+    conn: psycopg.AsyncConnection,
+    settings: Settings,
+    policy: leadership.PassPolicy,
+    fetch: InflightFetch | None,
 ) -> None:
-    for row in await handoffs.successor_check_rows(conn, settings.handoff_successor_check_seconds):
-        phase = await handoffs.mark_successor_checked(conn, row.id)
-        if phase is not None:
-            await _check_successor(conn, row, phase, policy)
+    async with conn.transaction():
+        rows = await handoffs.successor_check_rows(conn, settings.handoff_successor_check_seconds)
+    fresh = await _fresh_waiting_on(conn, rows, fetch)
+    async with conn.transaction():
+        for row in rows:
+            phase = await handoffs.mark_successor_checked(conn, row.id, row.submitted_at)
+            if phase is not None:
+                await _check_successor(conn, row, phase, policy, fresh.get(row.id))
 
 
 async def watchdog(
@@ -1657,8 +1708,11 @@ async def watchdog(
     settings: Settings,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
+    fetch: InflightFetch | None = None,
 ) -> list[str]:
-    """The stuck-row watchdog (spec 5.11): an open row without progress for
+    """First the successor check (`_check_successor`, T-1118; `fetch` reads a blocked
+    submitter's inventory so its nudge names what blocks now). Then the stuck-row watchdog
+    (spec 5.11): an open row without progress for
     `handoff_stuck_seconds` (a `discussing` row: since `discuss_since`) gets one WARNING log
     `handoff_stuck row=<id> session=<slug> phase=<phase> since=<ts>` and one taskboard notice to
     the user. A `moving` row (decision 1026) also names why its leadership request is held
@@ -1675,8 +1729,8 @@ async def watchdog(
     yet. Returns `stuck:<row id>` entries."""
     pending = []
     policy = leadership.PassPolicy.from_settings(settings)
+    await _check_successors(conn, settings, policy, fetch)
     async with conn.transaction():
-        await _check_successors(conn, settings, policy)
         for row in await handoffs.stuck_rows(conn, settings.handoff_stuck_seconds):
             session = await sessions_repo.get(conn, row.session_id)
             if session is None:

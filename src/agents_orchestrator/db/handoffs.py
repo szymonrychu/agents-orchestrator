@@ -321,13 +321,16 @@ async def successor_check_rows(conn: psycopg.AsyncConnection, seconds: int) -> l
         return [Handoff(**row) for row in await cur.fetchall()]
 
 
-async def mark_successor_checked(conn: psycopg.AsyncConnection, row_id: int) -> str | None:
-    """Stamp the successor check once per submit; the row's phase as of the stamp, None when
-    another watchdog stamped it first."""
+async def mark_successor_checked(
+    conn: psycopg.AsyncConnection, row_id: int, submitted_at: datetime | None
+) -> str | None:
+    """Stamp the successor check once per submit (the one at `submitted_at`); the row's phase
+    as of the stamp, None when another watchdog stamped it first or the agent submitted again."""
     cur = await conn.execute(
         "UPDATE agent_handoffs SET successor_checked_at = now()"
-        " WHERE id = %s AND successor_checked_at IS NULL RETURNING phase",
-        (row_id,),
+        " WHERE id = %s AND successor_checked_at IS NULL"
+        " AND submitted_at IS NOT DISTINCT FROM %s RETURNING phase",
+        (row_id, submitted_at),
     )
     row = await cur.fetchone()
     return None if row is None else row[0]

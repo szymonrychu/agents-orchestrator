@@ -11,10 +11,13 @@ import psycopg
 import pytest
 from factories import insert_agent, insert_session, set_agent_status
 
+from agents_orchestrator import handover_transcript as ht
 from agents_orchestrator import inactivity
 from agents_orchestrator.api import autoclose
 from agents_orchestrator.api.app import create_app
+from agents_orchestrator.api.listener import Listener
 from agents_orchestrator.db import handover, sessions
+from agents_orchestrator.db.pool import notify
 from agents_orchestrator.db.queue import enqueue_message
 from agents_orchestrator.settings import Settings
 
@@ -282,6 +285,41 @@ async def test_sweep_step_order(monkeypatch, pool):
     with contextlib.suppress(asyncio.CancelledError):
         await task
     assert calls[: len(names)] == names
+
+
+async def test_sweeper_wakes_on_a_handover_notify(dsn, pool, monkeypatch):
+    # the handoff watchdog's re-drive: a NOTIFY runs the next sweep before the poll is due
+    monkeypatch.setattr(autoclose, "AUTOCLOSE_POLL_SECONDS", 3600)
+    sweeps: list[int] = []
+
+    async def deliver(conn, **kwargs):
+        sweeps.append(1)
+        return []
+
+    monkeypatch.setattr(handover, "deliver_handover", deliver)
+    listener = Listener(dsn)
+    await listener.start()
+    wake = listener.subscribe([ht.SWEEP_CHANNEL])
+    task = asyncio.create_task(
+        autoclose.sweep(pool, Settings(database_url="x", agent_image="i"), wake=wake)
+    )
+    try:
+        for _ in range(100):
+            if sweeps:
+                break
+            await asyncio.sleep(0.05)
+        async with pool.connection() as conn:
+            await notify(conn, ht.SWEEP_CHANNEL, {"session_id": "s"})
+        for _ in range(100):
+            if len(sweeps) > 1:
+                break
+            await asyncio.sleep(0.05)
+        assert len(sweeps) == 2
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        await listener.stop()
 
 
 async def _quiet_for(pool, session_id, seconds: int) -> None:

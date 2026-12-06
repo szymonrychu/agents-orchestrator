@@ -241,7 +241,7 @@ class Dispatcher:
         try:
             # reports a stuck row; for a stuck move it wakes the leadership pass or records a
             # nudge on the row that the next pressure push carries (decision 1026)
-            await handoff.watchdog(conn, self.settings)
+            await handoff.watchdog(conn, self.settings, fetch=self._inflight)
             if self._chat_pruned_at is None or now - self._chat_pruned_at >= CHAT_PRUNE_SECONDS:
                 self._chat_pruned_at = now
                 async with conn.transaction():
