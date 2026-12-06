@@ -26,7 +26,10 @@ def has_link(text: str, hosts: list[str]) -> bool:
 
 
 def strip_links(text: str, hosts: list[str]) -> str:
-    """`text` without its links on `hosts`, each with the separator before it (": " or " - ")."""
+    """`text` without its links on `hosts`, for fixed-format service notices only.
+
+    Only the ": " or " - " separator right before a link is removed; any other surroundings
+    (punctuation after it, backticks, fences) are left as-is."""
     for start, end in reversed(list(_spans(text, hosts))):
         head = text[:start]
         for sep in _SEPARATORS:

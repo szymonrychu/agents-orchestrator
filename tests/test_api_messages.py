@@ -623,22 +623,25 @@ NOTICE = "Task T-1 was updated (2 open questions): https://lab.example.org/tasks
 
 
 @pytest.mark.parametrize(
-    ("questions", "token", "stored"),
+    ("questions", "token", "text", "stored"),
     [
-        ("chat", TOKEN, "Task T-1 was updated (2 open questions)"),
-        ("tasks", TOKEN, NOTICE),
-        ("chat", CONNECTOR_TOKEN, NOTICE),
+        ("chat", TOKEN, NOTICE, "Task T-1 was updated (2 open questions)"),
+        ("tasks", TOKEN, NOTICE, NOTICE),
+        ("chat", CONNECTOR_TOKEN, NOTICE, NOTICE),
+        ("chat", TOKEN, "Updated: https://lab.example.org/tasks/T-1.", "Updated."),
+        ("chat", TOKEN, "See `https://lab.example.org/tasks/T-1` now", "See `` now"),
+        ("chat", TOKEN, "```\nhttps://lab.example.org/tasks/T-1\n```", "```\n\n```"),
     ],
 )
 async def test_service_post_to_a_chat_session_drops_web_ui_links(
-    pool, dsn, questions, token, stored
+    pool, dsn, questions, token, text, stored
 ):
     tokens = f"agents-matrix-connector:{sha(CONNECTOR_TOKEN)},agents-webhook:{sha(TOKEN)}"
     settings = make_settings(dsn, service_tokens=tokens, chat_link_hosts="lab.example.org")
     session = await insert_session(pool, spec={"questions": questions})
     path = f"/api/v1/sessions/{session['id']}/messages"
     async with client(create_app(settings, pool), 8002, token=token) as c:
-        assert (await c.post(path, json={"text": NOTICE})).status_code == 202
+        assert (await c.post(path, json={"text": text})).status_code == 202
     async with pool.connection() as conn:
         cur = await conn.execute(
             "SELECT text FROM messages WHERE session_id = %s", (session["id"],)
