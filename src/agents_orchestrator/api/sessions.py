@@ -439,7 +439,7 @@ async def list_sessions(
         )
 
 
-async def create(  # noqa: C901, PLR0912, PLR0915
+async def create(  # noqa: C901, PLR0912
     pool,
     settings: Settings,
     body: schemas.CreateSession,
@@ -537,8 +537,7 @@ async def create(  # noqa: C901, PLR0912, PLR0915
                         entrypoint=body.entrypoint,
                         soft_drop=soft_drop,
                     )
-                if started is not None:
-                    spec_start.check_project(started, session)
+                spec_start.check_project(started, session)
                 usage_gate.check(
                     windows,
                     session.spec.usage_quota,
@@ -551,19 +550,27 @@ async def create(  # noqa: C901, PLR0912, PLR0915
             if pinned is not None and vault is not None:
                 await vault.release(pinned.session_id)
             raise
-        if soft_drop.limit is not None:  # only once the session is stored
-            origin, soft = soft_drop.limit
-            log.info(
-                "session %s (preset %s): soft limit %s%% of %s dropped, not below the default"
-                " hard limit %s%%",
-                session.slug,
-                session.preset_name,
-                soft,
-                origin,
-                settings.usage_quota_default,
-            )
+        _log_soft_drop(settings, session, soft_drop)  # only once the session is stored
         await _assign_spec(taskboard, settings, session, started)
         return await one_view(conn, session, settings)
+
+
+def _log_soft_drop(
+    settings: Settings, session: repo.Session, soft_drop: overrides_api.SoftDrop
+) -> None:
+    """Log a soft limit that was dropped because it was not below the default hard limit."""
+    if soft_drop.limit is None:
+        return
+    origin, soft = soft_drop.limit
+    log.info(
+        "session %s (preset %s): soft limit %s%% of %s dropped, not below the default"
+        " hard limit %s%%",
+        session.slug,
+        session.preset_name,
+        soft,
+        origin,
+        settings.usage_quota_default,
+    )
 
 
 async def _assign_spec(

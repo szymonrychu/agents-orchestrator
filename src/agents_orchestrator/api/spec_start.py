@@ -73,9 +73,10 @@ async def prepare(
     return SpecStart(spec.key, spec.version, text, spec.project)
 
 
-def check_project(start: SpecStart, session: sessions_repo.Session) -> None:
-    """422 `spec_project_mismatch` unless the spec and the session are of one project."""
-    if start.project != session.project:
+def check_project(start: SpecStart | None, session: sessions_repo.Session) -> None:
+    """422 `spec_project_mismatch` unless the spec and the session are of one project; no spec
+    (`start` None) is nothing to check."""
+    if start is not None and start.project != session.project:
         raise ApiError(
             422,
             "spec_project_mismatch",
