@@ -241,6 +241,8 @@ async def deliver_handover(
                 f"Handoff from {header.predecessor_pod} (written by it):\n{taken.handoff_text}"
                 f"\n\n{notice}"
             )
+        else:
+            notice = f"{ht.NO_HANDOFF_TEXT}\n\n{notice}"
         body = ht.render_transcript(
             header,
             leader_state.render_state(state),

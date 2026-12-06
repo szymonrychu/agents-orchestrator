@@ -192,6 +192,10 @@ async def test_hive_state_on_leader_change(env):
         assert "Leader: agent-0 (epoch 1)" in text
     assert "You are agent-0 (leader)" in env.notes(a0)[0]
     assert "You are agent-2 (member)" in env.notes(a2)[0]
+    assert "Hand off with orchestrator_handoff_submit" in env.notes(a0)[0]
+    member = env.notes(a2)[0]
+    assert "Leader: agent-0. Ask the leader for work" in member
+    assert "Hand off with" not in member
     assert all(f"agent-{i}" in env.notes(a1)[0] for i in range(3))
     sent = env.fake.notes[a0["wrapper_session_id"]][0]
     assert sent["source"] == "orchestrator" and sent["key"] == "hive_state"
@@ -262,7 +266,7 @@ async def test_hive_state_threshold_hint(env):
         _, (a0, a1, _a2) = await env.hive(spec=spec)
         await env.push()
         hint = f"hand off at {hard}% context"
-        assert hint in env.notes(a0)[0] and hint in env.notes(a1)[0]
+        assert hint in env.notes(a0)[0] and hint not in env.notes(a1)[0]
         assert "instead of compacting" not in env.notes(a0)[0]
 
 

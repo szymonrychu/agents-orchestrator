@@ -11,6 +11,7 @@ import pytest
 from factories import insert_agent, insert_event, insert_session, set_agent_status
 from psycopg.rows import dict_row
 
+from agents_orchestrator import handover_transcript as ht
 from agents_orchestrator.db import handoffs, handover
 from agents_orchestrator.db.queue import message_attachments
 from agents_orchestrator.settings import Settings
@@ -217,6 +218,17 @@ async def test_forced_move_gets_notice(pool):
     [att] = await _attachments(pool, msg["id"])
     assert att.name == "handover-2.md"
     assert "none (forced move: leader_lost)" in att.data.decode()
+    assert msg["text"].startswith(ht.NO_HANDOFF_TEXT)
+
+
+async def test_notice_with_handoff_text_omits_the_no_text_pointer(pool):
+    s, (a0, a1, _) = await _hive(pool)
+    await _lead(pool, s["id"], a0["id"], 1, "initial")
+    await _handoff(pool, s["id"], a0["id"], a1["id"], "tests green, parser next")
+    await _lead(pool, s["id"], a1["id"], 2, "handover: limit", previous=a0["id"])
+    await _deliver(pool)
+    [msg] = await _messages(pool, s["id"])
+    assert ht.NO_HANDOFF_TEXT not in msg["text"]
 
 
 async def test_initial_gets_no_notice(pool):

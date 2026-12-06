@@ -202,7 +202,13 @@ def render_hive_state(payload: dict[str, Any], slug: str, advice: str) -> str:
         f"(epoch {payload['epoch']}). Members: {', '.join(members)}."
         + (" The hive is static: agents are not added or removed." if payload["static"] else ""),
     ]
-    lines.append(advice)
+    lines.append(
+        advice
+        if role == "leader"
+        else f"Leader: {clean(payload['leader'])}. Ask the leader for work; leader-only tools "
+        "(handoff_submit, scale, session_send, chat, project chat, spec, proposals, init "
+        "scripts, lock reassign) refuse you."
+    )
     lines.append(PULL_SENTENCE)
     lines.append("</hive-state>")
     return "\n".join(lines)

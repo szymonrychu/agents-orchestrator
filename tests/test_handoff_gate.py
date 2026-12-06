@@ -101,7 +101,10 @@ NAMED = (
     "is not named in in_flight: list it there, or stop it with TaskStop, "
     "or abandon it with a reason"
 )
-RUNNING = "is running: finish it, stop it with TaskStop, or abandon it with a reason"
+RUNNING = (
+    "is running: finish it, stop it with TaskStop, or abandon it with a reason "
+    "(a subagent TaskStop cannot find can be abandoned: abandon item subagent)"
+)
 
 
 @pytest.mark.parametrize(

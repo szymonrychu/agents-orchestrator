@@ -15,7 +15,10 @@ from agents_orchestrator.wrapper.models import Inflight
 UNREACHABLE = "inflight:unknown (wrapper unreachable)"
 #: The bare word that abandons or names every running subagent at once.
 SUBAGENT_ALL = "subagent"
-STOP_ADVICE = "finish it, stop it with TaskStop, or abandon it with a reason"
+STOP_ADVICE = (
+    "finish it, stop it with TaskStop, or abandon it with a reason "
+    "(a subagent TaskStop cannot find can be abandoned: abandon item subagent)"
+)
 
 
 def refusal_words(item_id: str, *, stored: bool = False) -> str:

@@ -209,6 +209,12 @@ def _size(n: int) -> str:
     return f"{n // 1024} KiB" if n % 1024 == 0 else f"{n} bytes"
 
 
+NO_HANDOFF_TEXT = (
+    "The previous leader left no handoff text: start from the NEXT section of PLAN.md in your "
+    "workdir, or orchestrator_plan_step_next when the work follows a spec plan."
+)
+
+
 def notice_text(header: Header, budget_bytes: int = 16384) -> str:
     return (
         f"{HANDOVER_PREFIX} You now lead hive {_esc(header.slug)} (epoch {header.epoch}, "
