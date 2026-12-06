@@ -88,6 +88,7 @@ SESSION_CONFIGS = (
 )
 
 READY_TIMEOUT = 900  # onStart pip-installs any-mcp from GitHub in every pod
+SETTLE_TIMEOUT = 120  # best-effort pre-discard settle: never block teardown for long
 TURN_TIMEOUT = 300
 DISCARD_TIMEOUT = 180
 LEADER_TIMEOUT = 90  # election and handover are applied within the dispatcher poll
@@ -1784,7 +1785,12 @@ def settle_before_discard(api: httpx.Client, cid: str) -> None:
     try:
         view = api.get(f"/sessions/{cid}")
         if view.status_code == 200:
-            wait_sessions(api, cid, view.json()["spec"]["replicas"])
+            count = view.json()["spec"]["replicas"]
+            wait_for(
+                f"{count} agents with sessions",
+                lambda: (r if len(r := wait_sessions_probe(api, cid)) == count else None),
+                SETTLE_TIMEOUT,
+            )
     except Exception:  # noqa: BLE001 - teardown must still discard
         pass
 
