@@ -187,7 +187,8 @@ def link_not_allowed(
 def links_refusal(settings: Settings, body: str | None) -> str | None:
     """The error code of a `questions: links` `<chat-send>` body (S-248): a decision asked in
     chat, else no link to a spec, task, approval or proposal page on a `chat_link_hosts` host,
-    else None. An empty body passes."""
+    else None. An empty body passes. `_refusal` applies it only to a send into the owner DM (the
+    bound room or a `chat_link_owner_rooms` room), never to an explicit other room."""
     if not body:
         return None
     if _CHAT_QUESTION.search(body):
@@ -199,7 +200,12 @@ def links_refusal(settings: Settings, body: str | None) -> str | None:
 
 def _refusal(settings: Settings, session: sessions_repo.Session, env: Envelope) -> str | None:
     room = env.attrs.get("room")
-    if session.spec.questions == "links" and (code := links_refusal(settings, env.body)):
+    owner_dm = room is None or room in settings.chat_link_owner_rooms
+    if (
+        session.spec.questions == "links"
+        and owner_dm
+        and (code := links_refusal(settings, env.body))
+    ):
         return code
     return LINK_NOT_ALLOWED if link_not_allowed(settings, session, env.body, room) else None
 

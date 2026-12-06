@@ -191,6 +191,19 @@ async def test_links_session_chat_send_without_a_lab_page_link_or_asking_is_refu
     assert again == {"decision": "allow"}
 
 
+async def test_links_session_plain_text_to_a_non_owner_room_is_allowed(dsn, pool):
+    c = await chat_session(pool, questions="links")
+    out = await stop_with(dsn, pool, c, send("plain text, no link", "!other:example.org"))
+    assert out == {"decision": "allow"}
+
+
+@pytest.mark.parametrize("room", [None, OWNER])
+async def test_links_session_owner_dm_send_without_a_link_is_still_refused(dsn, pool, room):
+    c = await chat_session(pool, questions="links")
+    out = await stop_with(dsn, pool, c, send("plain text, no link", room))
+    assert out["decision"] == "block" and "link_required" in out["reason"]
+
+
 async def test_links_session_lab_link_outside_the_owner_dm_is_refused(dsn, pool):
     c = await chat_session(pool, questions="links")
     out = await stop_with(dsn, pool, c, send(f"see {WEB}/tasks/T-7", "!other:example.org"))
