@@ -427,14 +427,17 @@ async def test_sse_headers(srv, pool):
 async def test_disconnect_unsubscribes(srv, pool):
     cl, _ = await _seed(pool, 1)
     listener = srv.app.state.listener
+    # the app holds long-lived background subscribers (e.g. the handover sweeper); measure
+    # the stream's own subscriber against that baseline
+    baseline = listener.subscriber_count()
     async with open_sse(srv, "/api/v1/stream") as sse:
         await sse.next()
-        assert listener.subscriber_count() == 1
+        assert listener.subscriber_count() == baseline + 1
     for _ in range(50):
-        if listener.subscriber_count() == 0:
+        if listener.subscriber_count() == baseline:
             break
         await asyncio.sleep(0.1)
-    assert listener.subscriber_count() == 0
+    assert listener.subscriber_count() == baseline
 
 
 async def test_events_stream_ignores_other_sessions_notify(pool, dsn, monkeypatch):
