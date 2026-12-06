@@ -1453,6 +1453,7 @@ def scale_session(api: httpx.Client, suffix: str, spec: dict[str, Any]) -> Itera
     try:
         yield created
     finally:
+        settle_before_discard(api, cid)
         api.delete(f"/sessions/{cid}")
 
         def gone() -> bool:
@@ -1745,6 +1746,7 @@ def init_session(api: httpx.Client, body: dict[str, Any]) -> Iterator[dict[str, 
     try:
         yield created
     finally:
+        settle_before_discard(api, cid)
         api.delete(f"/sessions/{cid}")
         wait_session_row_gone(api, cid, created["slug"])
 
@@ -1771,6 +1773,20 @@ def wait_sessions(api: httpx.Client, cid: str, count: int) -> list[dict[str, Any
         return ready if len(ready) == count else None
 
     return wait_for(f"{count} agents with sessions", probe, READY_TIMEOUT)
+
+
+def settle_before_discard(api: httpx.Client, cid: str) -> None:
+    """Best effort: wait for the session's pods to be ready before a teardown discards it.
+
+    Discarding a starting pod makes its deletion overrun the discard wait on slow runners (the
+    wrapper ignores SIGTERM until startup finishes). A timeout here never masks the test result.
+    """
+    try:
+        view = api.get(f"/sessions/{cid}")
+        if view.status_code == 200:
+            wait_sessions(api, cid, view.json()["spec"]["replicas"])
+    except Exception:  # noqa: BLE001 - teardown must still discard
+        pass
 
 
 def init_jobs(slug: str) -> list[str]:
@@ -1973,6 +1989,7 @@ def config_session(
     try:
         yield created
     finally:
+        settle_before_discard(api, cid)
         api.delete(f"/sessions/{cid}")
         wait_session_row_gone(api, cid, slug)
 
