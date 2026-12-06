@@ -26,7 +26,7 @@ LINKS_ONLY_TEXT = (
 _KEY = re.compile(r"\b(?:[STPD]-\d+(?:\.\d+)*|approvals?)\b", re.IGNORECASE)
 _WORD = re.compile(r"\w+(?:['-]\w+)*")
 _SENTENCE_BREAK = re.compile(r"[.!;]\s+\S")
-_NUMBERED = re.compile(r"^\s*\d+[.)]\s", re.MULTILINE)
+_NUMBERED = re.compile(r"^\s*\d+[.)](?:\s|$)", re.MULTILINE)
 _ASKING = re.compile(
     r"\?|\breply|\byes\b|\bapprov|\bdecisions?\b|\bquestions?\b|\bwaiting\b",
     re.IGNORECASE,
@@ -88,30 +88,19 @@ def is_links_only(text: str, hosts: list[str]) -> bool:
     )
 
 
-def owner_dm(
-    settings: Settings, room: str | None, questions: str | None, bound_room: str | None = None
-) -> bool:
-    """True when a post to `room` lands in the owner DM (S-252): a `chat_link_owner_rooms` room.
-    An omitted `room` is the sender's bound room (`bound_room`, None when unbound or unknown), so
-    it counts when that room is an owner room or the session's `questions` is `links`."""
-    if room is None:
-        return questions == "links" or bound_room in settings.chat_link_owner_rooms
-    return room in settings.chat_link_owner_rooms
-
-
-def bound_room_matters(settings: Settings, room: str | None, questions: str | None) -> bool:
-    """True when the bound room of the sender can change `owner_dm`: the room is omitted, the
-    session is not `questions: links` and an owner room is configured (S-252)."""
-    return room is None and questions != "links" and bool(settings.chat_link_owner_rooms)
+def owner_room(settings: Settings, room: str, questions: str | None) -> bool:
+    """True when `room`, the sender's own bound room, is the owner DM (S-252): a
+    `chat_link_owner_rooms` room, or any room of a `questions: links` session."""
+    return room in settings.chat_link_owner_rooms or questions == "links"
 
 
 def links_only_refused(settings: Settings, owner: bool, body: str | None) -> bool:
     """True when `body`, posted to the owner DM (`owner`), is not links only (S-252), whoever
     sends it: the `<chat-send>` guard, the occupier relay and the HTTP send apply it. Off without
-    `chat_link_hosts`; an empty body passes."""
-    if not (owner and body and settings.chat_link_hosts):
+    `chat_link_hosts`; a missing or empty body (a files-only post) holds no link and is refused."""
+    if not (owner and settings.chat_link_hosts):
         return False
-    return not is_links_only(body, settings.chat_link_hosts)
+    return not is_links_only(body or "", settings.chat_link_hosts)
 
 
 def strip_links(text: str, hosts: list[str]) -> str:

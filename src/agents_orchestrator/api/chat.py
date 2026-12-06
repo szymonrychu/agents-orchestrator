@@ -132,21 +132,28 @@ async def _guard_owner_dm(
     request: Request, pool: Pool, settings: Settings, own: Session, agent_id: uuid.UUID, body: bytes
 ) -> None:
     """422 `links_only` for a message into the owner DM that is not links only (S-252). A body
-    that is not a JSON object with a string `text` is left to the upstream to refuse. An omitted
-    room is the session's bound room, looked up upstream only when it can matter."""
+    that is not a JSON object, or has neither a string `text` nor `files`, is left to the upstream
+    to refuse; a files-only post into the owner DM holds no link and is refused. The destination
+    (`chat_core.RoomLookup`) is looked up upstream only when it can matter."""
     try:
         data = json.loads(body)
     except ValueError:
         return
-    if not isinstance(data, dict) or not isinstance(data.get("text"), str):
+    if not isinstance(data, dict):
         return
-    room = data.get("room") if isinstance(data.get("room"), str) else None
-    bound = None
-    if chat_links.bound_room_matters(settings, room, own.spec.questions):
-        http = forward_core.client(request.app, chat_core.STATE_ATTR)
-        bound = await chat_core.bound_room(pool, http, settings, own, agent_id)
-    owner = chat_links.owner_dm(settings, room, own.spec.questions, bound)
-    if chat_links.links_only_refused(settings, owner, data["text"]):
+    text, files = data.get("text"), data.get("files")
+    if not (isinstance(text, str) or (text is None and files)):
+        return
+    room, reply_to = data.get("room"), data.get("reply_to")
+    lookup = chat_core.RoomLookup(
+        pool, forward_core.client(request.app, chat_core.STATE_ATTR), settings, agent_id
+    )
+    owner = await lookup.owner_dm(
+        own,
+        room if isinstance(room, str) else None,
+        reply_to if isinstance(reply_to, str) else None,
+    )
+    if chat_links.links_only_refused(settings, owner, text):
         raise ApiError(422, chat_links.LINKS_ONLY, chat_links.LINKS_ONLY_TEXT)
 
 

@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 import psycopg
 import pytest
 import pytest_asyncio
@@ -20,6 +21,7 @@ from factories import (
     insert_session,
     set_agent_status,
 )
+from fakes.fake_chat import FakeChat
 from fakes.fake_wrapper import FakeWrapper
 from psycopg import sql
 from psycopg.types.json import Jsonb
@@ -2151,3 +2153,81 @@ async def test_retried_message_waits_for_its_own_ack(ack_rig, pool) -> None:
     retried_at = await ack_rig.ack(mid)
     assert retried_at > first_ack
     assert (await ack_rig.row(mid))["delivered_at"] == retried_at
+
+
+# ------------------------------------------- owner DM guard in the ingester (S-252)
+
+OWNER_ROOM = "!owner-dm:example.org"
+OTHER_ROOM = "!room:hs"
+LAB = "https://lab.example.org"
+PROSE = f"S-249 has 3 decisions for you {LAB}/specs/S-249"
+LINK = f"S-249 {LAB}/specs/S-249"
+
+
+async def guarded_ingester(h, monkeypatch, *, bound: str) -> FakeChat:
+    """The harness ingester with the chat upstream (a `FakeChat`, the session bound to `bound`)
+    and the owner DM guard on."""
+    from agents_orchestrator.ingester import loop as loop_mod
+
+    fake = FakeChat("chat-token")
+    fake.rooms = [{**fake.rooms[0], "room_id": bound, "bound": True}]
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=fake.app), base_url="http://chat")
+    monkeypatch.setattr(loop_mod.forward, "new_client", lambda: client)
+    guarded = Settings(
+        database_url=h.dsn,
+        master_key=MASTER_KEY,
+        chat_url="http://chat.test:9001",
+        chat_token="chat-token",
+        chat_link_hosts="lab.example.org",
+        chat_link_owner_rooms=OWNER_ROOM,
+    )
+    monkeypatch.setattr(h, "settings", lambda: guarded)
+    async with h.pool.connection() as conn:
+        await conn.execute(
+            'UPDATE sessions SET spec = spec || \'{"questions": "tasks"}\' WHERE id = %s',
+            (h.session_id,),
+        )
+    return fake
+
+
+async def emit_send(h, pool, attrs: str, body: str) -> dict[str, Any]:
+    h.fake.emit("assistant_text", {"text": f"<chat-send{attrs}>{body}</chat-send>", "turn_id": "t"})
+    await h.stored_through(h.last_fake_seq())
+    return (await outbox_rows(pool, h.agent_id))[-1]
+
+
+async def test_ingester_refuses_reply_to_owner_room_and_file_only_posts(
+    harness, pool, monkeypatch
+) -> None:
+    h = await harness()
+    await guarded_ingester(h, monkeypatch, bound=OWNER_ROOM)
+    await h.start()
+    reply = await emit_send(h, pool, ' reply_to="m1"', PROSE)
+    assert (reply["status"], reply["error_code"]) == ("invalid", "links_only")
+    files = await emit_send(h, pool, f' room="{OWNER_ROOM}" files="a.png"', "")
+    assert (files["status"], files["error_code"]) == ("invalid", "links_only")
+
+
+async def test_ingester_looks_the_bound_room_up_once_per_stream(harness, pool, monkeypatch) -> None:
+    h = await harness()
+    fake = await guarded_ingester(h, monkeypatch, bound=OTHER_ROOM)
+    await h.start()
+    for _ in range(3):
+        row = await emit_send(h, pool, "", LINK)
+        assert row["status"] == "queued"
+    gets = [c for c in fake.calls if c.method == "GET" and c.path.endswith("/rooms")]
+    assert len(gets) == 1
+
+
+async def test_ingester_retries_a_failed_room_lookup_on_the_next_send(
+    harness, pool, monkeypatch
+) -> None:
+    h = await harness()
+    fake = await guarded_ingester(h, monkeypatch, bound=OWNER_ROOM)
+    fake.refuse("GET /chat/v1/rooms", 503, "chat_unavailable")
+    await h.start()
+    down = await emit_send(h, pool, "", PROSE)
+    assert down["status"] == "queued"  # a single failed lookup stays fail open
+    fake.allow("GET /chat/v1/rooms")
+    up = await emit_send(h, pool, "", PROSE)
+    assert (up["status"], up["error_code"]) == ("invalid", "links_only")

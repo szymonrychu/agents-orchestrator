@@ -100,15 +100,12 @@ async def _link_refusals(
             return {}
         if not await leadership.leads(conn, agent.session_id, agent.id, alone=session.spec.alone):
             return {}
-    http = forward_core.client(request.app, chat_core.STATE_ATTR)
+    rooms = chat_core.RoomLookup(
+        pool, forward_core.client(request.app, chat_core.STATE_ATTR), settings, agent.id
+    )
     out: dict[tuple[str, int], str] = {}
     for message_id, text in blocks:
-        refused = await link_refusals(
-            settings,
-            session,
-            text,
-            lambda: chat_core.bound_room(pool, http, settings, session, agent.id),
-        )
+        refused = await link_refusals(settings, session, text, rooms)
         out.update(((message_id, i), code) for i, code in refused.items())
     return out
 
