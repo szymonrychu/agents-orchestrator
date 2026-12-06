@@ -1,6 +1,7 @@
 """Small taskboard calls of the orchestrator itself: open decisions of a session (the generated
 leader state), owner notice tasks (runaway park, credential expiry, context-pressure escalation),
-and a session's claimed task and a comment on it.
+a session's claimed task and a comment on it, and the spec reads and assignment of the spec
+attach (S-251).
 
 Short, best-effort calls with the same identity headers the taskboard relay sends. Only
 `claimed_task` and `claimed_tasks` raise (`TaskboardUnavailable`), so an outage is
@@ -17,7 +18,7 @@ from typing import Any
 
 import httpx
 
-from agents_orchestrator.api.scope import PROJECTS_HEADER
+from agents_orchestrator.api.scope import ALL_PROJECTS, PROJECTS_HEADER
 from agents_orchestrator.runaway import TASK_LABEL
 from agents_orchestrator.settings import Settings
 
@@ -30,10 +31,24 @@ TIMEOUT_SECONDS = 3.0
 NOTICE_SESSION = "orchestrator-credential-watch"
 NOTICE_SLUG = "orchestrator"
 NOTICE_LABEL = "credential"
+# the app's shared upstream client (`app.state.<attr>`), also used by the task and spec relays
+HTTP_STATE_ATTR = "taskboard_http"
 
 
 class TaskboardUnavailable(Exception):
     """The taskboard could not be read (no body, no token in the message)."""
+
+
+class SpecNotFound(Exception):
+    """The taskboard has no such spec."""
+
+
+@dataclass(frozen=True)
+class SpecRef:
+    key: str
+    title: str
+    version: int
+    url: str
 
 
 @dataclass(frozen=True)
@@ -257,3 +272,86 @@ def _open_decisions(body: dict[str, Any], session: str) -> list[OpenDecision]:
                     )
                 )
     return found
+
+
+async def _spec_call(
+    http: httpx.AsyncClient,
+    settings: Settings,
+    method: str,
+    path: str,
+    *,
+    session: str = NOTICE_SLUG,
+    slug: str = NOTICE_SLUG,
+    payload: dict[str, Any] | None = None,
+) -> httpx.Response:
+    """One spec call as every project (`*`, the orchestrator's own call); 404 raises
+    `SpecNotFound`, a transport error `TaskboardUnavailable`."""
+    if not settings.taskboard_available:
+        raise TaskboardUnavailable("not configured")
+    url = settings.taskboard_url.rstrip("/") + UPSTREAM_PREFIX + path
+    headers = {
+        "Authorization": f"Bearer {settings.taskboard_token}",
+        "X-Orch-Session": session,
+        "X-Orch-Slug": slug,
+        PROJECTS_HEADER: ALL_PROJECTS,
+    }
+    try:
+        response = await http.request(
+            method, url, headers=headers, json=payload, timeout=TIMEOUT_SECONDS
+        )
+    except httpx.HTTPError as exc:
+        raise TaskboardUnavailable(type(exc).__name__) from None
+    if response.status_code == 404:
+        raise SpecNotFound(path)
+    return response
+
+
+async def get_spec(http: httpx.AsyncClient, settings: Settings, key: str) -> SpecRef:
+    """The spec `key` with its current version; raises `SpecNotFound` or
+    `TaskboardUnavailable`."""
+    response = await _spec_call(http, settings, "GET", f"/specs/{key}")
+    if not response.is_success:
+        raise TaskboardUnavailable(f"status {response.status_code}")
+    try:
+        body = response.json()
+        return SpecRef(str(body["key"]), str(body["title"]), int(body["version"]), str(body["url"]))
+    except (ValueError, KeyError, TypeError) as exc:
+        raise TaskboardUnavailable(type(exc).__name__) from None
+
+
+async def spec_gate_task(http: httpx.AsyncClient, settings: Settings, key: str) -> str | None:
+    """The key of the spec's gate task, None when it has none; raises like `get_spec`."""
+    response = await _spec_call(http, settings, "GET", f"/specs/{key}/gate")
+    if not response.is_success:
+        raise TaskboardUnavailable(f"status {response.status_code}")
+    try:
+        gate = response.json()["gate_task"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise TaskboardUnavailable(type(exc).__name__) from None
+    return None if gate is None else str(gate)
+
+
+async def assign_spec(
+    http: httpx.AsyncClient,
+    settings: Settings,
+    key: str,
+    version: int,
+    session_id: uuid.UUID,
+    slug: str,
+) -> bool:
+    """Make the session the spec's assignee (`assignee_self` as the session, so the taskboard
+    records its id and slug). False when `version` is stale (412); raises like `get_spec`."""
+    response = await _spec_call(
+        http,
+        settings,
+        "PATCH",
+        f"/specs/{key}",
+        session=str(session_id),
+        slug=slug,
+        payload={"version": version, "assignee_self": True},
+    )
+    if response.status_code == 412:
+        return False
+    if not response.is_success:
+        raise TaskboardUnavailable(f"status {response.status_code}")
+    return True

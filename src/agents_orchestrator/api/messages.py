@@ -9,7 +9,7 @@ from fastapi import APIRouter, Query, Request, Response
 
 from agents_orchestrator import chat_links
 from agents_orchestrator.api import attachments as attachments_mod
-from agents_orchestrator.api import schemas, service_auth
+from agents_orchestrator.api import schemas, service_auth, spec_start
 from agents_orchestrator.api.errors import ApiError, not_found
 from agents_orchestrator.api.sessions import Cfg, Pool
 from agents_orchestrator.db import chat_activity, queue, views
@@ -113,6 +113,46 @@ async def post_message(
         except repo.SessionBeingDeleted as exc:
             raise ApiError(409, "session_deleting", "session is being discarded") from exc
     return schemas.MessageAccepted(message_id=mid)
+
+
+@router.post(
+    "/sessions/{session_id}/spec",
+    status_code=202,
+    response_model=schemas.SpecAttached,
+    responses={
+        404: {"description": "not_found: no such session"},
+        409: {
+            "description": "session_deleting: the session is being discarded; spec_conflict: "
+            "the spec changed twice while it was assigned"
+        },
+        422: {"description": spec_start.UNKNOWN_SPEC},
+        503: {"description": spec_start.TASKBOARD_UNAVAILABLE},
+    },
+)
+async def attach_spec(
+    session_id: uuid.UUID, body: schemas.AttachSpec, request: Request, pool: Pool, settings: Cfg
+) -> schemas.SpecAttached:
+    """Attach a taskboard spec (S-251): the session becomes the spec's assignee, then the
+    rendered spec_start prompt for `trigger` is queued as a message (an internal post, so a
+    privileged preset takes it like any orchestrator message)."""
+    async with pool.connection() as conn:
+        session = await _require_open_session(conn, session_id)
+    http = spec_start.http_client(request.app)
+    started = await spec_start.prepare(http, settings, pool, body.spec_key, body.trigger)
+    await spec_start.assign(http, settings, session, started)
+    async with pool.connection() as conn, conn.transaction():
+        await _require_open_session(conn, session_id)
+        try:
+            mid = await queue.enqueue_message(
+                conn,
+                session_id,
+                started.text,
+                lane="regular",
+                origin_service=service_auth.calling_service(request),
+            )
+        except repo.SessionBeingDeleted as exc:
+            raise ApiError(409, "session_deleting", "session is being discarded") from exc
+    return schemas.SpecAttached(spec_key=started.key, message_id=mid)
 
 
 def parse_statuses(status: str | None) -> list[str] | None:

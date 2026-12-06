@@ -40,7 +40,7 @@ from agents_orchestrator.api.errors import ApiError
 from agents_orchestrator.api.scope import projects_header
 from agents_orchestrator.api.sessions import Cfg, Pool
 from agents_orchestrator.settings import Settings
-from agents_orchestrator.taskboard_client import UPSTREAM_PREFIX
+from agents_orchestrator.taskboard_client import HTTP_STATE_ATTR, UPSTREAM_PREFIX
 
 router = APIRouter(prefix="/agent/v1/tasks", tags=["agent"])
 summary_router = APIRouter(prefix="/agent/v1/projects", tags=["agent"])
@@ -48,7 +48,7 @@ approvals_router = APIRouter(prefix="/agent/v1/approvals", tags=["agent"])
 
 MAX_BODY_BYTES = forward_core.MAX_BODY_BYTES
 TIMEOUT_SECONDS = forward_core.TIMEOUT_SECONDS
-STATE_ATTR = "taskboard_http"
+STATE_ATTR = HTTP_STATE_ATTR
 
 _ID = r"[A-Za-z0-9_-]+"
 _KEY = r"T-[0-9]+"

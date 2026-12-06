@@ -45,6 +45,7 @@ ROUTE_TEMPLATES: tuple[tuple[str, str], ...] = (
     ("DELETE", "/api/v1/sessions/{uuid}"),
     ("GET", "/api/v1/sessions/{uuid}/messages"),
     ("POST", "/api/v1/sessions/{uuid}/messages"),
+    ("POST", "/api/v1/sessions/{uuid}/spec"),
     ("GET", "/api/v1/sessions/{uuid}/files/download"),
     ("POST", "/api/v1/sessions/{uuid}/agent-token/verify"),
     ("GET", "/api/v1/messages/{int}"),
