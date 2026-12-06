@@ -1788,7 +1788,7 @@ def settle_before_discard(api: httpx.Client, cid: str) -> None:
             count = view.json()["spec"]["replicas"]
             wait_for(
                 f"{count} agents with sessions",
-                lambda: (r if len(r := wait_sessions_probe(api, cid)) == count else None),
+                lambda: r if len(r := wait_sessions_probe(api, cid)) == count else None,
                 SETTLE_TIMEOUT,
             )
     except Exception:  # noqa: BLE001 - teardown must still discard
