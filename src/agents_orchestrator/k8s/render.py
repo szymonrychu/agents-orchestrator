@@ -87,8 +87,9 @@ ASK_VIA_DECISIONS_PROMPT = (
     "question, with options and "
     "exactly one marked recommended, so the user can accept it with one answer. "
     "Never ask a question only in your reply, chat or a session message: a question that is "
-    "not a decision is lost. A chat message may link to the task, but the question itself "
-    "exists only as a decision. Then stop and wait for the answer. "
+    "not a decision is lost; the question itself exists only as a decision. "
+    "Web-UI links go only to the owner's DM; in any other room write plain text. "
+    "Then stop and wait for the answer. "
     "When a tool, permission or sandbox block (a blocker) stopped the action a decision "
     "unblocks, the "
     "same decision also asks the user for the fix of that block, so one answer unblocks it. "
@@ -110,8 +111,7 @@ ASK_IN_CHAT_PROMPT = (
     "yes/no permission to act (merge, deploy, apply, delete), write a numbered list of "
     "questions as chat text in a <chat-send>, and after each question give your recommended "
     'answer, worded so that replying "yes" accepts it. Then stop and wait for the reply. '
-    "Never write a web UI link to your own session, your own tasks or specs, or the approvals "
-    "page in chat: the user answers here, not on the web. "
+    "Never write a web UI link in chat: the user answers here, not on the web. "
     "After the user answers, record every question on your task with its answer: each question "
     "with orchestrator_decision_ask and answered (answer, answer_ref = the id of the user's chat "
     "message, like m12), each permission with orchestrator_approval_ask and answered (verdict "
@@ -125,10 +125,15 @@ ASK_IN_CHAT_PROMPT = (
 # Added for a `questions: chat` superleader (session_messaging).
 ASK_IN_CHAT_SUPERLEADER_PROMPT = (
     "Other sessions' questions: keep relaying the open questions of sessions that ask through "
-    "task decisions to the user as web UI links to their tasks, as before. Do not relay the "
+    "task decisions to the user, in plain text. Do not relay the "
     "questions of other chat-bound sessions: they ask the user in their own room. "
     'A chat-bound superleader never relays approvals: its updates say only "N approvals open" '
-    "(the count) without the approvals page link."
+    "(the count)."
+)
+# Added for a superleader (session_messaging) that asks through task decisions (S-187).
+RELAY_OPEN_ONLY_PROMPT = (
+    "Before relaying a question, re-read its task with orchestrator_task_get view "
+    "open_decisions; relay only open ones."
 )
 
 
@@ -573,6 +578,8 @@ def _ask_prompt(spec: SessionSpec, settings: Settings) -> str:
     if not (settings.agent_api_url and settings.taskboard_available):
         return ASK_IN_WRITING_PROMPT
     if spec.questions != "chat":
+        if spec.session_messaging:
+            return f"{ASK_VIA_DECISIONS_PROMPT}\n\n{RELAY_OPEN_ONLY_PROMPT}"
         return ASK_VIA_DECISIONS_PROMPT
     if spec.session_messaging:
         return f"{ASK_IN_CHAT_PROMPT}\n\n{ASK_IN_CHAT_SUPERLEADER_PROMPT}"

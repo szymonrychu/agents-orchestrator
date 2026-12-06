@@ -17,6 +17,7 @@ from factories import (
     insert_turn,
 )
 from test_api_sessions import assert_error, client_for, make_settings
+from test_service_port import TOKEN, client, sha
 
 from agents_orchestrator.api.app import create_app
 
@@ -615,3 +616,31 @@ async def test_post_message_rejects_non_bool_from_user(http, pool):
         f"/api/v1/sessions/{cl['id']}/messages", json={"text": "hi", "from_user": "yes"}
     )
     assert_error(r, 422, "invalid_request")
+
+
+CONNECTOR_TOKEN = "connector-token-value"
+NOTICE = "Task T-1 was updated (2 open questions): https://lab.example.org/tasks/T-1"
+
+
+@pytest.mark.parametrize(
+    ("questions", "token", "stored"),
+    [
+        ("chat", TOKEN, "Task T-1 was updated (2 open questions)"),
+        ("tasks", TOKEN, NOTICE),
+        ("chat", CONNECTOR_TOKEN, NOTICE),
+    ],
+)
+async def test_service_post_to_a_chat_session_drops_web_ui_links(
+    pool, dsn, questions, token, stored
+):
+    tokens = f"agents-matrix-connector:{sha(CONNECTOR_TOKEN)},agents-webhook:{sha(TOKEN)}"
+    settings = make_settings(dsn, service_tokens=tokens, chat_link_hosts="lab.example.org")
+    session = await insert_session(pool, spec={"questions": questions})
+    path = f"/api/v1/sessions/{session['id']}/messages"
+    async with client(create_app(settings, pool), 8002, token=token) as c:
+        assert (await c.post(path, json={"text": NOTICE})).status_code == 202
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT text FROM messages WHERE session_id = %s", (session["id"],)
+        )
+        assert await cur.fetchall() == [(stored,)]

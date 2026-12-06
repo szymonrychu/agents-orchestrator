@@ -503,10 +503,26 @@ def test_system_append_of_a_chat_session_asks_in_chat(superleader):
         assert "N approvals open" in text
 
 
-def test_system_append_of_a_tasks_session_asks_via_decisions():
-    session = make_session(questions="tasks")
+@pytest.mark.parametrize("superleader", [False, True])
+def test_system_append_of_a_tasks_session_asks_via_decisions(superleader):
+    session = make_session(questions="tasks", session_messaging=superleader or None)
     cfg = config_of(render.render_session(session, make_settings(**DECIDING), TOKENS))
-    assert cfg["prompts"]["system_append"].startswith(render.ASK_VIA_DECISIONS_PROMPT)
+    text = cfg["prompts"]["system_append"]
+    assert text.startswith(render.ASK_VIA_DECISIONS_PROMPT)
+    assert ("view open_decisions; relay only open ones" in text) is superleader
+
+
+@pytest.mark.parametrize(
+    ("prompt", "sentence"),
+    [
+        ("ASK_VIA_DECISIONS_PROMPT", "Web-UI links go only to the owner's DM"),
+        ("ASK_IN_CHAT_PROMPT", "Never write a web UI link in chat"),
+    ],
+)
+def test_ask_prompts_keep_web_ui_links_out_of_shared_rooms(prompt, sentence):
+    text = getattr(render, prompt)
+    assert sentence in text and "may link to the task" not in text
+    assert "web UI links to their tasks" not in render.ASK_IN_CHAT_SUPERLEADER_PROMPT
 
 
 def test_shutdown_below_grace_and_resources():
