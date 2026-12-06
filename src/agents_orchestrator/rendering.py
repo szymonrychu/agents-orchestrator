@@ -6,6 +6,7 @@ is what renders. `SAMPLES` is the single definition; `POST /templates/preview` s
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -20,7 +21,9 @@ from agents_orchestrator.cache.keys import ArchiveNameError, validate_name
 if TYPE_CHECKING:
     from agents_orchestrator.db.sessions import Session
 
-Surface = Literal["web_chat_start", "preset_text", "init_script", "archive_name"]
+log = logging.getLogger(__name__)
+
+Surface = Literal["web_chat_start", "preset_text", "init_script", "archive_name", "spec_start"]
 
 _COMMON: dict[str, Any] = {"session_slug": "sample-session", "preset_name": "Default"}
 _ENV: dict[str, str] = {"TZ": "UTC", "LANG": "C.UTF-8"}
@@ -40,7 +43,35 @@ SAMPLES: dict[str, dict[str, Any]] = {
         "date": "2026-01-01",
         "user": "sample-user",
     },
+    "spec_start": {
+        "spec_key": "S-1",
+        "spec_title": "Sample spec",
+        "spec_url": "https://agents.example/specs/S-1",
+        "gate_task_key": "T-1",
+        "trigger": "created",
+    },
 }
+
+# The built-in spec start prompt: keys, a link and fixed workflow text, never spec content.
+# `created` and `approved` start a session on the spec; `approved` also nudges a live owner;
+# `unblocked` resumes an implementation that waited on decisions.
+DEFAULT_SPEC_START = (
+    "{% if trigger == 'unblocked' %}"
+    "All decisions on spec {{ spec_key }} were answered and nobody is implementing it:"
+    " {{ spec_url }}. Gate task: {{ gate_task_key or 'none' }}. Resume its implementation in the"
+    " workbench superpowers flow without asking again: claim the gate task, pull the spec"
+    " and its plan, read the answers, continue from the first unfinished step with"
+    " superpowers:subagent-driven-development, reviews, release and deploy, the final"
+    " review with retro.md, archive the spec, close the task, then self-close."
+    "{% else %}"
+    "Spec {{ spec_key }} was approved and is yours to implement: {{ spec_url }}."
+    " Gate task: {{ gate_task_key or 'none' }}. Follow the workbench superpowers flow without"
+    " asking again: claim the gate task, pull the spec, run superpowers:writing-plans from the"
+    " approved spec (plan header and steps on the spec), then"
+    " superpowers:subagent-driven-development with reviews, release and deploy, the final"
+    " review with retro.md, archive the spec, close the task, then self-close."
+    "{% endif %}"
+)
 
 MARKERS = ("{{", "{%", "{#")
 
@@ -273,6 +304,17 @@ def render_text(template: str, context: dict[str, Any]) -> str:
     if not any(m in template for m in MARKERS):
         return template
     return templating.render(template, context)
+
+
+def render_spec_start(override: str | None, context: dict[str, Any]) -> str:
+    """The spec start prompt: the stored override, else the default. An override that fails to
+    render falls back to the default and is logged; a launch is never blocked by a template."""
+    if override and override.strip():
+        try:
+            return render_text(override, context)
+        except TemplateError as exc:
+            log.error("spec_start override failed to render, using the default: %s", exc.message)
+    return render_text(DEFAULT_SPEC_START, context)
 
 
 ESCAPE_HINT = "write a literal '{{' as {{ '{{' }}"

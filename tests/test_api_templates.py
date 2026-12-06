@@ -5,8 +5,10 @@ from __future__ import annotations
 import pytest_asyncio
 from test_api_sessions import client_for, make_settings
 
+from agents_orchestrator import rendering
 from agents_orchestrator.api import templates
 from agents_orchestrator.api.app import create_app
+from agents_orchestrator.db import spec_start_template
 
 URL = "/api/v1/templates/preview"
 
@@ -52,6 +54,7 @@ PLAN_KEYS = {
     "preset_text": {"session_slug", "preset_name", "env", "now"},
     "init_script": {"session_slug", "preset_name", "env"},
     "archive_name": {"project", "session_slug", "preset_name", "now", "date", "user"},
+    "spec_start": {"spec_key", "spec_title", "spec_url", "gate_task_key", "trigger"},
 }
 
 
@@ -109,3 +112,39 @@ async def test_archive_name_surface_previews_the_name(http):
         "error": None,
         "variables": ["now", "preset_name"],
     }
+
+
+SPEC_CONTEXT = {
+    "spec_key": "S-9",
+    "spec_title": "T",
+    "spec_url": "https://x/specs/S-9",
+    "gate_task_key": "T-9",
+    "trigger": "approved",
+}
+SETTING = "/api/v1/settings/spec-start-template"
+
+
+async def test_preview_renders_spec_start(http):
+    r = await post(http, "{{ spec_key }} {{ trigger }}", "spec_start", context=SPEC_CONTEXT)
+    assert r.json()["rendered"] == "S-9 approved"
+
+
+async def test_put_override_is_what_renders(http, pool):
+    r = await http.put(SETTING, json={"template": "go {{ spec_key }} ({{ trigger }})"})
+    assert r.status_code == 200
+    assert r.json()["source"] == "database"
+    async with pool.connection() as conn:
+        stored = await spec_start_template.get(conn)
+    assert rendering.render_spec_start(stored[0], SPEC_CONTEXT) == "go S-9 (approved)"
+
+
+async def test_broken_override_falls_back_to_the_default(caplog):
+    text = rendering.render_spec_start("{% if %}", SPEC_CONTEXT)
+    assert text == rendering.render_text(rendering.DEFAULT_SPEC_START, SPEC_CONTEXT)
+    assert "S-9" in text
+    assert "using the default" in caplog.text
+
+
+async def test_default_branches_on_trigger():
+    resumed = rendering.render_spec_start(None, {**SPEC_CONTEXT, "trigger": "unblocked"})
+    assert resumed.startswith("All decisions on spec S-9 were answered")

@@ -1000,3 +1000,7 @@ in the namespace, so an attached vault value is exposed to it. Decision: attach 
 
 ## 2026-12-06 links rules scoped to the owner DM (S-248, T-1159 follow-up)
 - `_refusal` applies `links_refusal` (chat_question / link_required) only when the send targets the owner DM (`room` omitted or in `chat_link_owner_rooms`). Why: `link_not_allowed` refuses any lab link elsewhere, so a links session could never send to an explicit non-owner room (link_required without a link, link_not_allowed with one).
+
+## 2026-12-06 spec_start template (S-251 step 3, T-1172)
+- Surface `spec_start` (vars `spec_key, spec_title, spec_url, gate_task_key, trigger` created|approved|unblocked); default text `rendering.DEFAULT_SPEC_START` is the taskboard's start/resume text as one template branching on trigger (`unblocked` resumes, else approved-start text). The operator override is one row of `spec_start_template` (migration 0075, api the only writer); `GET|PUT /api/v1/settings/spec-start-template` on the main port like the backups cleanup settings (no further auth); an empty PUT deletes the row (default applies); a PUT that does not render against the sample is a 422 `invalid_template`.
+- `render_spec_start(override, context)` falls back to the default and logs ERROR when a stored override fails to render (a template change may never block a launch). The taskboard's short nudge_text is not a separate branch: the attach step (B) posts the one rendered text for every trigger.
