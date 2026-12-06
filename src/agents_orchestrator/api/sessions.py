@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
+import httpx
 from agents_common.templating import TemplateError
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.concurrency import run_in_threadpool
@@ -19,6 +20,7 @@ from agents_orchestrator import credential, inactivity, rendering
 from agents_orchestrator.api import (
     credential_gate,
     schemas,
+    spec_start,
     usage_gate,
     vault_client,
     vault_refs,
@@ -446,6 +448,7 @@ async def create(  # noqa: C901, PLR0912
     *,
     usage: UsageSource | None,
     vault: VaultClient | None,
+    taskboard: httpx.AsyncClient,
 ) -> schemas.SessionView:
     """Create a session from a spec or a preset; shared by the main port and the admin routes.
     `creator` is the trigger service on the service port; `created_by_session` the superleader
@@ -458,7 +461,12 @@ async def create(  # noqa: C901, PLR0912
     A preset with vault refs is pinned through the vault first (`vault`, also before and outside
     the create lock): the session id is generated here and given to the row, the pins land in
     `secret_versions`, and any failure after the pin releases them again. A spec body may not
-    carry refs (422 `vault_ref_not_allowed`)."""
+    carry refs (422 `vault_ref_not_allowed`).
+
+    With `spec_key` the spec is read from the taskboard (`taskboard`) before anything is stored
+    (422 `unknown_spec`, 503 `taskboard_unavailable`), its rendered spec_start prompt follows the
+    start prompt in the first message, and after the commit the session becomes the spec's
+    assignee (a failure there is logged: the session already exists)."""
     credential_gate.check(settings, datetime.now(UTC))
     if (body.spec is None) == (body.preset_id is None):
         raise ApiError(422, "invalid_request", "exactly one of spec or preset_id")
@@ -486,6 +494,11 @@ async def create(  # noqa: C901, PLR0912
             validate_slug(body.slug)
         except ValueError as exc:
             raise ApiError(422, "invalid_request", str(exc)) from None
+    started = (
+        await spec_start.prepare(taskboard, settings, pool, body.spec_key, body.spec_trigger)
+        if body.spec_key is not None
+        else None
+    )
     windows = await usage.current() if usage is not None else None
     pinned = await _pin_preset(pool, vault, body.preset_id, created_by_session)
     soft_drop = overrides_api.SoftDrop()
@@ -524,45 +537,75 @@ async def create(  # noqa: C901, PLR0912
                         entrypoint=body.entrypoint,
                         soft_drop=soft_drop,
                     )
+                spec_start.check_project(started, session)
                 usage_gate.check(
                     windows,
                     session.spec.usage_quota,
                     settings.usage_quota_default,
                     datetime.now(UTC),
                 )
-                await _queue_start_prompt(conn, session)
+                await _queue_start_prompt(conn, session, started.text if started else None)
         except Exception:
             # the transaction has rolled back: no row names the pins, so free them now
             if pinned is not None and vault is not None:
                 await vault.release(pinned.session_id)
             raise
-        if soft_drop.limit is not None:  # only once the session is stored
-            origin, soft = soft_drop.limit
-            log.info(
-                "session %s (preset %s): soft limit %s%% of %s dropped, not below the default"
-                " hard limit %s%%",
-                session.slug,
-                session.preset_name,
-                soft,
-                origin,
-                settings.usage_quota_default,
-            )
+        _log_soft_drop(settings, session, soft_drop)  # only once the session is stored
+        await _assign_spec(taskboard, settings, session, started)
         return await one_view(conn, session, settings)
 
 
-async def _queue_start_prompt(conn, session: repo.Session) -> None:
-    """Queue the rendered start prompt as the session's first message (T-63).
+def _log_soft_drop(
+    settings: Settings, session: repo.Session, soft_drop: overrides_api.SoftDrop
+) -> None:
+    """Log a soft limit that was dropped because it was not below the default hard limit."""
+    if soft_drop.limit is None:
+        return
+    origin, soft = soft_drop.limit
+    log.info(
+        "session %s (preset %s): soft limit %s%% of %s dropped, not below the default"
+        " hard limit %s%%",
+        session.slug,
+        session.preset_name,
+        soft,
+        origin,
+        settings.usage_quota_default,
+    )
+
+
+async def _assign_spec(
+    taskboard: httpx.AsyncClient,
+    settings: Settings,
+    session: repo.Session,
+    started: spec_start.SpecStart | None,
+) -> None:
+    """Assign the spec (if any) after the create committed; a failure is logged, never
+    returned: an error answer would make the caller retry into a second session."""
+    if started is None:
+        return
+    try:
+        await spec_start.assign(taskboard, settings, session, started)
+    except ApiError as exc:
+        log.error("session %s: spec %s not assigned: %s", session.slug, started.key, exc.code)
+
+
+async def _queue_start_prompt(conn, session: repo.Session, spec_text: str | None) -> None:
+    """Queue the rendered start prompt, then the spec_start prompt (`spec_text`), as the
+    session's first message (T-63, S-251).
 
     Its own message, in the create transaction: the dispatcher claims nothing else of the
     session until it is sent, failed or cancelled. An empty render queues nothing.
     """
-    if session.spec.start_prompt is None:
-        return
-    context = rendering.session_context("web_chat_start", session)
-    try:
-        text = await run_in_threadpool(rendering.render_text, session.spec.start_prompt, context)
-    except TemplateError as exc:
-        raise ApiError(422, "invalid_request", f"start_prompt: {exc.message}") from exc
+    text = ""
+    if session.spec.start_prompt is not None:
+        context = rendering.session_context("web_chat_start", session)
+        try:
+            text = await run_in_threadpool(
+                rendering.render_text, session.spec.start_prompt, context
+            )
+        except TemplateError as exc:
+            raise ApiError(422, "invalid_request", f"start_prompt: {exc.message}") from exc
+    text = "\n\n".join(part for part in (text, spec_text) if part)
     if text:
         await queue.enqueue_message(
             conn, session.id, text, lane="regular", carries_start_prompt=True
@@ -597,7 +640,8 @@ CREATE_409: dict[str, str] = {
 }
 CREATE_503: dict[str, str] = {
     "description": "vault_unavailable: the preset has vault references and agents-vault cannot "
-    "answer or is not configured"
+    "answer or is not configured; taskboard_unavailable: `spec_key` is given and the taskboard "
+    "cannot answer or is not configured"
 }
 CREATE_RESPONSES: dict[int | str, dict[str, Any]] = {
     403: CREATE_403,
@@ -621,7 +665,13 @@ async def create_session(
     usage: Usage,
 ) -> schemas.SessionView:
     return await create(
-        pool, settings, body, calling_service(request), usage=usage, vault=request.app.state.vault
+        pool,
+        settings,
+        body,
+        calling_service(request),
+        usage=usage,
+        vault=request.app.state.vault,
+        taskboard=spec_start.http_client(request.app),
     )
 
 

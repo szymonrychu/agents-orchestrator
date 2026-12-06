@@ -107,6 +107,23 @@ class OverridesCheck(BaseModel):
     written_by: Literal["user", "agent"]
 
 
+SPEC_KEY = r"^S-[0-9]{1,12}$"
+
+
+class AttachSpec(BaseModel):
+    """Attach a taskboard spec to a running session (S-251)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    spec_key: str = Field(pattern=SPEC_KEY)
+    trigger: Literal["created", "approved", "unblocked"]
+
+
+class SpecAttached(BaseModel):
+    spec_key: str
+    message_id: int
+
+
 class CreateSession(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -119,6 +136,10 @@ class CreateSession(BaseModel):
     overrides: SessionOverrides | None = None
     # service port only (422 entrypoint_service_only elsewhere), preset_id only
     entrypoint: EntrypointRef | None = None
+    # a taskboard spec to attach (S-251): the session becomes its assignee and the rendered
+    # spec_start prompt (`spec_trigger`) follows the start prompt in the first message
+    spec_key: str | None = Field(default=None, pattern=SPEC_KEY)
+    spec_trigger: Literal["created", "approved", "unblocked"] = "created"
 
 
 class PresetIn(BaseModel):

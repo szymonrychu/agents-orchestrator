@@ -895,6 +895,32 @@
         "title": "ArtifactsOut",
         "type": "object"
       },
+      "AttachSpec": {
+        "additionalProperties": false,
+        "description": "Attach a taskboard spec to a running session (S-251).",
+        "properties": {
+          "spec_key": {
+            "pattern": "^S-[0-9]{1,12}$",
+            "title": "Spec Key",
+            "type": "string"
+          },
+          "trigger": {
+            "enum": [
+              "created",
+              "approved",
+              "unblocked"
+            ],
+            "title": "Trigger",
+            "type": "string"
+          }
+        },
+        "required": [
+          "spec_key",
+          "trigger"
+        ],
+        "title": "AttachSpec",
+        "type": "object"
+      },
       "AutoCompact": {
         "additionalProperties": false,
         "properties": {
@@ -1905,6 +1931,28 @@
                 "type": "null"
               }
             ]
+          },
+          "spec_key": {
+            "anyOf": [
+              {
+                "pattern": "^S-[0-9]{1,12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec Key"
+          },
+          "spec_trigger": {
+            "default": "created",
+            "enum": [
+              "created",
+              "approved",
+              "unblocked"
+            ],
+            "title": "Spec Trigger",
+            "type": "string"
           }
         },
         "title": "CreateSession",
@@ -8415,6 +8463,24 @@
           "reason"
         ],
         "title": "SkippedRecipient",
+        "type": "object"
+      },
+      "SpecAttached": {
+        "properties": {
+          "message_id": {
+            "title": "Message Id",
+            "type": "integer"
+          },
+          "spec_key": {
+            "title": "Spec Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "spec_key",
+          "message_id"
+        ],
+        "title": "SpecAttached",
         "type": "object"
       },
       "SpecStartTemplateIn": {
@@ -15141,7 +15207,7 @@
             "description": "Validation Error"
           },
           "503": {
-            "description": "vault_unavailable: the preset has vault references and agents-vault cannot answer or is not configured"
+            "description": "vault_unavailable: the preset has vault references and agents-vault cannot answer or is not configured; taskboard_unavailable: `spec_key` is given and the taskboard cannot answer or is not configured"
           }
         },
         "summary": "Create Session",
@@ -24868,7 +24934,7 @@
             "description": "Validation Error"
           },
           "503": {
-            "description": "vault_unavailable: the preset has vault references and agents-vault cannot answer or is not configured"
+            "description": "vault_unavailable: the preset has vault references and agents-vault cannot answer or is not configured; taskboard_unavailable: `spec_key` is given and the taskboard cannot answer or is not configured"
           }
         },
         "summary": "Create Session"
@@ -26253,6 +26319,59 @@
           }
         },
         "summary": "Scale Session"
+      }
+    },
+    "/api/v1/sessions/{session_id}/spec": {
+      "post": {
+        "description": "Attach a taskboard spec (S-251): the session becomes the spec's assignee, then the\nrendered spec_start prompt for `trigger` is queued as a message (an internal post, so a\nprivileged preset takes it like any orchestrator message).",
+        "operationId": "attach_spec_api_v1_sessions__session_id__spec_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachSpec"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpecAttached"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "not_found: no such session"
+          },
+          "409": {
+            "description": "session_deleting: the session is being discarded; spec_conflict: the spec changed twice while it was assigned"
+          },
+          "422": {
+            "description": "unknown_spec: the taskboard has no such spec; spec_project_mismatch: the spec belongs to another project than the session"
+          },
+          "503": {
+            "description": "taskboard_unavailable: the taskboard is not configured or cannot answer"
+          }
+        },
+        "summary": "Attach Spec"
       }
     },
     "/api/v1/sessions/{session_id}/terminals": {

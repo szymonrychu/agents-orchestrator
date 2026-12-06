@@ -41,7 +41,7 @@ from psycopg.rows import dict_row
 from pydantic import BaseModel
 from starlette.responses import Response as StarletteResponse
 
-from agents_orchestrator.api import ack, schemas, session_spec, streams
+from agents_orchestrator.api import ack, schemas, session_spec, spec_start, streams
 from agents_orchestrator.api import messages as messages_api
 from agents_orchestrator.api import presets as presets_api
 from agents_orchestrator.api import projects as projects_api
@@ -780,6 +780,7 @@ async def create_session(
         created_by_session=caller.id,
         usage=usage,
         vault=request.app.state.vault,
+        taskboard=spec_start.http_client(request.app),
     )
     return ack.session_ack(view)
 
