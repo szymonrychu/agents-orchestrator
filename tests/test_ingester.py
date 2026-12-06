@@ -1851,6 +1851,26 @@ async def test_chat_session_link_to_approvals_page_is_invalid(harness, pool, mon
     ]
 
 
+async def test_links_session_chat_send_without_a_lab_page_link_is_invalid(
+    harness, pool, monkeypatch
+) -> None:
+    h = await harness()
+    async with pool.connection() as conn:
+        await conn.execute(
+            'UPDATE sessions SET spec = spec || \'{"questions": "links"}\' WHERE id = %s',
+            (h.session_id,),
+        )
+    hosts = Settings(database_url=h.dsn, master_key=MASTER_KEY, chat_link_hosts="lab.example.org")
+    monkeypatch.setattr(h, "settings", lambda: hosts)
+    await h.start()
+    text = "<chat-send>see https://lab.example.org/sessions/x</chat-send>"
+    h.fake.emit("assistant_text", {"text": text, "turn_id": "t-1"})
+    await h.stored_through(h.last_fake_seq())
+    rows = await outbox_rows(pool, h.agent_id)
+    assert [(r["status"], r["error_code"]) for r in rows] == [("invalid", "link_required")]
+    assert "a spec, task, approval or proposal page" in rows[0]["error"]
+
+
 async def test_invalid_envelope_without_turn_id_warns_and_refuses(harness, pool, caplog) -> None:
     h = await harness()
     await h.start()

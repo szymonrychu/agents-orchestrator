@@ -574,8 +574,9 @@ VOLUME_SAVE_PROMPT = (
 
 def _ask_prompt(spec: SessionSpec, settings: Settings) -> str:
     """Questions go through taskboard decisions when the agent relay and taskboard are reachable,
-    or for a `questions: chat` session into its chat room, recorded on the task afterwards."""
-    if not (settings.agent_api_url and settings.taskboard_available):
+    or for a `questions: chat` session into its chat room, recorded on the task afterwards.
+    `taskboard_relay` stands for the taskboard where the reconciler holds no URL (S-248)."""
+    if not (settings.agent_api_url and (settings.taskboard_available or settings.taskboard_relay)):
         return ASK_IN_WRITING_PROMPT
     if spec.questions != "chat":
         if spec.session_messaging:

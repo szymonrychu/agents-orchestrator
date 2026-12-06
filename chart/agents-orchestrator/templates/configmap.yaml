@@ -32,6 +32,9 @@ data:
   ORCH_USAGE_QUOTA_DEFAULT: {{ .Values.usageQuotaDefault | int64 | toString | quote }}
   ORCH_CREDENTIAL_WARN_DAYS: {{ .Values.credentialWarnDays | int64 | toString | quote }}
   ORCH_CREDENTIAL_REFUSE_HOURS: {{ .Values.credentialRefuseHours | int64 | toString | quote }}
+  {{- if include "agents-orchestrator.taskboardEnabled" . }}
+  ORCH_TASKBOARD_RELAY: "true"
+  {{- end }}
   {{- if .Values.claude.credentialExpiresAt }}
   ORCH_CLAUDE_CREDENTIAL_EXPIRES_AT: {{ .Values.claude.credentialExpiresAt | quote }}
   {{- end }}

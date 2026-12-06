@@ -503,6 +503,14 @@ def test_system_append_of_a_chat_session_asks_in_chat(superleader):
         assert "N approvals open" in text
 
 
+@pytest.mark.parametrize("questions", [None, "links"])
+def test_system_append_asks_via_decisions_with_the_relay_flag_and_no_taskboard_url(questions):
+    settings = make_settings(agent_api_url="http://orch/agent", taskboard_relay=True)
+    session = make_session(questions=questions)
+    cfg = config_of(render.render_session(session, settings, TOKENS))
+    assert cfg["prompts"]["system_append"].startswith(render.ASK_VIA_DECISIONS_PROMPT)
+
+
 @pytest.mark.parametrize("superleader", [False, True])
 def test_system_append_of_a_tasks_session_asks_via_decisions(superleader):
     session = make_session(questions="tasks", session_messaging=superleader or None)

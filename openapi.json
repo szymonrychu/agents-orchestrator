@@ -6805,7 +6805,8 @@
               {
                 "enum": [
                   "tasks",
-                  "chat"
+                  "chat",
+                  "links"
                 ],
                 "type": "string"
               },
@@ -7242,7 +7243,8 @@
               {
                 "enum": [
                   "tasks",
-                  "chat"
+                  "chat",
+                  "links"
                 ],
                 "type": "string"
               },
@@ -7625,7 +7627,8 @@
               {
                 "enum": [
                   "tasks",
-                  "chat"
+                  "chat",
+                  "links"
                 ],
                 "type": "string"
               },
