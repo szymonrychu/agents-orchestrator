@@ -7,12 +7,14 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query, Request, Response
 
+from agents_orchestrator import chat_links
 from agents_orchestrator.api import attachments as attachments_mod
 from agents_orchestrator.api import schemas, service_auth
 from agents_orchestrator.api.errors import ApiError, not_found
 from agents_orchestrator.api.sessions import Cfg, Pool
 from agents_orchestrator.db import chat_activity, queue, views
 from agents_orchestrator.db import sessions as repo
+from agents_orchestrator.settings import Settings
 from agents_orchestrator.spec import SessionSpec
 
 router = APIRouter(prefix="/api/v1")
@@ -65,6 +67,15 @@ async def _require_open_session(conn, session_id: uuid.UUID) -> repo.Session:
     return session
 
 
+def _service_text(text: str, session: repo.Session, service: str | None, settings: Settings) -> str:
+    """A service's message to a `questions: chat` session without its web UI links (S-187): the
+    session answers in chat and must not copy them. Hand-off chat services keep their text."""
+    hosts = settings.chat_link_hosts
+    if service is None or service in settings.handoff_chat_services or not hosts:
+        return text
+    return chat_links.strip_links(text, hosts) if session.spec.questions == "chat" else text
+
+
 @router.post(
     "/sessions/{session_id}/messages", status_code=202, response_model=schemas.MessageAccepted
 )
@@ -75,7 +86,8 @@ async def post_message(
     from_user = body.from_user if body.from_user is not None else service is None
     stored = attachments_mod.decode(body.attachments, settings)
     async with pool.connection() as conn, conn.transaction():
-        await _require_open_session(conn, session_id)
+        session = await _require_open_session(conn, session_id)
+        text = _service_text(body.text, session, service, settings)
         if body.target_agent_id is not None:
             agent = await views.get_agent_ref(conn, body.target_agent_id)
             if agent is None or agent["session_id"] != session_id:
@@ -90,7 +102,7 @@ async def post_message(
             mid = await queue.enqueue_message(
                 conn,
                 session_id,
-                body.text,
+                text,
                 body.target_agent_id,
                 lane=body.lane,
                 attachments=stored,

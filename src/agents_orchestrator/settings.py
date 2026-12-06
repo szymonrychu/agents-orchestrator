@@ -417,8 +417,10 @@ class Settings(BaseSettings):
     # taskboard relay (agents-taskboard): url and token come as a pair, or neither
     taskboard_url: str = ""
     taskboard_token: str = Field(default="", repr=False)
-    # web UI hosts whose links a `questions: chat` session may not send about itself (S-181)
+    # web UI hosts whose links a `<chat-send>` may carry only into the owner DM (S-181, S-187)
     chat_link_hosts: CsvList = []
+    # the owner DM rooms: the only rooms a `chat_link_hosts` link may go to (S-187)
+    chat_link_owner_rooms: CsvList = []
 
     # mindmap relay (agents-mindmap): url and token come as a pair, or neither
     mindmap_url: str = ""
@@ -490,6 +492,7 @@ class Settings(BaseSettings):
         "kube_namespace_access_namespaces",
         "kube_namespace_access_tiers",
         "chat_link_hosts",
+        "chat_link_owner_rooms",
         mode="before",
     )(lambda cls, v: _csv(v))
 

@@ -37,10 +37,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-import httpx
 from psycopg_pool import AsyncConnectionPool
 
-from agents_orchestrator import taskboard_client
 from agents_orchestrator.db import events, leadership, queue, status
 from agents_orchestrator.db.pool import notify
 from agents_orchestrator.envelope_outbox.worker import EnvelopeRelay
@@ -246,7 +244,6 @@ class _AgentStream:
             link_refused = await envelopes.assistant_link_refusals(
                 self.ing.pool,
                 self.ing.settings,
-                self.ing.http,
                 ref.session_id,
                 ref.agent_id,
                 env.data,
@@ -434,12 +431,9 @@ class Ingester:
         backoff_max: float = 30.0,
         sleep: Sleep = asyncio.sleep,
         cancel_grace: float = 1.0,
-        http: httpx.AsyncClient | None = None,
     ) -> None:
         self.pool = pool
         self.settings = settings
-        # the chat link guard's taskboard reads; closed when `run` ends
-        self.http = http or httpx.AsyncClient(timeout=taskboard_client.TIMEOUT_SECONDS)
         self.wrapper_factory: WrapperFactory = wrapper_factory or self._default_factory
         self.backoff_initial = backoff_initial
         self.backoff_max = backoff_max
@@ -485,7 +479,6 @@ class Ingester:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await relay
             await self._cancel(list(self._tasks))
-            await self.http.aclose()
 
     async def _wanted(self) -> dict[uuid.UUID, AgentRef]:
         async with self.pool.connection() as conn:

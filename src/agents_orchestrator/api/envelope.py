@@ -4,8 +4,8 @@ The onStop webhook of the claude-code-wrapper: before the agent's turn ends, its
 of the turn are parsed for envelopes (`ingester.envelopes.REGISTRY`, chat and hive tags). A
 malformed envelope, one the caller may not send (`only the leader may send <tag>`; any agent may
 send `<agent-send>`), or one the relay refused (an `<agent-send>` to an unknown agent, itself,
-over its rate or into a full queue included), or a `questions: chat` session's `<chat-send>`
-linking a web UI page about its own questions (`link_not_allowed`, S-181) blocks the Stop once
+over its rate or into a full queue included), or a `<chat-send>` linking a web UI page outside
+the owner DM (`link_not_allowed`, S-181, S-187) blocks the Stop once
 with a numbered reason so the agent resends only the corrected ones. Every later Stop of the
 turn is allowed. When the retry did not repair a `<chat-send>` failure of the leader and nothing
 was delivered to the target room, one `notice` row queues the fixed apology the user sees
@@ -21,13 +21,11 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-import httpx
 import psycopg
 from agents_common.envelope import parse
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
-from agents_orchestrator.api import tasks as tasks_api
 from agents_orchestrator.api.agent import Caller
 from agents_orchestrator.api.sessions import Pool
 from agents_orchestrator.db import envelope_outbox, leadership
@@ -52,9 +50,8 @@ router = APIRouter(prefix="/agent/v1/envelope", tags=["agent"])
 _ROOM = re.compile(r'\broom="([^"]*)"')
 _DELIVERING = ("queued", "sending", "accepted")
 _LINK_REASON = (
-    f"{LINK_NOT_ALLOWED}: this chat session may not link its own session, a task or spec carrying"
-    " its own questions, or the approvals page; resend the message without the link and ask the"
-    " question in plain text"
+    f"{LINK_NOT_ALLOWED}: web-UI links go only to the owner DM; write plain text here and resend"
+    " the message without the link"
 )
 
 
@@ -81,13 +78,14 @@ class Problem:
     tag: str
     message: str
     snippet: str = ""
+    room: str | None = None
 
 
 _TAG = re.compile(r"<([a-z]+-[a-z]+)")
 
 
 async def _link_refusals(
-    pool: Pool, settings: Settings, http: httpx.AsyncClient, agent: Caller, body: dict[str, Any]
+    pool: Pool, settings: Settings, agent: Caller, body: dict[str, Any]
 ) -> set[tuple[str, int]]:
     """(message id, index) of each `<chat-send>` of the leader the chat link guard refuses, read
     before the Stop takes its connection. A later Stop reads them too: a refused link counts as
@@ -97,13 +95,13 @@ async def _link_refusals(
         return set()
     async with pool.connection() as conn:
         session = await sessions_repo.get(conn, agent.session_id)
-        if session is None or not link_guard_on(settings, session):
+        if session is None:
             return set()
         if not await leadership.leads(conn, agent.session_id, agent.id, alone=session.spec.alone):
             return set()
     out: set[tuple[str, int]] = set()
     for message_id, text in blocks:
-        out.update((message_id, i) for i in await link_refusals(settings, session, text, http))
+        out.update((message_id, i) for i in link_refusals(settings, session, text))
     return out
 
 
@@ -137,7 +135,9 @@ def _parse(
             else:
                 valid.append(env.tag)
                 continue
-            problems.append(Problem(message_id, env.index, env.tag, msg))
+            problems.append(
+                Problem(message_id, env.index, env.tag, msg, room=env.attrs.get("room"))
+            )
     return problems, valid
 
 
@@ -179,9 +179,9 @@ def _reason(
 def _target_room(problems: list[Problem], refused: list[dict[str, Any]]) -> str | None:
     """The room the failed envelopes named; None when none did (the connector's default)."""
     for p in problems:
-        found = _ROOM.search(p.snippet)
+        found = p.room or (m.group(1) if (m := _ROOM.search(p.snippet)) else None)
         if found:
-            return found.group(1)
+            return found
     for row in refused:
         if row["room"]:
             return row["room"]
@@ -329,7 +329,7 @@ async def stop(request: Request, agent: Caller, pool: Pool) -> StopOut:
         return StopOut()
     settings: Settings = request.app.state.settings
     links = set()
-    if settings.chat_link_hosts:
-        links = await _link_refusals(pool, settings, tasks_api.client(request.app), agent, body)
+    if link_guard_on(settings):
+        links = await _link_refusals(pool, settings, agent, body)
     async with pool.connection() as conn:
         return await decide(conn, agent.session_id, agent.id, body, links)
