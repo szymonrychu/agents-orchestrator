@@ -9,6 +9,7 @@ resolved session, so the leader check, the configured check and the body cap sta
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from typing import Any
@@ -18,6 +19,7 @@ import httpx
 from agents_orchestrator import chat_client
 from agents_orchestrator.api import chat_relay
 from agents_orchestrator.api import forward as forward_core
+from agents_orchestrator.api.errors import ApiError
 from agents_orchestrator.api.sessions import Pool
 from agents_orchestrator.db import chat_activity
 from agents_orchestrator.db.sessions import Session
@@ -100,3 +102,26 @@ async def record_out(pool: Pool, session_id: Any, agent_id: Any, status: int) ->
             await chat_activity.record(conn, session_id, agent_id, "out")
     except Exception:
         log.exception("chat relay: could not record activity of session %s", session_id)
+
+
+async def bound_room(
+    pool: Pool, http: httpx.AsyncClient, settings: Settings, own: Session, agent_id: uuid.UUID
+) -> str | None:
+    """The room id the session is bound to, from the upstream room list of the caller (S-252:
+    the owner DM guard keys on the destination room, and an omitted room is the bound one).
+
+    None when the chat is not configured, the upstream cannot answer or the session is bound to
+    no room: the guard then falls back to the session's `questions`."""
+    if not settings.chat_available:
+        return None
+    try:
+        status, content = await relay_call(
+            pool, http, settings, chat_target(settings), own, agent_id, "GET", "/rooms", None
+        )
+        rooms = json.loads(content)["rooms"] if status == 200 else []
+    except (ApiError, ValueError, KeyError, TypeError):
+        return None
+    for room in rooms if isinstance(rooms, list) else []:
+        if isinstance(room, dict) and room.get("bound") is True:
+            return room.get("room_id") if isinstance(room.get("room_id"), str) else None
+    return None

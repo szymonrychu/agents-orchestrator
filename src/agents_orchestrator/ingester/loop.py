@@ -37,8 +37,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 from psycopg_pool import AsyncConnectionPool
 
+from agents_orchestrator.api import forward
 from agents_orchestrator.db import events, leadership, queue, status
 from agents_orchestrator.db.pool import notify
 from agents_orchestrator.envelope_outbox.worker import EnvelopeRelay
@@ -247,6 +249,7 @@ class _AgentStream:
                 ref.session_id,
                 ref.agent_id,
                 env.data,
+                self.ing.chat_http,
             )
         async with self.ing.pool.connection() as conn:
             if env.seq > self.last_seq + 1:
@@ -431,6 +434,7 @@ class Ingester:
         backoff_max: float = 30.0,
         sleep: Sleep = asyncio.sleep,
         cancel_grace: float = 1.0,
+        chat_http: httpx.AsyncClient | None = None,
     ) -> None:
         self.pool = pool
         self.settings = settings
@@ -439,6 +443,8 @@ class Ingester:
         self.backoff_max = backoff_max
         self.sleep = sleep
         self.cancel_grace = cancel_grace
+        # the chat upstream client of the link guard's bound-room lookup; `run` opens one if unset
+        self.chat_http = chat_http
         self._tasks: dict[uuid.UUID, tuple[AgentRef, asyncio.Task[None]]] = {}
 
     def _default_factory(self, url: str, session_id: uuid.UUID) -> WrapperClient:
@@ -465,6 +471,9 @@ class Ingester:
             delay = min(delay * 2, self.backoff_max)
 
     async def run(self, stop: asyncio.Event) -> None:
+        owned = self.chat_http is None
+        if owned:
+            self.chat_http = forward.new_client()
         relay = asyncio.create_task(self._relay_forever(stop))
         try:
             while not stop.is_set():
@@ -479,6 +488,9 @@ class Ingester:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await relay
             await self._cancel(list(self._tasks))
+            if owned and self.chat_http is not None:
+                http, self.chat_http = self.chat_http, None
+                await http.aclose()
 
     async def _wanted(self) -> dict[uuid.UUID, AgentRef]:
         async with self.pool.connection() as conn:

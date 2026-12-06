@@ -31,7 +31,7 @@ _ASKING = re.compile(
     r"\?|\breply|\byes\b|\bapprov|\bdecisions?\b|\bquestions?\b|\bwaiting\b",
     re.IGNORECASE,
 )
-MAX_RESIDUAL_WORDS = 12
+_MAX_RESIDUAL_WORDS = 12
 
 
 def _spans(text: str, hosts: list[str]) -> Iterator[tuple[int, int]]:
@@ -70,7 +70,7 @@ def _residual(text: str, hosts: list[str]) -> list[str]:
 def is_links_only(text: str, hosts: list[str]) -> bool:
     """True when `text` is fit for the owner DM (S-252): it links a page `has_page_link` accepts
     and, without its links and key tokens (S-n, T-n, P-n, D-n, approval), holds at most one
-    sentence of at most `MAX_RESIDUAL_WORDS` words with no question mark, no numbered list and no
+    sentence of at most `_MAX_RESIDUAL_WORDS` words with no question mark, no numbered list and no
     reply, yes, approve, decision, question or waiting wording."""
     if not has_page_link(text, hosts):
         return False
@@ -81,18 +81,21 @@ def is_links_only(text: str, hosts: list[str]) -> bool:
         return False
     rest = lines[0]
     return (
-        len(_WORD.findall(rest)) <= MAX_RESIDUAL_WORDS
+        len(_WORD.findall(rest)) <= _MAX_RESIDUAL_WORDS
         and not _SENTENCE_BREAK.search(rest)
         and not _NUMBERED.search(rest)
         and not _ASKING.search(rest)
     )
 
 
-def owner_dm(settings: Settings, room: str | None, questions: str | None) -> bool:
-    """True when a post to `room` lands in the owner DM (S-252): a `chat_link_owner_rooms` room,
-    or the omitted (bound) room of a session whose `questions` is `links`."""
+def owner_dm(
+    settings: Settings, room: str | None, questions: str | None, bound_room: str | None = None
+) -> bool:
+    """True when a post to `room` lands in the owner DM (S-252): a `chat_link_owner_rooms` room.
+    An omitted `room` is the sender's bound room (`bound_room`, None when unbound or unknown), so
+    it counts when that room is an owner room or the session's `questions` is `links`."""
     if room is None:
-        return questions == "links"
+        return questions == "links" or bound_room in settings.chat_link_owner_rooms
     return room in settings.chat_link_owner_rooms
 
 

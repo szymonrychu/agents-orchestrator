@@ -4,7 +4,8 @@ write nothing; a call inside an outer transaction commits or rolls back with it.
 from __future__ import annotations
 
 import pytest
-from test_agent_session_messaging import _exec, _rows, hive
+from factories import exec_sql
+from test_agent_session_messaging import _rows, hive
 from test_api_agent import make_settings
 
 from agents_orchestrator.api.errors import ApiError
@@ -105,13 +106,13 @@ async def test_session_send_core_in_outer_transaction(pool, dsn):
 )
 async def test_project_post_core_refusal_writes_nothing(pool, dsn, case, code):
     settings = make_settings(dsn)
-    await _exec(pool, "INSERT INTO projects (slug, name) VALUES ('pa', 'PA')")
+    await exec_sql(pool, "INSERT INTO projects (slug, name) VALUES ('pa', 'PA')")
     a = await hive(pool, "pc-a", project="pa", leader=case != "not_leader")
     await hive(pool, "pc-b", project="pa")
     kwargs = {"project": None, "to": [], "reply_to": None, "hop": 0}
     if case == "unknown_project":
         kwargs["project"] = "nope"
-        await _exec(pool, "UPDATE sessions SET spec = spec || '{\"session_messaging\": true}'")
+        await exec_sql(pool, "UPDATE sessions SET spec = spec || '{\"session_messaging\": true}'")
     elif case == "not_in_project":
         kwargs["to"] = ["pc-ghost"]
     elif case == "invalid_reply_to":
@@ -131,7 +132,7 @@ async def test_project_post_core_refusal_writes_nothing(pool, dsn, case, code):
 
 async def test_project_post_core_in_outer_transaction(pool, dsn):
     settings = make_settings(dsn)
-    await _exec(pool, "INSERT INTO projects (slug, name) VALUES ('pb', 'PB')")
+    await exec_sql(pool, "INSERT INTO projects (slug, name) VALUES ('pb', 'PB')")
     a = await hive(pool, "pd-a", project="pb")
     await hive(pool, "pd-b", project="pb")
 

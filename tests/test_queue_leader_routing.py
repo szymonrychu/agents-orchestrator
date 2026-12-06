@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 
-from factories import insert_agent, insert_session, set_agent_status
+from factories import exec_sql, insert_agent, insert_session, set_agent_status
 
 from agents_orchestrator.db import queue as q
 
@@ -19,7 +19,7 @@ async def _agent(pool, session_id, *, free_ago: float, state: str = "idle", **kw
         **kw,
     )
     await set_agent_status(pool, agent["id"], state=state)
-    await _exec(
+    await exec_sql(
         pool,
         "UPDATE agent_status SET free_since = now() - make_interval(secs => %s) WHERE agent_id=%s",
         (free_ago, agent["id"]),
@@ -27,13 +27,8 @@ async def _agent(pool, session_id, *, free_ago: float, state: str = "idle", **kw
     return agent
 
 
-async def _exec(pool, query: str, params: tuple = ()) -> None:
-    async with pool.connection() as conn:
-        await conn.execute(query, params)
-
-
 async def _lead(pool, session_id, agent_id, epoch: int = 1) -> None:
-    await _exec(
+    await exec_sql(
         pool,
         "INSERT INTO session_leaders (session_id, agent_id, epoch, since, reason)"
         " VALUES (%s, %s, %s, now(), 'initial')"
@@ -104,7 +99,7 @@ async def test_gone_leader_waits(pool):
     await _agent(pool, c["id"], free_ago=50, ordinal=0)
     leader = await _agent(pool, c["id"], free_ago=50, ordinal=1)
     await _lead(pool, c["id"], leader["id"])
-    await _exec(pool, "UPDATE agents SET gone_at = now() WHERE id=%s", (leader["id"],))
+    await exec_sql(pool, "UPDATE agents SET gone_at = now() WHERE id=%s", (leader["id"],))
     mid = await _enqueue(pool, c["id"])
     assert await _claim(pool) is None
     assert await _status(pool, mid) == "queued"
@@ -133,7 +128,7 @@ async def test_held_untargeted_backoff_does_not_starve_targeted(pool):
     await _lead(pool, c["id"], leader["id"])
     await _enqueue(pool, c["id"], "u1")
     waiting = await _enqueue(pool, c["id"], "u2")
-    await _exec(
+    await exec_sql(
         pool,
         "UPDATE messages SET not_before = now() + interval '1 hour' WHERE id=%s",
         (waiting,),
@@ -146,7 +141,7 @@ async def test_held_untargeted_backoff_does_not_starve_targeted(pool):
 
 async def _compacted(pool, agent_id) -> None:
     """Stamp a compaction reported after any term that began just now."""
-    await _exec(
+    await exec_sql(
         pool,
         "UPDATE agent_status SET compaction_at = now() + interval '5 seconds' WHERE agent_id=%s",
         (agent_id,),
@@ -183,7 +178,7 @@ async def test_compacted_leader_without_peer_keeps_leading(pool):
     c = await insert_session(pool, spec={"replicas": 2, "max_replicas": 4})
     leader = await _agent(pool, c["id"], free_ago=1, ordinal=0)
     peer = await _agent(pool, c["id"], free_ago=100, ordinal=1)
-    await _exec(pool, "UPDATE agents SET ready = false WHERE id=%s", (peer["id"],))
+    await exec_sql(pool, "UPDATE agents SET ready = false WHERE id=%s", (peer["id"],))
     await _lead(pool, c["id"], leader["id"])
     await _compacted(pool, leader["id"])
     await _enqueue(pool, c["id"], "u")
@@ -195,7 +190,7 @@ async def test_compacted_leader_without_peer_keeps_leading(pool):
 async def _changed(pool, session_id, leader_id, previous_id, *, since_ago: float = 0.0) -> None:
     """A leader change at epoch 2 whose handover notice is not queued yet."""
     await _lead(pool, session_id, leader_id, epoch=2)
-    await _exec(
+    await exec_sql(
         pool,
         "UPDATE session_leaders SET previous_agent_id = %s,"
         " since = now() - make_interval(secs => %s) WHERE session_id = %s",
@@ -218,7 +213,7 @@ async def test_untargeted_held_until_notice_queued(pool):
     untargeted = await _enqueue(pool, c["id"], "u")
     assert await _claim(pool) is None
     assert await _status(pool, untargeted) == "queued"
-    await _exec(pool, "UPDATE sessions SET handover_notice_epoch = 2 WHERE id=%s", (c["id"],))
+    await exec_sql(pool, "UPDATE sessions SET handover_notice_epoch = 2 WHERE id=%s", (c["id"],))
     claim = await _claim(pool)
     assert claim is not None
     assert (claim.message_id, claim.agent_id) == (untargeted, leader["id"])
@@ -231,7 +226,7 @@ async def test_notice_claimed_before_older_user_message(pool):
     await _changed(pool, c["id"], leader["id"], old["id"])
     user = await _enqueue(pool, c["id"], "u")
     notice = await _notice(pool, c["id"], leader["id"])
-    await _exec(pool, "UPDATE sessions SET handover_notice_epoch = 2 WHERE id=%s", (c["id"],))
+    await exec_sql(pool, "UPDATE sessions SET handover_notice_epoch = 2 WHERE id=%s", (c["id"],))
     claim = await _claim(pool)
     assert claim is not None
     assert (claim.message_id, claim.agent_id) == (notice, leader["id"])
@@ -265,7 +260,7 @@ async def test_no_claim_for_stopping_agent(pool):
     member = await _agent(pool, c["id"], free_ago=10, ordinal=0)
     leader = await _agent(pool, c["id"], free_ago=100, ordinal=1)
     await _lead(pool, c["id"], leader["id"])
-    await _exec(
+    await exec_sql(
         pool, "UPDATE agent_status SET stopping_since = now() WHERE agent_id = %s", (leader["id"],)
     )
     untargeted = await _enqueue(pool, c["id"], "u1")
@@ -279,7 +274,7 @@ async def test_no_claim_for_stopping_agent(pool):
     # leaderless (solo) routing: a stopping agent is not picked either
     solo = await insert_session(pool)
     alone = await _agent(pool, solo["id"], free_ago=10, ordinal=0)
-    await _exec(
+    await exec_sql(
         pool, "UPDATE agent_status SET stopping_since = now() WHERE agent_id = %s", (alone["id"],)
     )
     queued = await _enqueue(pool, solo["id"], "s1")
@@ -287,7 +282,7 @@ async def test_no_claim_for_stopping_agent(pool):
     assert await _status(pool, queued) == "queued"
 
     # the next pod attached: the mark is cleared and the messages flow
-    await _exec(
+    await exec_sql(
         pool, "UPDATE agent_status SET stopping_since = NULL WHERE agent_id = %s", (alone["id"],)
     )
     claim = await _claim(pool)

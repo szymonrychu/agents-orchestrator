@@ -7,7 +7,7 @@ import uuid
 
 import pytest
 import pytest_asyncio
-from factories import insert_agent, insert_session, set_agent_status
+from factories import exec_sql, insert_agent, insert_session, set_agent_status
 from test_dispatcher import make_env, make_settings
 
 from agents_orchestrator.api.agent_core import agent_send_core
@@ -19,11 +19,6 @@ from agents_orchestrator.db import sessions as sessions_repo
 from agents_orchestrator.dispatcher.session_frame import agent_message
 
 
-async def _exec(pool, query: str, params: tuple = ()) -> None:
-    async with pool.connection() as conn:
-        await conn.execute(query, params)
-
-
 async def _fetch(pool, query: str, params: tuple = ()) -> list[tuple]:
     async with pool.connection() as conn:
         cur = await conn.execute(query, params)
@@ -31,7 +26,7 @@ async def _fetch(pool, query: str, params: tuple = ()) -> list[tuple]:
 
 
 async def _lead(pool, session_id, agent_id) -> None:
-    await _exec(
+    await exec_sql(
         pool,
         "INSERT INTO session_leaders (session_id, agent_id, epoch, since, reason)"
         " VALUES (%s, %s, 1, now(), 'start') ON CONFLICT (session_id) DO UPDATE"
@@ -136,12 +131,12 @@ async def test_refusals_write_nothing(pool, dsn, case, code):
     elif case == "unknown":
         to = "hive-9"
     elif case == "gone":
-        await _exec(pool, "UPDATE agents SET gone_at = now() WHERE id = %s", (a2["id"],))
+        await exec_sql(pool, "UPDATE agents SET gone_at = now() WHERE id = %s", (a2["id"],))
     elif case == "alone":
         s = await insert_session(pool)
         sender, to = await _member(pool, s["id"], 0), "leader"
     else:
-        await _exec(pool, "UPDATE sessions SET desired = 'deleting' WHERE id = %s", (s["id"],))
+        await exec_sql(pool, "UPDATE sessions SET desired = 'deleting' WHERE id = %s", (s["id"],))
     with pytest.raises(ApiError) as exc:
         await _send(pool, dsn, s, sender, to)
     assert exc.value.code == code
@@ -181,7 +176,7 @@ async def test_agent_rows_are_not_unhandled_session_messages(pool, dsn):
 async def test_target_gone_fails_and_tells_the_sender(pool, dsn):
     s, (a0, a1, a2) = await _hive(pool)
     mid = await _send(pool, dsn, s, a1, "hive-2", envelope_ref="a5")
-    await _exec(pool, "UPDATE agents SET gone_at = now() WHERE id = %s", (a2["id"],))
+    await exec_sql(pool, "UPDATE agents SET gone_at = now() WHERE id = %s", (a2["id"],))
     await _claim(pool)
     assert await _fetch(pool, "SELECT status, error FROM messages WHERE id = %s", (mid,)) == [
         ("failed", "target_gone")
@@ -199,7 +194,7 @@ async def test_target_gone_fails_and_tells_the_sender(pool, dsn):
 async def test_idle_notice_once_per_message_and_notices_never_notify(pool, dsn):
     s, (a0, a1, a2) = await _hive(pool)
     mid = await _send(pool, dsn, s, a1, "hive-2", notify="idle", envelope_ref="a3")
-    await _exec(
+    await exec_sql(
         pool,
         "UPDATE messages SET status = 'sent', agent_id = %s, turn_id = 't1' WHERE id = %s",
         (a2["id"], mid),
@@ -216,7 +211,7 @@ async def test_idle_notice_once_per_message_and_notices_never_notify(pool, dsn):
         )
     ]
     # the notice itself, handled and failed, sends nothing back
-    await _exec(
+    await exec_sql(
         pool,
         "UPDATE messages SET status = 'sent', agent_id = %s, turn_id = 't2'"
         " WHERE channel = 'session'",

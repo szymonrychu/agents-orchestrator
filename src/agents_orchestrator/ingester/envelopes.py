@@ -17,9 +17,11 @@ from __future__ import annotations
 import logging
 import re
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any
 
+import httpx
 import psycopg
 from agents_common.envelope import (
     CHAT_TAGS,
@@ -32,6 +34,7 @@ from agents_common.envelope import (
 from psycopg_pool import AsyncConnectionPool
 
 from agents_orchestrator import chat_links
+from agents_orchestrator.api import chat_core
 from agents_orchestrator.db import envelope_outbox, leadership
 from agents_orchestrator.db import sessions as sessions_repo
 from agents_orchestrator.db.envelope_outbox import Row
@@ -171,23 +174,42 @@ def link_not_allowed(
     return room not in settings.chat_link_owner_rooms
 
 
-def _refusal(settings: Settings, session: sessions_repo.Session, env: Envelope) -> str | None:
+def _refusal(
+    settings: Settings, session: sessions_repo.Session, env: Envelope, bound: str | None
+) -> str | None:
     room = env.attrs.get("room")
-    owner = chat_links.owner_dm(settings, room, session.spec.questions)
+    owner = chat_links.owner_dm(settings, room, session.spec.questions, bound)
     if chat_links.links_only_refused(settings, owner, env.body):
         return chat_links.LINKS_ONLY
     return LINK_NOT_ALLOWED if link_not_allowed(settings, session, env.body, room) else None
 
 
-def link_refusals(
-    settings: Settings, session: sessions_repo.Session | None, text: str
+BoundRoom = Callable[[], Awaitable[str | None]]
+
+
+async def link_refusals(
+    settings: Settings,
+    session: sessions_repo.Session | None,
+    text: str,
+    bound_room: BoundRoom | None = None,
 ) -> dict[int, str]:
     """Envelope index to error code of the `<chat-send>` envelopes in `text` the chat link guard
-    refuses."""
+    refuses. `bound_room` resolves the session's bound room (None when unknown); it is awaited
+    at most once, and only when an envelope omits its room, the session is not `questions:
+    links` and an owner room is configured, the one case where the bound room can change the
+    answer (S-252)."""
     if session is None or not link_guard_on(settings) or not has_marker(text):
         return {}
-    sends = (e for e in parse(text, REGISTRY).envelopes if e.tag == "chat-send")
-    return {e.index: code for e in sends if (code := _refusal(settings, session, e))}
+    sends = [e for e in parse(text, REGISTRY).envelopes if e.tag == "chat-send"]
+    bound = None
+    if (
+        bound_room is not None
+        and settings.chat_link_owner_rooms
+        and session.spec.questions != "links"
+        and any(e.body and e.attrs.get("room") is None for e in sends)
+    ):
+        bound = await bound_room()
+    return {e.index: code for e in sends if (code := _refusal(settings, session, e, bound))}
 
 
 async def assistant_link_refusals(
@@ -196,6 +218,7 @@ async def assistant_link_refusals(
     session_id: uuid.UUID,
     agent_id: uuid.UUID,
     data: dict[str, Any],
+    chat_http: httpx.AsyncClient | None = None,
 ) -> dict[int, str]:
     """`link_refusals` of a fresh `assistant_text` event of a leading agent, read before the
     event's transaction on a short connection of its own."""
@@ -210,7 +233,14 @@ async def assistant_link_refusals(
             return {}
         if not await leadership.leads(conn, session_id, agent_id, alone=session.spec.alone):
             return {}
-    return link_refusals(settings, session, text)
+    if chat_http is None:
+        return await link_refusals(settings, session, text)
+    return await link_refusals(
+        settings,
+        session,
+        text,
+        lambda: chat_core.bound_room(pool, chat_http, settings, session, agent_id),
+    )
 
 
 def _link_checked(r: Row, tag: str, refused: dict[int, str]) -> Row:

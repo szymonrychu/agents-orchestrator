@@ -4,8 +4,8 @@ messages it answered or that need no answer; whatever is not marked carries over
 from __future__ import annotations
 
 import pytest
-from factories import insert_message
-from test_agent_session_messaging import _app, _exec, _rows, _send, alone, hive
+from factories import exec_sql, insert_message
+from test_agent_session_messaging import _app, _rows, _send, alone, hive
 from test_api_agent import client_for, headers
 
 pytestmark = pytest.mark.critical
@@ -53,7 +53,7 @@ async def test_send_ignores_foreign_notice_and_repeat_ids(pool, dsn):
     notice = await incoming(pool, mine, peer, notice="handover")
     plain = await incoming(pool, mine, peer)
     done = await incoming(pool, mine, peer)
-    await _exec(pool, "UPDATE messages SET handled_at = now() WHERE id = %s", (done,))
+    await exec_sql(pool, "UPDATE messages SET handled_at = now() WHERE id = %s", (done,))
     own = await insert_message(pool, mine.id)  # not a session message: no sender
     ids = [foreign, notice, done, own["id"], 999999]
     r = await _send(_app(pool, dsn), mine, peer.slug, handled=ids)

@@ -14,6 +14,12 @@ _counter = itertools.count(1)
 _UNSET: Any = object()
 
 
+async def exec_sql(pool, query: str, params: tuple = ()) -> None:
+    """Run one statement on a pooled connection (shared by the DB tests)."""
+    async with pool.connection() as conn:
+        await conn.execute(query, params)
+
+
 async def _one(pool, query: str, params: tuple) -> dict[str, Any]:
     async with pool.connection() as conn:
         cur = await conn.execute(query, params)

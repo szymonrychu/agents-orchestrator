@@ -15,8 +15,8 @@ The upstream status and JSON body come back unchanged, except that the `occupier
 409 `room_bound` never reaches the agent, and `POST /messages` answered 409 `room_bound` with an
 occupier is relayed through the occupier's session (`chat_relay`, 202 `relayed`). A `POST
 /messages` into the owner DM (a `chat_link_owner_rooms` room, or no room from a `questions: links`
-session) that is not only lab page links plus at most one short neutral sentence is answered 422
-`links_only` before it is forwarded (S-252); a connection
+session or a session bound to an owner room) that is not only lab page links plus at most one
+short neutral sentence is answered 422 `links_only` before it is forwarded (S-252). A connection
 error, a timeout or a non-JSON answer is 503 `chat_unavailable`.
 The room notes routes (`/notes`, `/notes/sections/{section}`) are relayed the same way;
 the upstream resolves the room from the caller's session binding, so no route takes a room.
@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from typing import Annotated, Any
 from urllib.parse import quote
 
@@ -128,9 +129,12 @@ def _json_body(model: type[BaseModel]) -> dict[str, Any]:
     return {"requestBody": {"required": True, "content": schema}}
 
 
-def _guard_owner_dm(settings: Settings, own: Session, body: bytes) -> None:
+async def _guard_owner_dm(
+    request: Request, pool: Pool, settings: Settings, own: Session, agent_id: uuid.UUID, body: bytes
+) -> None:
     """422 `links_only` for a message into the owner DM that is not links only (S-252). A body
-    that is not a JSON object with a string `text` is left to the upstream to refuse."""
+    that is not a JSON object with a string `text` is left to the upstream to refuse. An omitted
+    room is the session's bound room, looked up upstream only when it can matter."""
     try:
         data = json.loads(body)
     except ValueError:
@@ -138,7 +142,11 @@ def _guard_owner_dm(settings: Settings, own: Session, body: bytes) -> None:
     if not isinstance(data, dict) or not isinstance(data.get("text"), str):
         return
     room = data.get("room") if isinstance(data.get("room"), str) else None
-    owner = chat_links.owner_dm(settings, room, own.spec.questions)
+    bound = None
+    if room is None and own.spec.questions != "links" and settings.chat_link_owner_rooms:
+        http = forward_core.client(request.app, STATE_ATTR)
+        bound = await chat_core.bound_room(pool, http, settings, own, agent_id)
+    owner = chat_links.owner_dm(settings, room, own.spec.questions, bound)
     if chat_links.links_only_refused(settings, owner, data["text"]):
         raise ApiError(422, chat_links.LINKS_ONLY, chat_links.LINKS_ONLY_TEXT)
 
@@ -168,7 +176,7 @@ async def _relay(
         raise ApiError(503, "chat_unconfigured", "no chat upstream is configured")
     body = await forward_core.capped_body(request) if method in ("POST", "PUT") else None
     if owner_guard and body is not None:
-        _guard_owner_dm(settings, own, body)
+        await _guard_owner_dm(request, pool, settings, own, agent.id, body)
     status, content = await chat_core.relay_call(
         pool,
         forward_core.client(request.app, STATE_ATTR),
@@ -213,7 +221,10 @@ async def rooms(request: Request, agent: Caller, pool: Pool, settings: Cfg) -> R
         },
         422: {
             "description": "links_only: a message into the owner DM holds more than lab page"
-            " links and one short neutral sentence (S-252), or an upstream validation error"
+            " links and one short neutral sentence (S-252), or an upstream validation error",
+            "content": {
+                "application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}
+            },
         },
     },
     openapi_extra=_json_body(ChatMessageIn),

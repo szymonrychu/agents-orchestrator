@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import psycopg
 import pytest
-from factories import attach_preset
+from factories import attach_preset, exec_sql
 from fastapi.exceptions import RequestValidationError
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -82,11 +82,6 @@ async def _preset_row(pool, preset_id) -> dict:
     async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
         await cur.execute("SELECT * FROM presets WHERE id = %s", (preset_id,))
         return await cur.fetchone()
-
-
-async def _exec(pool, query: str, params: tuple = ()) -> None:
-    async with pool.connection() as conn:
-        await conn.execute(query, params)
 
 
 async def _patch(
@@ -552,7 +547,7 @@ async def test_race_grant_turned_on_refuses_foreign_edit(pool, settings, boss, m
     target, _, _ = await _managed(pool, settings, "svc-race-grant", {})
 
     async def grant():
-        await _exec(
+        await exec_sql(
             pool,
             "UPDATE sessions SET spec = spec || '{\"kube_cluster_access\": true}'::jsonb "
             "WHERE id = %s",
@@ -578,7 +573,7 @@ async def test_race_manageable_turned_off_404(pool, settings, boss, monkeypatch)
     target, preset_id, _ = await _managed(pool, settings, "svc-race-hidden", {})
 
     async def hide():
-        await _exec(
+        await exec_sql(
             pool, "UPDATE presets SET superleader_manageable = false WHERE id = %s", (preset_id,)
         )
 
@@ -590,7 +585,7 @@ async def test_race_preset_deleted_404(pool, settings, boss, monkeypatch):
     target, preset_id, _ = await _managed(pool, settings, "svc-race-gone", {})
 
     async def drop():
-        await _exec(pool, "DELETE FROM presets WHERE id = %s", (preset_id,))
+        await exec_sql(pool, "DELETE FROM presets WHERE id = %s", (preset_id,))
 
     _between_read_and_write(monkeypatch, drop)
     await _refused_after_change(pool, settings, target, boss, {"peers": False}, 404, "not_found")
@@ -604,7 +599,7 @@ async def test_race_leadership_moved_403(pool, settings, monkeypatch):
     other = next(a.id for a in members if a.id != me.leader_id)
 
     async def hand_over():
-        await _exec(
+        await exec_sql(
             pool, "UPDATE session_leaders SET agent_id = %s WHERE session_id = %s", (other, me.id)
         )
 
@@ -617,7 +612,7 @@ async def test_race_session_deleting_409(pool, settings, monkeypatch):
     await _seed(pool, settings, me, {})
 
     async def delete():
-        await _exec(pool, "UPDATE sessions SET desired = 'deleting' WHERE id = %s", (me.id,))
+        await exec_sql(pool, "UPDATE sessions SET desired = 'deleting' WHERE id = %s", (me.id,))
 
     _between_read_and_write(monkeypatch, delete)
     await _refused_after_change(pool, settings, me, me, {"peers": False}, 409, "session_deleting")
@@ -648,7 +643,7 @@ async def test_race_session_messaging_turned_off_applies_leader_rules(pool, sett
     await _seed(pool, settings, me, LIMITS)
 
     async def demote():
-        await _exec(
+        await exec_sql(
             pool,
             "UPDATE sessions SET spec = spec || '{\"session_messaging\": false}'::jsonb"
             " WHERE id = %s",
@@ -679,7 +674,7 @@ async def test_race_session_messaging_turned_off_refuses_self_promotion(
     await _seed(pool, settings, me, {})
 
     async def demote():
-        await _exec(
+        await exec_sql(
             pool,
             "UPDATE sessions SET spec = spec || '{\"session_messaging\": false}'::jsonb"
             " WHERE id = %s",

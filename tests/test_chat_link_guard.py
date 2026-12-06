@@ -11,11 +11,11 @@ import json
 from typing import Any
 
 import pytest
-from factories import insert_agent, insert_session
-from test_agent_session_messaging import _exec, alone
+from factories import exec_sql, insert_agent, insert_session
+from test_agent_session_messaging import alone
 from test_api_agent import IP0, client_for, headers, make_settings, set_ip
 from test_api_sessions import assert_error
-from test_chat_relay import ROOM, Rig, _pair
+from test_chat_relay import ROOM, Rig
 from test_envelope_stop import URL, payload, texts
 
 from agents_orchestrator.api.app import create_app
@@ -281,12 +281,21 @@ async def test_http_send_to_the_owner_dm_is_guarded(pool, dsn, room, text, statu
 async def test_http_send_of_a_links_session_to_its_bound_room_is_guarded(pool, dsn):
     rig = Rig(pool, dsn, **GUARDED)
     sender = await alone(pool, "sender-x")
-    await _exec(pool, 'UPDATE sessions SET spec = spec || \'{"questions": "links"}\'')
+    await exec_sql(pool, 'UPDATE sessions SET spec = spec || \'{"questions": "links"}\'')
     async with client_for(rig.app, sender.leader_ip) as http:
         r = await http.post(
             "/agent/v1/chat/messages", json={"text": PROSE}, headers=headers(sender.id)
         )
     assert_error(r, 422, "links_only")
+
+
+async def test_http_send_without_room_of_a_session_bound_to_the_owner_dm_is_guarded(pool, dsn):
+    rig = Rig(pool, dsn, **GUARDED)
+    rig.fake.rooms = [{**rig.fake.rooms[0], "room_id": OWNER, "bound": True}]
+    sender = await alone(pool, "sender-x")
+    r = await rig.post(sender, text=PROSE, room=None)
+    assert_error(r, 422, "links_only")
+    assert [c.method for c in rig.fake.calls] == ["GET"]
 
 
 @pytest.mark.parametrize(
@@ -297,9 +306,11 @@ async def test_occupier_relay_into_a_links_session_room_is_guarded(
     pool, dsn, occupier, text, status
 ):
     rig = Rig(pool, dsn, **GUARDED)
-    cron, occ = await _pair(rig)
+    cron, occ = await rig.pair()
     spec = json.dumps({"questions": occupier})
-    await _exec(pool, "UPDATE sessions SET spec = spec || %s::jsonb WHERE id = %s", (spec, occ.id))
+    await exec_sql(
+        pool, "UPDATE sessions SET spec = spec || %s::jsonb WHERE id = %s", (spec, occ.id)
+    )
     r = await rig.post(cron, text=text)
     assert r.status_code == status, r.text
     if status == 422:

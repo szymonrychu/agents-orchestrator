@@ -148,7 +148,9 @@ async def relay(
         occupier = await sessions_repo.get(conn, occupier_id)
         if occupier is None:
             return _plain(409, refusal)
-        owner = room in settings.chat_link_owner_rooms or occupier.spec.questions == "links"
+        # `room` is always set here and is the occupier's bound room, so it goes in as the
+        # bound room of an omitted one: an owner room, or any room of a `links` occupier
+        owner = chat_links.owner_dm(settings, None, occupier.spec.questions, room)
         if chat_links.links_only_refused(settings, owner, text):
             raise ApiError(422, chat_links.LINKS_ONLY, chat_links.LINKS_ONLY_TEXT)
         if occupier.desired == "deleting":

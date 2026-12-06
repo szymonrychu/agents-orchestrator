@@ -8,9 +8,9 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from factories import insert_session, set_agent_status
+from factories import exec_sql, insert_session, set_agent_status
 from psycopg.rows import dict_row
-from test_agent_session_messaging import Sess, _app, _delivered, _exec, _rows, hive
+from test_agent_session_messaging import Sess, _app, _delivered, _rows, hive
 from test_api_agent import client_for, headers
 from test_api_sessions import assert_error
 from test_queue_leader_routing import _agent, _changed
@@ -25,7 +25,7 @@ PATH = "/agent/v1/project/messages"
 
 async def _room(pool) -> dict[str, Sess]:
     """Project `a` with hives A, B, C and the superleader S; project `b` with hive D."""
-    await _exec(pool, "INSERT INTO projects (slug, name) VALUES ('a', 'A'), ('b', 'B')")
+    await exec_sql(pool, "INSERT INTO projects (slug, name) VALUES ('a', 'A'), ('b', 'B')")
     return {
         "A": await hive(pool, "a-alpha", project="a"),
         "B": await hive(pool, "a-bravo", project="a"),
@@ -167,7 +167,7 @@ async def test_archived_project(pool, dsn):
     r = await _room(pool)
     app = _app(pool, dsn)
     assert (await _post(app, r["A"], "before")).status_code == 202
-    await _exec(pool, "UPDATE projects SET archived_at = now() WHERE slug = 'a'")
+    await exec_sql(pool, "UPDATE projects SET archived_at = now() WHERE slug = 'a'")
     assert_error(await _post(app, r["A"]), 409, "project_archived")
     resp = await _read(app, r["A"])
     assert resp.status_code == 200, resp.text
@@ -246,7 +246,7 @@ async def test_fanout_skips_deleting_and_full_queue(pool, dsn, monkeypatch):
     app = _app(pool, dsn, session_message_queued_max=1)
     full = await _rows(pool)
     assert full == []
-    await _exec(
+    await exec_sql(
         pool,
         "INSERT INTO messages (session_id, text, sender_session_id, sender_slug, hop)"
         " VALUES (%s, 'waiting', %s, %s, 1)",
@@ -280,7 +280,7 @@ async def test_handled_marks_incoming(pool, dsn):
     first = await _post(app, r["A"], to=[r["B"].slug])
     assert first.status_code == 202, first.text
     [row] = await _rows(pool, "session_id = %s", (r["B"].id,))
-    await _exec(pool, "UPDATE messages SET status = 'sent' WHERE id = %s", (row["id"],))
+    await exec_sql(pool, "UPDATE messages SET status = 'sent' WHERE id = %s", (row["id"],))
     resp = await _post(app, r["B"], "on it", handled=[row["id"]], reply_to=first.json()["post_id"])
     assert resp.status_code == 202, resp.text
     assert resp.json()["handled"] == [row["id"]]
@@ -385,7 +385,7 @@ async def test_post_row_is_untargeted(pool, dsn):
 async def test_post_held_during_handover_and_claimed_by_successor(pool, dsn):
     """A recipient hive with a leader change whose handover notice is not queued yet holds the
     fan-out row; once the notice epoch is recorded the successor claims it."""
-    await _exec(pool, "INSERT INTO projects (slug, name) VALUES ('a', 'A')")
+    await exec_sql(pool, "INSERT INTO projects (slug, name) VALUES ('a', 'A')")
     sender = await hive(pool, "a-alpha", project="a")
     target = await insert_session(
         pool, slug="a-bravo", spec={"replicas": 2, "max_replicas": 2}, project="a"
@@ -400,7 +400,7 @@ async def test_post_held_during_handover_and_claimed_by_successor(pool, dsn):
     [row] = await _rows(pool, "project_post_id IS NOT NULL")
     async with pool.connection() as conn:
         assert await q.claim_and_pick(conn) is None
-    await _exec(
+    await exec_sql(
         pool, "UPDATE sessions SET handover_notice_epoch = 2 WHERE id = %s", (target["id"],)
     )
     async with pool.connection() as conn:

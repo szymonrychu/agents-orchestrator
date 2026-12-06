@@ -18808,6 +18808,13 @@
             "description": "payload_too_large: a POST or PUT body exceeds 256 KiB"
           },
           "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
             "description": "links_only: a message into the owner DM holds more than lab page links and one short neutral sentence (S-252), or an upstream validation error"
           },
           "503": {

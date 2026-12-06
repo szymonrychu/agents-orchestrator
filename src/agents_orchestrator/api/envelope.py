@@ -28,6 +28,8 @@ from agents_common.envelope import parse
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
+from agents_orchestrator.api import chat, chat_core
+from agents_orchestrator.api import forward as forward_core
 from agents_orchestrator.api.agent import Caller
 from agents_orchestrator.api.sessions import Pool
 from agents_orchestrator.db import envelope_outbox, leadership
@@ -84,7 +86,7 @@ _TAG = re.compile(r"<([a-z]+-[a-z]+)")
 
 
 async def _link_refusals(
-    pool: Pool, settings: Settings, agent: Caller, body: dict[str, Any]
+    request: Request, pool: Pool, settings: Settings, agent: Caller, body: dict[str, Any]
 ) -> dict[tuple[str, int], str]:
     """(message id, index) to error code of each `<chat-send>` of the leader the chat link guard
     refuses, read before the Stop takes its connection. A later Stop reads them too: a refused
@@ -98,9 +100,15 @@ async def _link_refusals(
             return {}
         if not await leadership.leads(conn, agent.session_id, agent.id, alone=session.spec.alone):
             return {}
+    http = forward_core.client(request.app, chat.STATE_ATTR)
     out: dict[tuple[str, int], str] = {}
     for message_id, text in blocks:
-        refused = link_refusals(settings, session, text)
+        refused = await link_refusals(
+            settings,
+            session,
+            text,
+            lambda: chat_core.bound_room(pool, http, settings, session, agent.id),
+        )
         out.update(((message_id, i), code) for i, code in refused.items())
     return out
 
@@ -330,6 +338,6 @@ async def stop(request: Request, agent: Caller, pool: Pool) -> StopOut:
     settings: Settings = request.app.state.settings
     links: dict[tuple[str, int], str] = {}
     if link_guard_on(settings):
-        links = await _link_refusals(pool, settings, agent, body)
+        links = await _link_refusals(request, pool, settings, agent, body)
     async with pool.connection() as conn:
         return await decide(conn, agent.session_id, agent.id, body, links)
