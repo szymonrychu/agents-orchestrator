@@ -108,6 +108,7 @@ from agents_orchestrator import (
     handoff_profile,
     handoff_quality,
     handoff_texts,
+    handover_transcript,
     pressure_levels,
     taskboard_client,
 )
@@ -1595,6 +1596,62 @@ async def _act_on_hold(conn: psycopg.AsyncConnection, row: handoffs.Handoff, hol
         await handoffs.set_stuck_hold(conn, row.id, hold)
 
 
+_HANDOVER_NOTICE = (
+    "SELECT m.id, m.status, s.handover_notice_epoch, l.epoch FROM sessions s"
+    " LEFT JOIN session_leaders l ON l.session_id = s.id"
+    " LEFT JOIN LATERAL (SELECT id, status FROM messages WHERE target_agent_id = %(to)s"
+    "  AND notice = %(notice)s AND created_at >= %(since)s ORDER BY id DESC LIMIT 1) m ON true"
+    " WHERE s.id = %(session)s"
+)
+
+
+async def _check_successor(
+    conn: psycopg.AsyncConnection, row: handoffs.Handoff, phase: str, policy: leadership.PassPolicy
+) -> None:
+    """T-1118, once per submit after `handoff_successor_check_seconds`: re-drive a handover
+    that stalled. Never enqueues a second handover notice: a failed one is retried in place."""
+    if phase == "submitted":
+        waiting_on = (row.inflight or {}).get("waiting_on")
+        if waiting_on:
+            text = handoff_texts.waiting_on_text().replace("{waiting_on}", ", ".join(waiting_on))
+            # a plain message: the delivery gate cancels a `handoff_nudge` once the row submitted
+            await queue.enqueue_message(conn, row.session_id, text, row.agent_id)
+        else:
+            await notify(conn, leadership.CHANNEL, {"session_id": str(row.session_id)})
+    elif phase == "moving":
+        hold = await _hold(conn, row, policy)
+        if hold is not None:
+            await _act_on_hold(conn, row, hold)
+    elif phase in ("discussing", "done") and row.successor_agent_id is not None:
+        got = await _one(
+            conn,
+            _HANDOVER_NOTICE,
+            {
+                "to": row.successor_agent_id,
+                "notice": handover_transcript.NOTICE_HANDOVER,
+                "since": row.discuss_since or row.submitted_at,
+                "session": row.session_id,
+            },
+        )
+        if got is None:
+            return
+        if got["status"] == "failed":
+            await queue.retry_message(conn, got["id"])
+            log.info("handoff %s: failed handover notice %s re-queued", row.id, got["id"])
+        elif got["id"] is None and (got["handover_notice_epoch"] or 0) < (got["epoch"] or 0):
+            # the api sweeper polls every AUTOCLOSE_POLL_SECONDS and has no channel to wake
+            log.warning("handoff %s: handover notice to the successor still pending", row.id)
+
+
+async def _check_successors(
+    conn: psycopg.AsyncConnection, settings: Settings, policy: leadership.PassPolicy
+) -> None:
+    for row in await handoffs.successor_check_rows(conn, settings.handoff_successor_check_seconds):
+        phase = await handoffs.mark_successor_checked(conn, row.id)
+        if phase is not None:
+            await _check_successor(conn, row, phase, policy)
+
+
 async def watchdog(
     conn: psycopg.AsyncConnection,
     settings: Settings,
@@ -1619,6 +1676,7 @@ async def watchdog(
     pending = []
     policy = leadership.PassPolicy.from_settings(settings)
     async with conn.transaction():
+        await _check_successors(conn, settings, policy)
         for row in await handoffs.stuck_rows(conn, settings.handoff_stuck_seconds):
             session = await sessions_repo.get(conn, row.session_id)
             if session is None:

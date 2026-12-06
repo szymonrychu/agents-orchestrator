@@ -270,6 +270,9 @@ class Settings(BaseSettings):
     #: An open handoff row without progress for this long is reported once to the log and to the
     #: user's taskboard (`handoff.watchdog`); nothing is cleared or moved because of it.
     handoff_stuck_seconds: int = Field(default=1800, ge=60, le=86400)
+    #: An accepted handoff is checked once this long after its submit (`handoff.watchdog`): a
+    #: stuck submit or move is re-driven, a failed handover notice to the successor re-queued.
+    handoff_successor_check_seconds: int = Field(default=900, ge=60, le=86400)
     #: The inbound chat messages (newest) a chat successor's package lists, those since the
     #: agents' last chat post.
     handoff_room_tail: int = Field(default=10, ge=0, le=100)

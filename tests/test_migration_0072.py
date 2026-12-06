@@ -40,7 +40,7 @@ def test_migration_0072_strips_openwebui(empty_dsn, tmp_path, table):
                 f"INSERT INTO {table} (id, {col}, spec) VALUES (gen_random_uuid(), 'x', %s)",
                 (Jsonb(STORED),),
             )
-    assert run_migrations(empty_dsn) == ["0072", "0073"]
+    assert run_migrations(empty_dsn) == ["0072", "0073", "0074"]
     with psycopg.connect(empty_dsn, autocommit=True) as c:
         if table == "proposals":
             base = c.execute("SELECT base FROM change_proposal_revisions").fetchone()[0]
