@@ -3094,6 +3094,11 @@
             ],
             "title": "Deliver To"
           },
+          "fresh_start": {
+            "default": false,
+            "title": "Fresh Start",
+            "type": "boolean"
+          },
           "interval_seconds": {
             "anyOf": [
               {
@@ -3260,6 +3265,10 @@
             "title": "Fire Count",
             "type": "integer"
           },
+          "fresh_start": {
+            "title": "Fresh Start",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -3406,6 +3415,7 @@
           "remaining_count",
           "by_user",
           "once",
+          "fresh_start",
           "fire_count",
           "last_fired_at",
           "created_at"
@@ -19712,7 +19722,7 @@
         ]
       },
       "post": {
-        "description": "A prompt queued into the caller's own session (a superleader's may name another with\n`deliver_to`; notice `hook`, regular lane) when the event happens.\nAt most `hooks.MAX_PER_SESSION` per session; hooks die with the session.",
+        "description": "A prompt queued into the caller's own session (a superleader's may name another with\n`deliver_to`; notice `hook`, regular lane) when the event happens.\nAt most `hooks.MAX_PER_SESSION` per session; hooks die with the session, except a\n`fresh_start` one (S-271): fired after the caller is gone, it starts a new session from the\ncaller's preset and project and moves there. 422 for a fresh_start hook of a session without\na preset or on its own stop.",
         "operationId": "hook_create_agent_v1_hooks_post",
         "parameters": [
           {

@@ -524,7 +524,7 @@ async def test_sweep_passes_grace(monkeypatch, pool):
     monkeypatch.setattr(autoclose, "AUTOCLOSE_POLL_SECONDS", 0.05)
     seen: list[int] = []
 
-    async def fake_discard_idle(conn, close_grace_seconds):
+    async def fake_discard_idle(conn, close_grace_seconds, start=None):
         seen.append(close_grace_seconds)
         return []
 

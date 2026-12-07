@@ -32,11 +32,13 @@ async def sweep(
     settings: Settings,
     usage: UsageSource | None = None,
     wake: Subscription | None = None,
+    start: hooks.Start | None = None,
 ) -> None:
     """`sweep_once` every poll until cancelled; a NOTIFY on `wake` runs the next one at once
-    (a dropped subscription leaves the poll alone)."""
+    (a dropped subscription leaves the poll alone). `start` starts the sessions fresh_start
+    hooks of gone owners move into (S-271)."""
     while True:
-        await sweep_once(pool, settings, usage)
+        await sweep_once(pool, settings, usage, start=start)
         if wake is None:
             await asyncio.sleep(AUTOCLOSE_POLL_SECONDS)
             continue
@@ -53,6 +55,7 @@ async def sweep_once(
     usage: UsageSource | None,
     *,
     taskboard_transport: httpx.AsyncBaseTransport | None = None,
+    start: hooks.Start | None = None,
 ) -> None:
     """One poll, in order: deliver handover notices to new leaders, ask sessions past their
     lifetime to close, release inactivity closes an inbound message or an update answered, ask
@@ -107,7 +110,7 @@ async def sweep_once(
         ("interrupt_parked", sessions.interrupt_parked),
         ("notify_parked", lambda conn: _notify_parked(conn, settings)),
         ("usage", lambda conn: _usage(conn, settings, windows)),
-        ("fire_hooks", lambda conn: _fire_hooks(conn, windows)),
+        ("fire_hooks", lambda conn: _fire_hooks(conn, windows, start)),
         ("usage_reassert", usage_limits.reassert_closes),
         (
             "usage_deadlines",
@@ -115,7 +118,10 @@ async def sweep_once(
                 conn, settings.usage_hard_handoff_seconds, settings.usage_hard_ack_timeout_seconds
             ),
         ),
-        ("discard_idle", lambda conn: sessions.discard_idle(conn, settings.close_grace_seconds)),
+        (
+            "discard_idle",
+            lambda conn: sessions.discard_idle(conn, settings.close_grace_seconds, start),
+        ),
     ]
     for name, step in steps:
         try:
@@ -153,10 +159,12 @@ async def _usage(
     )
 
 
-async def _fire_hooks(conn: AsyncConnection, windows: dict[str, UsageWindow] | None) -> None:
+async def _fire_hooks(
+    conn: AsyncConnection, windows: dict[str, UsageWindow] | None, start: hooks.Start | None
+) -> None:
     """Fire the due time hooks and the usage hooks the pass's windows trigger (S-215)."""
-    await hooks.fire_due(conn)
-    await hooks.fire_usage(conn, windows)
+    await hooks.fire_due(conn, start)
+    await hooks.fire_usage(conn, windows, start)
 
 
 async def _post_usage_notices(

@@ -1047,6 +1047,8 @@ class HookIn(BaseModel):
     #: spec_updated: fire only on the user's edits
     by_user: bool = True
     once: bool = False
+    #: outlive the caller: fired after it is gone, start a new session from its preset (S-271)
+    fresh_start: bool = False
 
 
 class HookOut(BaseModel):
@@ -1066,6 +1068,7 @@ class HookOut(BaseModel):
     remaining_count: int | None
     by_user: bool
     once: bool
+    fresh_start: bool
     fire_count: int
     last_fired_at: datetime | None
     created_at: datetime
@@ -1093,6 +1096,7 @@ def _hook_out(h: hooks.Hook) -> HookOut:
         remaining_count=h.remaining_count,
         by_user=h.by_user,
         once=h.once,
+        fresh_start=h.fresh_start,
         fire_count=h.fire_count,
         last_fired_at=h.last_fired_at,
         created_at=h.created_at,
@@ -1154,13 +1158,20 @@ async def _hook_project(
 async def hook_create(body: HookIn, agent: Caller, pool: Pool) -> HookOut:
     """A prompt queued into the caller's own session (a superleader's may name another with
     `deliver_to`; notice `hook`, regular lane) when the event happens.
-    At most `hooks.MAX_PER_SESSION` per session; hooks die with the session."""
-    given = body.model_fields_set - {"kind", "prompt", "deliver_to"}
+    At most `hooks.MAX_PER_SESSION` per session; hooks die with the session, except a
+    `fresh_start` one (S-271): fired after the caller is gone, it starts a new session from the
+    caller's preset and project and moves there. 422 for a fresh_start hook of a session without
+    a preset or on its own stop."""
+    given = body.model_fields_set - {"kind", "prompt", "deliver_to", "fresh_start"}
     if problem := hooks.field_problem(body.kind, given):
         raise _invalid_hook(problem)
     next_fire_at = _next_fire(body, datetime.now(UTC))
     async with pool.connection() as conn:
         session = await _session(conn, agent)
+        if body.fresh_start and session.preset_id is None:
+            raise _invalid_hook("fresh_start needs a session started from a preset")
+        if body.fresh_start and body.kind == "session_stopped" and body.session == session.slug:
+            raise _invalid_hook("a fresh_start hook cannot watch its own session stop")
         target = (
             await _hook_target(conn, agent, session, body.session)
             if body.kind == "session_stopped" and body.session
@@ -1188,6 +1199,7 @@ async def hook_create(body: HookIn, agent: Caller, pool: Pool) -> HookOut:
             remaining_count=body.count,
             by_user=body.by_user,
             once=body.once,
+            fresh_start=body.fresh_start,
         )
         try:
             return _hook_out(await hooks.create(conn, session.id, new))

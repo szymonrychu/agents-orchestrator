@@ -4,19 +4,22 @@ the session_stopped fan-out at both close sites."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from factories import two_project_fixture
+from factories import attach_preset, two_project_fixture
 from psycopg.rows import dict_row
 from test_api_agent import AGENT_PORT, KEY, headers
 from test_api_sessions import assert_error
 from test_usage_sweep import FakeUsage, weekly
 
 from agents_orchestrator.api import autoclose, service_auth
+from agents_orchestrator.api import sessions as sessions_api
 from agents_orchestrator.api.app import create_app
+from agents_orchestrator.db import hooks
 from agents_orchestrator.db import sessions as sessions_repo
 from agents_orchestrator.settings import Settings
 
@@ -396,3 +399,87 @@ async def test_deliver_to_hook_dies_with_the_recipient(api, seats, pool):
     async with pool.connection() as conn:
         await conn.execute("DELETE FROM sessions WHERE id = %s", (seats["B1"].id,))
     assert (await api.list(seats["S"])).json() == {"hooks": []}
+
+
+async def _fresh_every_hook(api, pool, seats) -> tuple[int, object]:
+    """A due fresh_start `every` hook of A2 (given a preset), then A2 purged: (hook id, preset)."""
+    preset = await attach_preset(pool, seats["A2"].id)
+    r = await api.create(
+        seats["A2"], kind="every", interval_seconds=60, fresh_start=True, prompt="resume"
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["fresh_start"] is True
+    hook_id = int(r.json()["id"].removeprefix("H-"))
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE session_hooks SET next_fire_at = now() - interval '1 second' WHERE id = %s",
+            (hook_id,),
+        )
+        await sessions_repo.purge(conn, seats["A2"].id)
+    return hook_id, preset
+
+
+async def _woken(pool) -> list[dict]:
+    """The sessions fresh_start hooks of A2 (`two-a2`) started."""
+    async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute("SELECT * FROM sessions WHERE slug LIKE 'two-a2-w%'")
+        return list(await cur.fetchall())
+
+
+async def _hook_owner(pool, hook_id: int):
+    async with pool.connection() as conn:
+        cur = await conn.execute("SELECT session_id FROM session_hooks WHERE id = %s", (hook_id,))
+        return (await cur.fetchone())[0]
+
+
+async def test_fresh_start_hook_of_a_purged_owner_starts_a_session_with_the_prompt(
+    api, seats, pool, dsn
+):
+    hook_id, preset = await _fresh_every_hook(api, pool, seats)
+    await autoclose.sweep_once(pool, _settings(dsn), None, start=sessions_api.hook_starter(api.app))
+    (woken,) = await _woken(pool)
+    assert woken["slug"] == f"two-a2-w{hook_id}"
+    assert (woken["preset_id"], woken["project"], woken["desired"]) == (preset, "a", "active")
+    assert await api.notices(woken["id"]) == [f"Hook H-{hook_id} fired (every: every 60s): resume"]
+    assert await _hook_owner(pool, hook_id) == woken["id"]
+
+
+async def test_concurrent_fires_of_a_fresh_start_hook_start_one_session(api, seats, pool):
+    hook_id, _ = await _fresh_every_hook(api, pool, seats)
+    start = sessions_api.hook_starter(api.app)
+
+    async def fire() -> int:
+        async with pool.connection() as conn:
+            return await hooks.fire_due(conn, start)
+
+    assert sorted(await asyncio.gather(fire(), fire())) == [0, 1]
+    (woken,) = await _woken(pool)
+    assert len(await api.notices(woken["id"])) == 1
+    assert await _hook_owner(pool, hook_id) == woken["id"]
+
+
+async def test_fresh_start_event_hook_of_a_closing_owner_starts_a_session(api, seats, pool):
+    await attach_preset(pool, seats["A2"].id)
+    r = await api.create(seats["A2"], kind="spec_created", fresh_start=True, prompt="triage")
+    hook_id = int(r.json()["id"].removeprefix("H-"))
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE sessions SET desired = 'deleting' WHERE id = %s", (seats["A2"].id,)
+        )
+    r = await api.event(
+        {"kind": "spec_created", "project": "a", "spec": "S-9", "actor_kind": "user"}
+    )
+    assert r.json() == {"fired": 1}, r.text
+    (woken,) = await _woken(pool)
+    assert await api.notices(woken["id"]) == [
+        f"Hook H-{hook_id} fired (spec_created: S-9, project a, by user): triage"
+    ]
+    assert await api.notices(seats["A2"].id) == []
+
+
+async def test_fresh_start_refusals_are_422(api, seats, pool):
+    await attach_preset(pool, seats["A2"].id)
+    r = await api.create(seats["A2"], kind="session_stopped", session="two-a2", fresh_start=True)
+    assert_error(r, 422, "invalid_request")
+    r = await api.create(seats["B1"], kind="at", at=_soon(hours=1), fresh_start=True)
+    assert_error(r, 422, "invalid_request")

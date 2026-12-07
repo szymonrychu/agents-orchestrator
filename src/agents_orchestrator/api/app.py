@@ -124,6 +124,7 @@ def create_app(  # noqa: PLR0915
                 settings,
                 usage,
                 listener.subscribe([handover_transcript.SWEEP_CHANNEL]),
+                sessions.hook_starter(app),
             ),
             name="autoclose",
         )

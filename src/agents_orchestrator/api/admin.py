@@ -834,7 +834,7 @@ async def discard_session(
             done = await sessions_api.discard(
                 conn, target.id, settings, force=force, by=f"session {caller.slug}"
             )
-        await done.tell(conn)  # commits the flip first
+        await done.tell(conn, sessions_api.hook_starter(request.app))  # commits the flip first
         return ack.session_ack(done.view)
 
 
