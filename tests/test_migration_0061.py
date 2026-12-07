@@ -70,6 +70,7 @@ def test_0061_marks_volumes_with_backup_writes_after_the_last_save_dirty(empty_d
         "0074",
         "0075",
         "0076",
+        "0077",
     ]
     with psycopg.connect(empty_dsn) as c:
         got = dict(c.execute("SELECT name, backup_dirty_at IS NOT NULL FROM volumes"))
