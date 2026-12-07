@@ -544,11 +544,12 @@ async def create(  # noqa: C901, PLR0912
                     settings.usage_quota_default,
                     datetime.now(UTC),
                 )
-                await _queue_start_prompt(
-                    conn,
-                    session,
-                    started.render(session.spec.spec_start_prompt) if started else None,
+                spec_text = (
+                    await run_in_threadpool(started.render, session.spec.spec_start_prompt)
+                    if started
+                    else None
                 )
+                await _queue_start_prompt(conn, session, spec_text)
         except Exception:
             # the transaction has rolled back: no row names the pins, so free them now
             if pinned is not None and vault is not None:

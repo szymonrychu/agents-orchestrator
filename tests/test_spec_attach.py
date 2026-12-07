@@ -185,6 +185,7 @@ async def test_preset_with_an_invalid_spec_start_prompt_is_refused(pool, dsn):
             "/api/v1/presets", json={"name": "bad", "spec": {"spec_start_prompt": "{{ nope }}"}}
         )
     assert r.status_code == 422, r.text
+    assert r.json()["error"]["code"] == "invalid_request"
 
 
 async def test_the_global_spec_start_template_endpoint_is_gone(pool, dsn):
