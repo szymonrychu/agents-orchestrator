@@ -411,6 +411,10 @@ class Settings(BaseSettings):
     proposals_open_max: int = Field(default=20, ge=1)
     proposal_sweep_seconds: int = Field(default=60, ge=10)
 
+    # command grants (S-230): the lifetime of a superleader-confirmed allow grant and its cap
+    command_grant_default_ttl_seconds: int = Field(default=3600, ge=1)
+    command_grant_max_ttl_seconds: int = Field(default=86400, ge=1)
+
     chat_url: str = ""
     chat_token: str = Field(default="", repr=False)
 

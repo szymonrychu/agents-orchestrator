@@ -197,6 +197,40 @@ async def claimed_tasks(
         raise TaskboardUnavailable(type(exc).__name__) from None
 
 
+async def get_approval(
+    settings: Settings,
+    session_id: uuid.UUID,
+    slug: str,
+    projects: str,
+    approval_id: int,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> dict[str, Any] | None:
+    """The approval `approval_id` as the session sees it (an agent actor lists only the approvals
+    it asked, any status), None when it is not among them. Raises `TaskboardUnavailable` when the
+    list cannot be read."""
+    if not settings.taskboard_available:
+        raise TaskboardUnavailable("not configured")
+    url = settings.taskboard_url.rstrip("/") + UPSTREAM_PREFIX + "/approvals"
+    headers = _session_headers(settings, session_id, slug, projects)
+    params: dict[str, str | int] = {"status": "all", "limit": 200}
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS, transport=transport) as http:
+            while True:
+                response = await http.get(url, params=params, headers=headers)
+                if not response.is_success:
+                    raise TaskboardUnavailable(f"status {response.status_code}")
+                page = response.json()
+                for item in page["items"]:
+                    if item.get("id") == approval_id:
+                        return dict(item)
+                if not page.get("next_cursor"):
+                    return None
+                params["cursor"] = page["next_cursor"]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise TaskboardUnavailable(type(exc).__name__) from None
+
+
 async def add_comment(
     settings: Settings,
     session_id: uuid.UUID,
