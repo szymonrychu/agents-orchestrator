@@ -678,6 +678,7 @@ PRIVILEGED_WRITES = [
     ("webhook", "POST", "/endpoints/{id}/rotate"),
     ("schedule", "POST", "/schedules"),
     ("schedule", "PUT", "/schedules/{schedule_id}"),
+    ("schedule", "PATCH", "/schedules/{schedule_id}"),
     ("schedule", "POST", "/schedules/{schedule_id}/run"),
     ("connector", "PUT", "/rooms/{room_id}/settings"),
 ]
@@ -950,6 +951,7 @@ def _schedule_lookups(rig) -> list:
 CHAIN_ROUTES = [
     ("schedule", "POST", "/schedules"),
     ("schedule", "PUT", "/schedules/{schedule_id}"),
+    ("schedule", "PATCH", "/schedules/{schedule_id}"),
     ("webhook", "POST", "/endpoints"),
     ("webhook", "PATCH", "/endpoints/{id}"),
     ("webhook", "POST", "/endpoints/{id}/clone"),
@@ -1014,7 +1016,9 @@ async def test_chain_empty_or_absent_forwards_without_target_lookup(
     r = await rig.call(method, relay_url(service, template), json=body)
     assert r.status_code == _success(*route), r.text
     assert _sent(rig, *route)
-    stored = 1 if (service, method) == ("schedule", "PUT") else 0  # the stored preset lookup
+    stored = (
+        1 if (service, method) in {("schedule", "PUT"), ("schedule", "PATCH")} else 0
+    )  # the stored preset lookup
     assert len(_schedule_lookups(rig)) - before == stored
 
 

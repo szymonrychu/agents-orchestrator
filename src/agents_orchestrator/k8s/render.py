@@ -30,7 +30,12 @@ from agents_orchestrator.k8s.labels import (
     volume_pod_label,
     workspace_pvc,
 )
-from agents_orchestrator.k8s.on_start import READ_ONLY_TOOLS, render_on_start, start_role_tools
+from agents_orchestrator.k8s.on_start import (
+    READ_ONLY_TOOLS,
+    READ_OPS,
+    orchestrator_allow,
+    render_on_start,
+)
 from agents_orchestrator.pressure_levels import compact_pct
 from agents_orchestrator.settings import LEADER_IDLE_COMPACT_MAX, Settings
 from agents_orchestrator.spec import (
@@ -567,12 +572,14 @@ HIVE_DENY = ("SendMessage", "ListAgents")
 
 CHAT_ENVELOPE_PROMPT = (
     'You reach a chat room only with envelopes in your own text: <chat-send reply_to="m12">text'
-    '</chat-send> sends a message (room="..." names a room, files="a.png,b.pdf" attaches '
-    'files), <chat-react to="m12" key="..."/> reacts. Any text block of yours counts, '
+    '</chat-send> sends a message (room="!id:server" is a room id from orchestrator_chat_rooms, '
+    'omit it to post to your bound room; files="a.png,b.pdf" attaches files), '
+    '<chat-react to="m12" key="..."/> reacts. Any text block of yours counts, '
     "mid-turn included, never a subagent's; the tag must start a line, outside code fences. "
     "files= paths are relative to the session workdir, not the shell cwd, and the room must "
     "allow agent files. Everything else, including your final answer, is shown only in the web "
-    "UI. A failed envelope comes back as a notice frame; without one it was delivered. To stay "
+    "UI. A failed envelope comes back as a notice frame; without one it was delivered. Before a "
+    "status update, read your last own post in the room and send only what changed. To stay "
     "silent, write no envelope."
 )
 
@@ -626,15 +633,25 @@ ORCHESTRATOR_TOOL_GLOB = ORCHESTRATOR_TOOL_PREFIX + "*"
 
 def subagent_allowed_tools(spec: SessionSpec, settings: Settings) -> list[str]:
     """The read-only orchestrator tools a subagent may call (user decision m1223), as the
-    wrapper's exact tool names: `READ_ONLY_TOOLS` within the pod's role list at pod start (S-83
-    5.1: a hive pod starts as a member, a solo pod leads), so every pod gets its own reads and
-    never a write; a leadership change does not touch it until the pod restarts. Empty without
-    the orchestrator plugin (no agent API url) or on an image other than the default: the wrapper
-    config is strict and only the default image is known to take the key (wrapper 0.20.0)."""
+    wrapper's exact tool names: `READ_ONLY_TOOLS` within the session's member-plus-leader list
+    (T-721: a member-start hive pod gets the leader reads too, the routes keep their role checks),
+    never a write. Empty without the orchestrator plugin (no agent API url) or on an image other
+    than the default: the wrapper config is strict and only the default image is known to take the
+    key (wrapper 0.20.0)."""
     if not settings.agent_api_url or not runs_default_image(spec, settings):
         return []
-    allowed = set(start_role_tools(spec, mindmap=settings.mindmap_available))
+    allowed = set(orchestrator_allow(spec, mindmap=settings.mindmap_available))
     return [ORCHESTRATOR_TOOL_PREFIX + t for t in sorted(READ_ONLY_TOOLS & allowed)]
+
+
+def subagent_allowed_tool_args(spec: SessionSpec, settings: Settings) -> dict[str, Any]:
+    """The read ops of merged tools a subagent may call, as the wrapper's exact tool names: only
+    tools in the pod's orchestrator allow list (schedule is superleader-only). Empty when the pods
+    run another image or without the orchestrator plugin."""
+    if not subagent_allowed_tools(spec, settings):
+        return {}
+    allowed = set(orchestrator_allow(spec, mindmap=settings.mindmap_available))
+    return {ORCHESTRATOR_TOOL_PREFIX + t: args for t, args in READ_OPS.items() if t in allowed}
 
 
 def _ccw_config(session: Session, settings: Settings) -> dict[str, Any]:  # noqa: C901
@@ -665,6 +682,8 @@ def _ccw_config(session: Session, settings: Settings) -> dict[str, Any]:  # noqa
     claude["main_agent_only_tools"] = [ORCHESTRATOR_TOOL_GLOB]
     if subagent_tools := subagent_allowed_tools(spec, settings):
         claude["subagent_allowed_tools"] = subagent_tools
+    if tool_args := subagent_allowed_tool_args(spec, settings):
+        claude["subagent_allowed_tool_args"] = tool_args
     claude["permissions"] = {"deny": ["EnterPlanMode", "ExitPlanMode", "AskUserQuestion"]}
     if spec.hive:
         claude["permissions"]["deny"].extend(HIVE_DENY)

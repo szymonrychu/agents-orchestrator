@@ -73,7 +73,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "any-mcp-tatara-orchestrator", git = "https://github.com/szymonrychu/any-mcp-tatara-plugins?subdirectory=orchestration%2Forchestrator&rev=v0.73.0" },
-    { name = "claude-code-wrapper", git = "https://github.com/szymonrychu/claude-code-wrapper?rev=f6a824702206a95853d1e66c7c03d71355e329df" },
+    { name = "claude-code-wrapper", git = "https://github.com/szymonrychu/claude-code-wrapper?rev=5d02dc242ea8206a00f1cefe1aebebf59454c0d7" },
     { name = "moto", extras = ["server"], specifier = ">=5.2.4" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -528,7 +528,7 @@ wheels = [
 [[package]]
 name = "claude-code-wrapper"
 version = "0.20.0"
-source = { git = "https://github.com/szymonrychu/claude-code-wrapper?rev=f6a824702206a95853d1e66c7c03d71355e329df#f6a824702206a95853d1e66c7c03d71355e329df" }
+source = { git = "https://github.com/szymonrychu/claude-code-wrapper?rev=5d02dc242ea8206a00f1cefe1aebebf59454c0d7#5d02dc242ea8206a00f1cefe1aebebf59454c0d7" }
 dependencies = [
     { name = "anyio" },
     { name = "fastapi" },

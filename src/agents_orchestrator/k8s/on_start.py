@@ -77,6 +77,12 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "mindmap_task_nodes",
     }
 )  # fmt: skip
+# Read ops of merged tools a subagent may call (T-721): tool name to {argument: allowed values},
+# rendered as `claude.subagent_allowed_tool_args` (wrapper claude.subagent_allowed_tool_args).
+READ_OPS: dict[str, dict[str, list[str]]] = {
+    "chat_notes": {"op": ["get"]},
+    "schedule": {"action": ["list", "get", "runs", "runs_all", "run_get"]},
+}
 
 
 def _with_mindmap(tools: list[str], mindmap: bool) -> list[str]:
@@ -95,12 +101,6 @@ def leader_tools(spec: SessionSpec, *, mindmap: bool = False) -> list[str]:
         return _with_mindmap(SUPERLEADER_TOOLS, mindmap)
     tools = [t for t in LEADER_TOOLS if spec.scalable or t != SCALE_TOOL]
     return _with_mindmap(tools, mindmap)
-
-
-def start_role_tools(spec: SessionSpec, *, mindmap: bool = False) -> list[str]:
-    """The role list of a pod at its start: every pod of a hive starts as a member (leadership is
-    taken at run time), the one pod of a solo session leads it."""
-    return member_tools(mindmap=mindmap) if spec.hive else leader_tools(spec, mindmap=mindmap)
 
 
 def orchestrator_allow(spec: SessionSpec, *, mindmap: bool = False) -> list[str]:

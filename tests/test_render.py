@@ -1303,15 +1303,20 @@ def test_rendered_pressure_limit_admits_returning_resume_and_suffixed_level_text
             assert len(body["resume_text"]) <= handoff_texts.STEERING_MAX_CHARS
 
 
-# The section 4 role column a pod starts in: a hive pod starts as a member, a solo pod leads.
+# The union of the member and leader lists of the session: a member-start hive pod gets the leader
+# reads too (T-721), the routes keep their role checks.
 SUBAGENT_CASES = {
     "solo": ({"replicas": 1}, {"session_get", "chat_rooms", "preset_get", "usage"}, {"backups"}),
-    "hive": ({"replicas": 2}, {"history_search", "handoffs"}, {"session_get", "chat_rooms"}),
+    "hive": (
+        {"replicas": 2},
+        {"history_search", "handoffs", "session_get", "chat_rooms", "preset_get"},
+        set(),
+    ),
     "superleader": ({"replicas": 1, "session_messaging": True}, {"backups", "session_get"}, set()),
     "superleader-hive": (
         {"replicas": 2, "session_messaging": True},
-        {"history_get"},
-        {"backups", "session_get"},
+        {"history_get", "backups", "session_get"},
+        set(),
     ),
 }
 
@@ -1319,7 +1324,7 @@ SUBAGENT_CASES = {
 @pytest.mark.parametrize("name", SUBAGENT_CASES)
 def test_subagent_list_is_read_only_intersect_role(name, tmp_path, monkeypatch):
     """User decision m1223, S-83 5.1: `claude.subagent_allowed_tools` is READ_ONLY_TOOLS within
-    the pod's role list at pod start, never a write tool; the wrapper loads it."""
+    the session's member-plus-leader list, never a write tool; the wrapper loads it."""
     prefix = "mcp__any-mcp__orchestrator_"
     fields, present, absent = SUBAGENT_CASES[name]
     session = make_session(**fields)
@@ -1345,6 +1350,33 @@ def test_subagent_list_is_read_only_intersect_role(name, tmp_path, monkeypatch):
     assert sorted(load_config(path).claude.subagent_allowed_tools) == sorted(
         prefix + t for t in tools
     )
+
+
+def test_subagent_tool_args_render_read_ops_of_allowed_tools_only():
+    """T-721: the read ops of merged tools reach the wrapper as `claude.subagent_allowed_tool_args`,
+    only for tools in the pod's allow list: schedule is superleader-only."""
+    prefix = "mcp__any-mcp__orchestrator_"
+    settings = make_settings(agent_api_url=AGENT_URL)
+    plain = config_of(render.render_session(make_session(), settings, TOKENS))
+    assert plain["claude"]["subagent_allowed_tool_args"] == {prefix + "chat_notes": {"op": ["get"]}}
+    leader = config_of(
+        render.render_session(make_session(session_messaging=True), settings, TOKENS)
+    )
+    assert leader["claude"]["subagent_allowed_tool_args"] == {
+        prefix + "chat_notes": {"op": ["get"]},
+        prefix + "schedule": {"action": ["list", "get", "runs", "runs_all", "run_get"]},
+    }
+    other = config_of(
+        render.render_session(make_session(image="other.example/agent:1.0.0"), settings, TOKENS)
+    )
+    assert "subagent_allowed_tool_args" not in other["claude"]
+
+
+def test_chat_prompt_room_is_an_id_and_status_updates_send_the_delta():
+    prompt = render.CHAT_ENVELOPE_PROMPT
+    assert 'room="..." names a room' not in prompt
+    assert "omit it to post to your bound room" in prompt
+    assert "your last own post" in prompt and "only what changed" in prompt
 
 
 def test_subagent_allowed_absent_without_plugin_or_on_another_image():
