@@ -1026,3 +1026,6 @@ in the namespace, so an attached vault value is exposed to it. Decision: attach 
 ## 2026-12-07 spec start prompt per preset (S-269 step 1)
 - `SessionSpec.spec_start_prompt` (jsonb in the preset, no migration; validated with surface `spec_start` in `_template_problems`, so a bad template is 422 on preset save like `start_prompt`) replaces the global `spec_start_template` table (migration 0076 drops it) and `GET|PUT /api/v1/settings/spec-start-template`. Why: one prompt for every project did not fit presets with different roles (user Q1 A).
 - `spec_start.prepare` no longer renders: it returns the context and `SpecStart.render(template)` renders with the preset's text (empty or unset: `DEFAULT_SPEC_START`). Create renders after the preset is resolved, inside the create transaction; attach reads `session.spec.spec_start_prompt`. Rendering stays the fallback-on-error `render_spec_start`.
+
+## 2026-12-07 spec start prompt closes the whole lifecycle (S-269)
+- `DEFAULT_SPEC_START` now tells the hive to approve the spec when every gate question is answered (created branch), and on delivery to close every task of the spec (plan steps and gate task), push retro.md and archive the spec before self-close. Why: superleader m4483 follow-up, hives left specs in_progress and tasks open.
