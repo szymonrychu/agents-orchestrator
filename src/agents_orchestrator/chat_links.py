@@ -25,7 +25,7 @@ LINKS_ONLY_TEXT = (
     " prose. Resend it in that form"
 )
 _KEY = re.compile(r"\b(?:[STPD]-\d+(?:\.\d+)*|approvals?)\b", re.IGNORECASE)
-_OWNER_MESSAGE_ID = re.compile(r"[mM]\d+")
+_OWNER_MESSAGE_ID = re.compile(r"m[0-9]+")
 _WORD = re.compile(r"\w+(?:['-]\w+)*")
 _SENTENCE_BREAK = re.compile(r"[.!;]\s+\S")
 _NUMBERED = re.compile(r"^\s*\d+[.)](?:\s|$)", re.MULTILINE)

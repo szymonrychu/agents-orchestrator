@@ -398,8 +398,8 @@ async def test_http_reply_to_a_send_without_room_is_guarded_by_the_replied_room(
 
 @pytest.mark.parametrize(
     ("reply_to", "refused"),
-    [("m1", False), ("s1", True), (None, True), ("", True), ("x9", True)],
-    ids=["owner", "own", "none", "empty", "malformed"],
+    [("m1", False), ("s1", True), (None, True), ("", True), ("x9", True), ("M1", True)],
+    ids=["owner", "own", "none", "empty", "malformed", "upper-case"],
 )
 async def test_owner_dm_prose_is_allowed_only_as_a_reply_to_an_owner_message(
     pool, dsn, reply_to, refused
