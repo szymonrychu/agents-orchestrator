@@ -26,15 +26,12 @@ from datetime import UTC, datetime
 
 from fastapi import FastAPI
 
-from agents_orchestrator.api.workspace import get_client
+from agents_orchestrator.api.workspace import put_managed_settings
 from agents_orchestrator.command_grant_overlay import compose_overlay
 from agents_orchestrator.db import agents as agents_repo
 from agents_orchestrator.db import command_grants as grants_repo
 from agents_orchestrator.db import sessions as sessions_repo
 from agents_orchestrator.settings import Settings
-from agents_orchestrator.tokens import tokens_for
-from agents_orchestrator.wrapper.client import WrapperClient
-from agents_orchestrator.wrapper.models import WrapperError, WrapperUnreachable
 
 log = logging.getLogger(__name__)
 
@@ -65,15 +62,7 @@ async def _push_locked(app: FastAPI, session_id: uuid.UUID, now: datetime) -> bo
         grants = await grants_repo.list_live(conn, session_id, now)
     preset = session.spec.wrapper.managed_settings if session.spec.wrapper else None
     overlay = compose_overlay(preset, [g.rule for g in grants]) or {}
-    token = tokens_for(settings, session_id).auth
-    taken = 0
-    for agent in agents:
-        client = WrapperClient(agent.url, token, http=get_client(app))
-        try:
-            await client.put_managed_settings(overlay)
-            taken += 1
-        except (WrapperError, WrapperUnreachable) as exc:
-            log.warning("command grant push to %s failed: %s", agent.pod_name, type(exc).__name__)
+    taken = sum([await put_managed_settings(app, settings, a, overlay) for a in agents])
     ok = taken == len(agents)
     if ok:
         failed.discard(session_id)
