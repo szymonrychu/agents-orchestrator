@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 
 import httpx
+import pytest
 from psycopg.rows import dict_row
 from test_api_sessions import client_for, make_settings
 from test_service_port import TOKENS
@@ -137,3 +138,56 @@ async def test_a_spec_of_another_project_is_refused_on_create_and_attach(pool, d
         )
     assert a.status_code == 422
     assert a.json()["error"]["code"] == "spec_project_mismatch"
+
+
+async def _preset(http, spec_start_prompt, name="sp"):
+    spec = {} if spec_start_prompt is None else {"spec_start_prompt": spec_start_prompt}
+    r = await http.post("/api/v1/presets", json={"name": name, "spec": spec})
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [
+        ("Go {{ spec_key }} ({{ trigger }}).", "Go S-7 (approved)."),
+        ("", "Spec S-7 was approved"),
+        (None, "Spec S-7 was approved"),
+    ],
+)
+async def test_preset_spec_start_prompt_is_the_attach_text(pool, dsn, template, expected):
+    app = make_app(dsn, pool, [])
+    async with client_for(app) as http:
+        preset_id = await _preset(http, template)
+        r = await http.post(C, json={"slug": "hive", "preset_id": preset_id})
+        session = r.json()
+    async with service_client(app, 8002) as svc:
+        r = await svc.post(
+            f"{C}/{session['id']}/spec", json={"spec_key": "S-7", "trigger": "approved"}
+        )
+    assert r.status_code == 202, r.text
+    [text] = await _texts(pool, session["id"])
+    assert text.startswith(expected)
+
+
+async def test_create_from_preset_uses_its_spec_start_prompt(pool, dsn):
+    app = make_app(dsn, pool, [])
+    async with client_for(app) as http:
+        preset_id = await _preset(http, "Take {{ spec_key }}.")
+        r = await http.post(C, json={"slug": "impl", "preset_id": preset_id, "spec_key": "S-7"})
+    assert r.status_code == 201, r.text
+    assert await _texts(pool, r.json()["id"]) == ["Take S-7."]
+
+
+async def test_preset_with_an_invalid_spec_start_prompt_is_refused(pool, dsn):
+    async with client_for(make_app(dsn, pool, [])) as http:
+        r = await http.post(
+            "/api/v1/presets", json={"name": "bad", "spec": {"spec_start_prompt": "{{ nope }}"}}
+        )
+    assert r.status_code == 422, r.text
+
+
+async def test_the_global_spec_start_template_endpoint_is_gone(pool, dsn):
+    async with client_for(make_app(dsn, pool, [])) as http:
+        r = await http.get("/api/v1/settings/spec-start-template")
+    assert r.status_code == 404

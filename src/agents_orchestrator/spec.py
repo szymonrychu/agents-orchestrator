@@ -794,6 +794,9 @@ class SessionSpec(BaseModel):
     # Jinja template of the first message of a new session (queued at create as its own
     # message, T-63); sparse: unset is not stored or dumped in a preset.
     start_prompt: str | None = None
+    # Jinja template (surface spec_start) of the prompt posted when a taskboard spec is attached
+    # to a session of this preset; unset or empty uses the built-in default.
+    spec_start_prompt: str | None = None
     any_mcp_sources: list[str] | None = None
     wrapper: WrapperSettings | None = None
     autoclose_after_seconds: int | None = Field(default=None, ge=1, le=2592000)
@@ -1071,6 +1074,8 @@ def _template_problems(spec: SessionSpec) -> list[str]:  # noqa: C901
     ]
     if spec.start_prompt is not None:
         fields.append(("start_prompt", spec.start_prompt, "web_chat_start"))
+    if spec.spec_start_prompt:
+        fields.append(("spec_start_prompt", spec.spec_start_prompt, "spec_start"))
     wrapper = spec.wrapper
     if wrapper is not None:
         if wrapper.auto_compact is not None and wrapper.auto_compact.instructions is not None:

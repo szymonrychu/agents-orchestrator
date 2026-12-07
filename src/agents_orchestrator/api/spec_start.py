@@ -1,6 +1,6 @@
 """Attach a taskboard spec to a session (S-251): read the spec and its gate task, render the
-spec_start prompt (the stored override, else the default), and make the session the spec's
-assignee, which is the hive notice and the web's Progress link.
+spec_start prompt (the preset's `spec_start_prompt`, else the default), and make the session
+the spec's assignee, which is the hive notice and the web's Progress link.
 
 Used by `POST /api/v1/sessions/{id}/spec` (`messages.py`) and by session create with
 `spec_key` (`sessions.create`). Taskboard calls go out as every project (`*`); the caller is a
@@ -10,17 +10,15 @@ user, a trigger service or a superleader, never a plain agent.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 from fastapi import FastAPI
-from starlette.concurrency import run_in_threadpool
 
 from agents_orchestrator import rendering, taskboard_client
 from agents_orchestrator.api import forward
 from agents_orchestrator.api.errors import ApiError
 from agents_orchestrator.db import sessions as sessions_repo
-from agents_orchestrator.db import spec_start_template
 from agents_orchestrator.settings import Settings
 
 Trigger = Literal["created", "approved", "unblocked"]
@@ -34,8 +32,12 @@ TASKBOARD_UNAVAILABLE = "taskboard_unavailable: the taskboard is not configured 
 class SpecStart:
     key: str
     version: int
-    text: str
+    context: dict[str, Any]
     project: str
+
+    def render(self, template: str | None) -> str:
+        """The prompt from the preset's `spec_start_prompt` (None or empty: the default)."""
+        return rendering.render_spec_start(template, self.context)
 
 
 def http_client(app: FastAPI) -> httpx.AsyncClient:
@@ -47,9 +49,9 @@ def _unavailable() -> ApiError:
 
 
 async def prepare(
-    http: httpx.AsyncClient, settings: Settings, pool, key: str, trigger: Trigger
+    http: httpx.AsyncClient, settings: Settings, key: str, trigger: Trigger
 ) -> SpecStart:
-    """The spec's current version and the rendered prompt; 422 `unknown_spec`, 503
+    """The spec's current version and the prompt context; 422 `unknown_spec`, 503
     `taskboard_unavailable`."""
     try:
         spec = await taskboard_client.get_spec(http, settings, key)
@@ -58,8 +60,6 @@ async def prepare(
         raise ApiError(422, "unknown_spec", f"no spec {key}") from None
     except taskboard_client.TaskboardUnavailable:
         raise _unavailable() from None
-    async with pool.connection() as conn:
-        stored = await spec_start_template.get(conn)
     context = {
         "spec_key": spec.key,
         "spec_title": spec.title,
@@ -67,10 +67,7 @@ async def prepare(
         "gate_task_key": gate,
         "trigger": trigger,
     }
-    text = await run_in_threadpool(
-        rendering.render_spec_start, stored[0] if stored else None, context
-    )
-    return SpecStart(spec.key, spec.version, text, spec.project)
+    return SpecStart(spec.key, spec.version, context, spec.project)
 
 
 def check_project(start: SpecStart | None, session: sessions_repo.Session) -> None:
