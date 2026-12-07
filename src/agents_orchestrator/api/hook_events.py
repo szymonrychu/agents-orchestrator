@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from agents_orchestrator.api import service_auth
 from agents_orchestrator.api.errors import ApiError
-from agents_orchestrator.api.sessions import Pool
+from agents_orchestrator.api.sessions import Pool, hook_starter
 from agents_orchestrator.db import hooks
 
 router = APIRouter(prefix="/internal/v1", include_in_schema=False)
@@ -48,4 +48,5 @@ async def hook_event(body: HookEvent, request: Request, pool: Pool) -> HookEvent
         detail=body.detail or None,
     )
     async with pool.connection() as conn:
-        return HookEventFired(fired=await hooks.fire_event(conn, event))
+        fired = await hooks.fire_event(conn, event, hook_starter(request.app))
+    return HookEventFired(fired=fired)

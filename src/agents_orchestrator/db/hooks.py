@@ -4,14 +4,19 @@ event happens. The orchestrator is the only writer of `session_hooks`.
 Firing is safe across api replicas: a time hook is claimed by an update guarded on the
 `next_fire_at` the sweep read, a usage hook by the guarded `armed` flip, an event hook by the
 statement that matches it; each claimed row is delivered in the claim's transaction. A hook whose
-session is no longer desired `active` never fires (the rows cascade when the session row goes).
+session is no longer desired `active` never fires; the purge deletes it with the session row.
+
+A `fresh_start` hook (S-271) outlives its owner. When it is due and its owner is gone (deleting or
+purged), `Start` creates a session from the owner's preset and project (slug `Owner.wake_slug`,
+adopted when it exists) and a guarded update moves the hook into it before the claim, so the
+usual claim delivers it there once, however many replicas fire it.
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
@@ -20,6 +25,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from agents_orchestrator.db import queue
+from agents_orchestrator.spec import SLUG_MAX
 
 log = logging.getLogger(__name__)
 
@@ -79,12 +85,13 @@ class NewHook:
     remaining_count: int | None = None
     by_user: bool = True
     once: bool = False
+    fresh_start: bool = False
 
 
 @dataclass(frozen=True)
 class Hook:
     id: int
-    session_id: uuid.UUID
+    session_id: uuid.UUID | None
     kind: str
     prompt: str
     project: str | None
@@ -102,9 +109,31 @@ class Hook:
     remaining_count: int | None
     by_user: bool
     once: bool
+    fresh_start: bool
     fire_count: int
     last_fired_at: datetime | None
     created_at: datetime
+
+
+@dataclass(frozen=True)
+class Owner:
+    """The snapshot of a fresh_start hook's gone owner that its new session starts from."""
+
+    hook_id: int
+    session_id: uuid.UUID | None  # the owner row while it is deleting, None once purged
+    preset_id: uuid.UUID
+    project: str
+    slug: str
+    created_by_session: uuid.UUID | None
+
+    @property
+    def wake_slug(self) -> str:
+        suffix = f"-w{self.hook_id}"
+        return self.slug[: SLUG_MAX - len(suffix)].rstrip("-") + suffix
+
+
+# Creates (or adopts) the session a fresh_start hook moves into; None when it cannot.
+Start = Callable[[Owner], Awaitable[uuid.UUID | None]]
 
 
 @dataclass(frozen=True)
@@ -165,8 +194,9 @@ def _hook(row: dict[str, Any]) -> Hook:
 
 
 async def create(conn: psycopg.AsyncConnection, session_id: uuid.UUID, new: NewHook) -> Hook:
-    """Insert a hook of `session_id`; TooManyHooks at MAX_PER_SESSION. The count and the insert
-    are serialised per session by a transaction advisory lock."""
+    """Insert a hook of `session_id` with the snapshot of its owner; TooManyHooks at
+    MAX_PER_SESSION. The count and the insert are serialised per session by a transaction
+    advisory lock."""
     async with conn.transaction():
         await conn.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
@@ -180,10 +210,12 @@ async def create(conn: psycopg.AsyncConnection, session_id: uuid.UUID, new: NewH
         cur = await conn.execute(
             "INSERT INTO session_hooks (session_id, kind, prompt, project, target_session_id,"
             " deliver_to_session_id, spec_key, task_key, metric, threshold_pct, interval_seconds,"
-            " next_fire_at, remaining_count, by_user, once)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            " next_fire_at, remaining_count, by_user, once, fresh_start, owner_preset_id,"
+            " owner_project, owner_slug, owner_created_by_session)"
+            " SELECT s.id, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
+            " s.preset_id, s.project, s.slug, s.created_by_session FROM sessions s"
+            " WHERE s.id = %s RETURNING id",
             (
-                session_id,
                 new.kind,
                 new.prompt,
                 new.project,
@@ -198,6 +230,8 @@ async def create(conn: psycopg.AsyncConnection, session_id: uuid.UUID, new: NewH
                 new.remaining_count,
                 new.by_user,
                 new.once or new.kind == "at",
+                new.fresh_start,
+                session_id,
             ),
         )
         hook_id = (await cur.fetchone())[0]
@@ -286,8 +320,56 @@ async def claim_time(conn: psycopg.AsyncConnection, hook_id: int, seen: datetime
     return True
 
 
-async def fire_due(conn: psycopg.AsyncConnection) -> int:
-    """Fire every due time hook of an active session; returns how many this call claimed."""
+_ORPHAN = (
+    "h.fresh_start AND NOT EXISTS (SELECT 1 FROM sessions o"
+    " WHERE o.id = h.session_id AND o.desired = 'active')"
+)
+
+
+async def _revive(
+    conn: psycopg.AsyncConnection, start: Start | None, where: str, params: Any
+) -> None:
+    """Move each fresh_start hook matching `where` whose owner is gone into the session `start`
+    gives it. The update is guarded on the owner read, so concurrent fires move it once; a hook
+    `start` cannot place stays put (and unfired)."""
+    if start is None:
+        return
+    async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT h.id, h.session_id, h.owner_preset_id, h.owner_project, h.owner_slug,"
+            f" h.owner_created_by_session FROM session_hooks h WHERE {_ORPHAN}"
+            f" AND {_RECIPIENT_ACTIVE} AND {where} ORDER BY h.id",
+            params,
+        )
+        rows = await cur.fetchall()
+    for r in rows:
+        owner = Owner(
+            r["id"],
+            r["session_id"],
+            r["owner_preset_id"],
+            r["owner_project"],
+            r["owner_slug"],
+            r["owner_created_by_session"],
+        )
+        try:
+            session_id = await start(owner)
+        except Exception:
+            log.warning("fresh_start hook H-%s not revived", owner.hook_id, exc_info=True)
+            continue
+        if session_id is None:
+            continue
+        async with conn.transaction():
+            await conn.execute(
+                "UPDATE session_hooks SET session_id = %s"
+                " WHERE id = %s AND session_id IS NOT DISTINCT FROM %s",
+                (session_id, owner.hook_id, owner.session_id),
+            )
+
+
+async def fire_due(conn: psycopg.AsyncConnection, start: Start | None = None) -> int:
+    """Fire every due time hook of an active session, first moving the due fresh_start hooks of
+    gone owners into new sessions; returns how many this call claimed."""
+    await _revive(conn, start, "h.kind IN ('at', 'every') AND h.next_fire_at <= now()", ())
     async with conn.transaction():
         cur = await conn.execute(
             "SELECT h.id, h.next_fire_at FROM session_hooks h"
@@ -303,16 +385,26 @@ async def fire_due(conn: psycopg.AsyncConnection) -> int:
     return fired
 
 
-async def fire_usage(conn: psycopg.AsyncConnection, windows: Mapping[str, Reading] | None) -> int:
+async def fire_usage(
+    conn: psycopg.AsyncConnection,
+    windows: Mapping[str, Reading] | None,
+    start: Start | None = None,
+) -> int:
     """Edge-trigger the usage hooks from this pass's windows: an armed hook at or under the
     reading fires and disarms, a disarmed one above the reading re-arms. A stale or missing
-    reading changes nothing."""
+    reading changes nothing. A fresh_start hook about to fire for a gone owner moves first."""
     fired = 0
     for metric in METRICS:
         window = (windows or {}).get(metric)
         if window is None or window.stale:
             continue
         pct = float(window.percent)
+        await _revive(
+            conn,
+            start,
+            "h.kind = 'usage' AND h.metric = %s AND h.armed AND h.threshold_pct <= %s",
+            (metric, pct),
+        )
         async with conn.transaction():
             await conn.execute(
                 "UPDATE session_hooks SET armed = true WHERE kind = 'usage' AND metric = %s"
@@ -345,9 +437,13 @@ async def _drop_once(conn: psycopg.AsyncConnection, rows: list[dict[str, Any]]) 
 
 
 async def fire_session_stopped(
-    conn: psycopg.AsyncConnection, target_id: uuid.UUID, slug: str
+    conn: psycopg.AsyncConnection, target_id: uuid.UUID, slug: str, start: Start | None = None
 ) -> int:
-    """Fire (and delete: a session stops once) the session_stopped hooks on `target_id`."""
+    """Fire (and delete: a session stops once) the session_stopped hooks on `target_id`, first
+    moving the fresh_start ones of gone owners into new sessions."""
+    await _revive(
+        conn, start, "h.kind = 'session_stopped' AND h.target_session_id = %s", (target_id,)
+    )
     async with conn.transaction():
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
@@ -365,11 +461,13 @@ async def fire_session_stopped(
     return fired
 
 
-async def notify_stopped(conn: psycopg.AsyncConnection, target_id: uuid.UUID, slug: str) -> None:
+async def notify_stopped(
+    conn: psycopg.AsyncConnection, target_id: uuid.UUID, slug: str, start: Start | None = None
+) -> None:
     """`fire_session_stopped` for a close site, run after the close committed; a failure is
     logged and never fails the close."""
     try:
-        await fire_session_stopped(conn, target_id, slug)
+        await fire_session_stopped(conn, target_id, slug, start)
     except Exception:
         log.exception("session_stopped hooks on %s not fired", slug)
 
@@ -378,6 +476,13 @@ async def notify_stopped(conn: psycopg.AsyncConnection, target_id: uuid.UUID, sl
 _OWNER_SCOPE = (
     "(COALESCE((s.spec->>'session_messaging')::boolean, false)"
     " OR s.project = %(project)s OR %(project)s = ANY(s.extra_projects))"
+)
+# The scope the new session of a fresh_start hook gets: the owner's project, the preset's extra
+# projects, every project for a superleader preset.
+_PRESET_SCOPE = (
+    "(h.owner_project = %(project)s OR EXISTS (SELECT 1 FROM presets p"
+    " WHERE p.id = h.owner_preset_id AND (COALESCE((p.spec->>'session_messaging')::boolean, false)"
+    " OR %(project)s = ANY(p.extra_projects))))"
 )
 # An answered question of a spec (the event carries its spec key) also counts as an update of
 # that spec for the spec_updated hooks.
@@ -404,9 +509,12 @@ def _event_detail(event: Event) -> str:
     return ", ".join(parts)
 
 
-async def fire_event(conn: psycopg.AsyncConnection, event: Event) -> int:
+async def fire_event(
+    conn: psycopg.AsyncConnection, event: Event, start: Start | None = None
+) -> int:
     """Fire the hooks matching a taskboard event, only where the event's project is in the
-    owner's scope; `once` hooks are deleted."""
+    owner's scope; `once` hooks are deleted. A matching fresh_start hook of a gone owner first
+    moves into a new session whose scope takes the event."""
     params = {
         "kind": event.kind,
         "project": event.project,
@@ -414,6 +522,7 @@ async def fire_event(conn: psycopg.AsyncConnection, event: Event) -> int:
         "task": event.task,
         "actor": event.actor_kind,
     }
+    await _revive(conn, start, f"{_EVENT_KIND} AND {_PRESET_SCOPE} AND {_EVENT_MATCH}", params)
     async with conn.transaction():
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(

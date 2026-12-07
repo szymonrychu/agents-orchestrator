@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 
 import httpx
 from agents_common.templating import TemplateError
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from psycopg_pool import AsyncConnectionPool
 from pydantic import ValidationError
@@ -680,6 +680,39 @@ async def create_session(
     )
 
 
+def hook_starter(app: FastAPI) -> hooks.Start:
+    """Start the session a fired fresh_start hook of a gone owner moves into (S-271): `create`
+    from the owner's preset in its project, as its superleader if one created it. An active
+    session that already has the slug (a concurrent fire made it) is adopted; any refusal is
+    logged and the hook stays where it is."""
+
+    async def start(owner: hooks.Owner) -> uuid.UUID | None:
+        slug = owner.wake_slug
+        body = schemas.CreateSession(preset_id=owner.preset_id, project=owner.project, slug=slug)
+        try:
+            view = await create(
+                app.state.pool,
+                app.state.settings,
+                body,
+                created_by_session=owner.created_by_session,
+                usage=app.state.usage,
+                vault=app.state.vault,
+                taskboard=spec_start.http_client(app),
+            )
+        except ApiError as exc:
+            if exc.status == 409 and exc.code == "conflict":
+                async with app.state.pool.connection() as conn:
+                    found = await repo.get_by_slug(conn, slug)
+                if found is not None and found.desired == "active":
+                    return found.id
+            log.warning("hook H-%s: session %s not started: %s", owner.hook_id, slug, exc.code)
+            return None
+        log.info("hook H-%s: owner %s is gone; started %s", owner.hook_id, owner.slug, slug)
+        return view.id
+
+    return start
+
+
 _SLUG_ATTEMPTS = 5
 
 
@@ -920,14 +953,15 @@ class Discarded:
     view: schemas.SessionView
     unanswered: list[session_messaging.Unhandled]
 
-    async def tell(self, conn) -> None:
+    async def tell(self, conn, start: hooks.Start | None = None) -> None:
         """Queue the unanswered senders' `session_closed` notices (decision 1027) and fire the
-        session_stopped hooks on this session (S-215). It commits the
+        session_stopped hooks on this session (S-215; `start` for the fresh_start ones of gone
+        owners, S-271). It commits the
         connection first, so the flip's row lock is gone before a notice share-locks a sender;
         call it with no other transaction of the caller's still wanting to roll back."""
         await conn.commit()
         await session_messaging.notify_unanswered(conn, self.view.slug, self.unanswered)
-        await hooks.notify_stopped(conn, self.view.id, self.view.slug)
+        await hooks.notify_stopped(conn, self.view.id, self.view.slug, start)
 
 
 async def discard(
@@ -976,7 +1010,7 @@ async def discard_session(
             if session is None or session.created_by_service != service:
                 raise not_found("session")
         done = await discard(conn, session_id, settings, force=force, by="user")
-        await done.tell(conn)
+        await done.tell(conn, hook_starter(request.app))
     return done.view
 
 

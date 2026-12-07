@@ -79,6 +79,7 @@ def test_migration_0060_strips_retrospective(empty_dsn, tmp_path, table):
         "0074",
         "0075",
         "0076",
+        "0077",
     ]
     with psycopg.connect(empty_dsn, autocommit=True) as c:
         if table == "proposals":

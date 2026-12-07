@@ -7,11 +7,11 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from factories import insert_session
+from factories import attach_preset, insert_session
 from psycopg.rows import dict_row
 
 from agents_orchestrator.api.usage_gate import UsageWindow
-from agents_orchestrator.db import hooks
+from agents_orchestrator.db import hooks, sessions
 
 
 async def _hook(pool, session_id, **fields) -> hooks.Hook:
@@ -194,8 +194,25 @@ async def test_hooks_cascade_with_their_session_and_their_target(pool):
     assert await _hook_row(pool, watch.id) is None
     assert await _hook_row(pool, own.id) is not None
     async with pool.connection() as conn:
-        await conn.execute("DELETE FROM sessions WHERE id = %s", (owner["id"],))
+        await sessions.purge(conn, owner["id"])
     assert await _hook_row(pool, own.id) is None
+
+
+async def test_purge_keeps_fresh_start_hooks_without_an_owner(pool):
+    owner = await insert_session(pool, slug="fresh-owner", project="default")
+    preset = await attach_preset(pool, owner["id"])
+    plain = await _hook(pool, owner["id"])
+    fresh = await _hook(pool, owner["id"], fresh_start=True)
+    async with pool.connection() as conn:
+        await sessions.purge(conn, owner["id"])
+    assert await _hook_row(pool, plain.id) is None
+    row = await _hook_row(pool, fresh.id)
+    assert row["session_id"] is None
+    assert (row["owner_preset_id"], row["owner_project"], row["owner_slug"]) == (
+        preset,
+        "default",
+        "fresh-owner",
+    )
 
 
 async def test_create_caps_hooks_per_session(pool):

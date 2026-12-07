@@ -1141,7 +1141,9 @@ _IDLE_PREDICATE = f"""
 """
 
 
-async def discard_idle(conn: psycopg.AsyncConnection, close_grace_seconds: int) -> list[uuid.UUID]:
+async def discard_idle(
+    conn: psycopg.AsyncConnection, close_grace_seconds: int, start: hooks.Start | None = None
+) -> list[uuid.UUID]:
     """Flip idle sessions to deleting (request_delete write): those with a pending close request
     that have been idle for `close_grace_seconds`. The only flip of every close kind. An asked
     close (inactivity, autoclose) also waits for its answer window (`close_deadline_at`), so a
@@ -1186,7 +1188,7 @@ async def discard_idle(conn: psycopg.AsyncConnection, close_grace_seconds: int) 
     async def tell(session_id: uuid.UUID) -> None:
         slug, pending = unanswered.pop(session_id)
         await session_messaging.notify_unanswered(conn, slug, pending)
-        await hooks.notify_stopped(conn, session_id, slug)
+        await hooks.notify_stopped(conn, session_id, slug, start)
 
     params = {"grace": close_grace_seconds}
     return await _sweep_each(
@@ -1439,7 +1441,11 @@ async def set_status(
 
 
 async def purge(conn: psycopg.AsyncConnection, session_id: uuid.UUID) -> None:
-    """Delete the row; foreign keys cascade agents, messages, events, turns, commands, checks."""
+    """Delete the row; foreign keys cascade agents, messages, events, turns, commands, checks.
+    Its hooks go first, except the fresh_start ones, which outlive it (S-271)."""
     async with conn.transaction():
+        await conn.execute(
+            "DELETE FROM session_hooks WHERE session_id = %s AND NOT fresh_start", (session_id,)
+        )
         await conn.execute("DELETE FROM sessions WHERE id = %s", (session_id,))
         await _notify(conn, session_id)
