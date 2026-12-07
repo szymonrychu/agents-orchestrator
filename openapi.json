@@ -15924,20 +15924,16 @@
             "description": "not_superleader: the caller is not a superleader"
           },
           "404": {
-            "description": "approval_not_found, approval_not_go, approval_not_answered, command_invalid, ttl_too_long: the approval cannot become a grant"
+            "description": "approval_not_found or not_found: no such approval or session"
           },
           "409": {
             "description": "grant_exists"
           },
           "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
+            "description": "approval_not_go, approval_not_answered, command_invalid, ttl_too_long: the approval cannot become a grant"
+          },
+          "503": {
+            "description": "taskboard_unavailable"
           }
         },
         "summary": "Create Command Grant",

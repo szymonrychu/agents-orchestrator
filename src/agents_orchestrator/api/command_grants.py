@@ -5,6 +5,10 @@ allow grant that expires. The approval is read from the taskboard as the target 
 actor sees only the approvals it asked), so a grant can only come from that session's own Go. The
 rule is exactly `Bash(<subject>)`. Step 2 pushes the grants into the wrapper's managed settings
 through `app.state.on_grants_changed` (an async callable taking the session id; a no-op until then).
+
+The taskboard approval carries no command discriminator: any answered Go approval of the session is
+accepted, and its subject is taken as the command. The superleader's confirmation (the caller of
+this route) is the only guard that the approval is about that command; no code check is possible.
 """
 
 from __future__ import annotations
@@ -38,8 +42,10 @@ router = APIRouter(
     prefix=ADMIN_PREFIX, tags=["admin"], route_class=AdminRoute, dependencies=[Superleader]
 )
 GO = 0
-_REFUSED = {"description": "approval_not_found, approval_not_go, approval_not_answered, "
-            "command_invalid, ttl_too_long: the approval cannot become a grant"}  # fmt: skip
+_REFUSED = {
+    "description": "approval_not_go, approval_not_answered, command_invalid, ttl_too_long: "
+    "the approval cannot become a grant"
+}
 
 
 class CommandGrantIn(BaseModel):
@@ -81,6 +87,15 @@ def _invalid(message: str) -> ApiError:
     return ApiError(422, "command_invalid", message)
 
 
+def _balanced(command: str) -> bool:
+    depth = 0
+    for ch in command:
+        depth += (ch == "(") - (ch == ")")
+        if depth < 0:
+            return False
+    return depth == 0
+
+
 def check_approval(approval: dict[str, Any] | None, target: sessions_repo.Session) -> str:
     """The command (the approval subject, stripped) when the approval is an answered Go asked by
     `target` with a one-line subject free of `*`; else the refusing ApiError."""
@@ -91,7 +106,8 @@ def check_approval(approval: dict[str, Any] | None, target: sessions_repo.Sessio
     if approval.get("status") != "answered":
         raise ApiError(422, "approval_not_answered", "the approval is not answered")
     answer = approval.get("answer")
-    if not isinstance(answer, dict) or answer.get("choice") != GO:
+    choice = answer.get("choice") if isinstance(answer, dict) else None
+    if type(choice) is not int or choice != GO:
         raise ApiError(422, "approval_not_go", "the approval was not answered Go")
     subject = approval.get("subject")
     command = subject.strip() if isinstance(subject, str) else ""
@@ -101,6 +117,8 @@ def check_approval(approval: dict[str, Any] | None, target: sessions_repo.Sessio
         raise _invalid("the command must be a single line")
     if "*" in command:
         raise _invalid("the command must not contain *")
+    if not _balanced(command):
+        raise _invalid("the command must have balanced parentheses")
     return command
 
 
@@ -116,7 +134,13 @@ async def _target(pool: Pool, slug: str) -> sessions_repo.Session:
     "/sessions/{slug}/command-grants",
     status_code=201,
     response_model=CommandGrantView,
-    responses={403: FORBIDDEN, 404: _REFUSED, 409: {"description": "grant_exists"}},
+    responses={
+        403: FORBIDDEN,
+        404: {"description": "approval_not_found or not_found: no such approval or session"},
+        409: {"description": "grant_exists"},
+        422: _REFUSED,
+        503: {"description": "taskboard_unavailable"},
+    },
 )
 async def create_command_grant(
     slug: str, body: CommandGrantIn, request: Request, pool: Pool, settings: Cfg
@@ -124,7 +148,9 @@ async def create_command_grant(
     """Grant the target session the exact command of its owner-answered Go approval until the TTL
     (default `command_grant_default_ttl_seconds`, at most `command_grant_max_ttl_seconds`)."""
     _, caller = caller_of(request)
-    ttl = body.ttl_seconds or settings.command_grant_default_ttl_seconds
+    ttl = (
+        settings.command_grant_default_ttl_seconds if body.ttl_seconds is None else body.ttl_seconds
+    )
     if ttl > settings.command_grant_max_ttl_seconds:
         raise ApiError(
             422, "ttl_too_long", f"ttl_seconds: at most {settings.command_grant_max_ttl_seconds}"
@@ -163,6 +189,14 @@ async def create_command_grant(
         except grants_repo.DuplicateGrant:
             raise ApiError(409, "grant_exists", "the approval already has a grant") from None
     view = _view(grant, target.slug)
+    log.info(
+        "command grant created: session=%s approval=%s rule=%s expires=%s confirmed_by=%s",
+        target.slug,
+        grant.approval_id,
+        grant.rule,
+        view.expires_at.isoformat(),
+        caller.slug,
+    )
     text = (
         f"Command grant: approval {grant.approval_id}, rule {grant.rule}, "
         f"expires {view.expires_at.isoformat()}, confirmed by {caller.slug}."

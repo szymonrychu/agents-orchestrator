@@ -29,6 +29,8 @@ class FakeTaskboard:
     comments: list[dict[str, Any]] = field(default_factory=list)
     # approval rows as the taskboard lists them (`id`, `asking_session`, `status`, `kind`, ...)
     approvals: list[dict[str, Any]] = field(default_factory=list)
+    # list every approval whoever asks (to pin the orchestrator's own asking_session guard)
+    approvals_unfiltered: bool = False
 
     def handler(self, request: httpx.Request) -> httpx.Response:  # noqa: C901, PLR0911
         self.calls.append(request)
@@ -51,7 +53,8 @@ class FakeTaskboard:
             items = [
                 a
                 for a in self.approvals
-                if a["asking_session"] == mine and status in ("all", a["status"])
+                if (self.approvals_unfiltered or a["asking_session"] == mine)
+                and status in ("all", a["status"])
             ]
             return httpx.Response(200, json={"items": items, "next_cursor": None})
         if path == "/tasks" and request.method == "POST":

@@ -1794,7 +1794,6 @@ def test_session_close_columns_apply_after_a_database_already_at_0027(empty_dsn,
         "0075",
         "0076",
         "0077",
-        "0078",
     ]
     assert {"close_requested_at", "close_reason"} <= _columns(empty_dsn, "sessions")
 

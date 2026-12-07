@@ -520,6 +520,16 @@ class Settings(BaseSettings):
             raise ValueError("handover_quiet_cap_seconds must be at least handover_quiet_seconds")
         return v
 
+    @field_validator("command_grant_max_ttl_seconds")
+    @classmethod
+    def _check_grant_ttl_cap(cls, v: int, info: ValidationInfo) -> int:
+        default = info.data.get("command_grant_default_ttl_seconds")
+        if default is not None and v < default:
+            raise ValueError(
+                "command_grant_max_ttl_seconds must be at least command_grant_default_ttl_seconds"
+            )
+        return v
+
     @field_validator("service_port")
     @classmethod
     def _check_service_port(cls, v: int, info: ValidationInfo) -> int:

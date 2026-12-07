@@ -114,9 +114,10 @@ async def test_create_grants_exact_rule_and_lists_it(rig, subject, rule):
 
 async def test_ttl_is_honoured(rig):
     rig.board.approvals.append(approval(rig.target))
+    before = datetime.now(UTC)
     r = await rig.post({"approval_id": 7, "ttl_seconds": 60})
     expires = datetime.fromisoformat(r.json()["expires_at"])
-    assert expires <= datetime.now(UTC) + timedelta(seconds=60)
+    assert before + timedelta(seconds=60) <= expires <= datetime.now(UTC) + timedelta(seconds=60)
 
 
 async def test_expired_grant_is_not_listed(rig):
@@ -138,6 +139,9 @@ async def test_expired_grant_is_not_listed(rig):
         ({"status": "open", "answer": None}, 422, "approval_not_answered"),
         ({"status": "withdrawn", "answer": None}, 422, "approval_not_answered"),
         ({"asking_session": str(uuid.uuid4())}, 404, "approval_not_found"),
+        ({"answer": {"choice": False}}, 422, "approval_not_go"),
+        ({"subject": "echo )("}, 422, "command_invalid"),
+        ({"subject": "echo (a"}, 422, "command_invalid"),
         ({"kind": "question"}, 422, "command_invalid"),
         ({"subject": ""}, 422, "command_invalid"),
         ({"subject": "   "}, 422, "command_invalid"),
@@ -148,6 +152,7 @@ async def test_expired_grant_is_not_listed(rig):
     ],
 )
 async def test_refused_approvals_write_no_grant(rig, over, status, code):
+    rig.board.approvals_unfiltered = True  # the orchestrator's own guard must hold, not the fake's
     rig.board.approvals.append(approval(rig.target, **over))
     assert_error(await rig.post({"approval_id": 7}), status, code)
     assert await rows(rig.pool) == []
@@ -160,6 +165,7 @@ async def test_unknown_approval_is_404(rig):
 
 
 async def test_approval_asked_by_another_session_is_refused(rig):
+    rig.board.approvals_unfiltered = True
     other = await hive(rig.pool, "cg-other")
     rig.board.approvals.append(approval(other))
     assert_error(await rig.post({"approval_id": 7}), 404, "approval_not_found")
@@ -169,7 +175,7 @@ async def test_approval_asked_by_another_session_is_refused(rig):
 async def test_ttl_over_cap_is_422(rig):
     rig.board.approvals.append(approval(rig.target))
     r = await rig.post({"approval_id": 7, "ttl_seconds": 86401})
-    assert r.status_code == 422, r.text
+    assert_error(r, 422, "ttl_too_long")
     assert await rows(rig.pool) == []
 
 
