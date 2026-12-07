@@ -1084,7 +1084,7 @@ def test_system_append_has_room_prompt():
     assert render.SUPERLEADER_ROOM_PROMPT in sl["prompts"]["system_append"]
     assert render.PROJECT_ROOM_PROMPT not in sl["prompts"]["system_append"]
     brief_rule = "A brief to another session names only projects and tasks in that session's own"
-    assert brief_rule in render.SUPERLEADER_ROOM_PROMPT
+    assert brief_rule in sl["prompts"]["system_append"]
     assert brief_rule not in regular["prompts"]["system_append"]
 
 
