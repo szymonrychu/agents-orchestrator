@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-import pytest_asyncio
 from factories import insert_command, set_agent_status
 from fakes.fake_kube import FakeKube
 from fakes.fake_wrapper import FakeWrapper
@@ -70,17 +69,6 @@ class Env:
         if transcript:
             self.fake.sessions[snap.wrapper_session_id].turns_completed = 1
         return snap.wrapper_session_id
-
-
-@pytest_asyncio.fixture
-async def fake():
-    async with FakeWrapper() as fw:
-        yield fw
-
-
-@pytest_asyncio.fixture
-async def env(pool, dsn, fake) -> Env:
-    return Env(pool, dsn, fake)
 
 
 async def test_creates_session_for_ready_pod(env, fake):

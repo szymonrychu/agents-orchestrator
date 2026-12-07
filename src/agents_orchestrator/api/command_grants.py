@@ -73,7 +73,7 @@ class CommandGrantList(BaseModel):
 
 
 async def noop_on_grants_changed(session_id: uuid.UUID) -> bool:
-    """The hook of an app that was given none: nothing to push."""
+    """The hook of an app that was given none: nothing to push, so the push counts as taken."""
     return True
 
 
@@ -216,7 +216,14 @@ async def create_command_grant(
         text,
         transport=transport,
     )
-    pushed = await (getattr(state, "on_grants_changed", None) or noop_on_grants_changed)(target.id)
+    hook = getattr(state, "on_grants_changed", None) or noop_on_grants_changed
+    try:
+        pushed = await hook(target.id)
+    except Exception:
+        # The grant is stored; the sweep retries the push (the session is flagged).
+        log.exception("command grant push failed for session %s", target.slug)
+        getattr(state, "grant_push_failed", set()).add(target.id)
+        pushed = False
     return CommandGrantCreated(**view.model_dump(), push="ok" if pushed else "failed")
 
 

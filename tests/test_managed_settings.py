@@ -7,7 +7,6 @@ import json
 import httpx
 import pytest
 from pydantic import ValidationError
-from test_wrapper_session_bootstrap import Env, env, fake  # noqa: F401
 
 from agents_orchestrator.api import sessions as sessions_api
 from agents_orchestrator.db import sessions
@@ -94,14 +93,14 @@ class Recording(WrapperClient):
         return await super().create_session(*a, **kw)
 
 
-async def _rec(env, fake, err=None) -> Recording:  # noqa: F811
+async def _rec(env, fake, err=None) -> Recording:
     rec = Recording(fake.base_url, fake.token)
     rec.put_error = err
     env.client_override = rec
     return rec
 
 
-async def test_bootstrap_puts_overlay_before_create(env, fake):  # noqa: F811
+async def test_bootstrap_puts_overlay_before_create(env, fake):
     await env.session("alpha", wrapper={"managed_settings": OVERLAY})
     rec = await _rec(env, fake)
     await env.rec.reconcile_once()
@@ -109,14 +108,14 @@ async def test_bootstrap_puts_overlay_before_create(env, fake):  # noqa: F811
     assert len(fake.sessions) == 1
 
 
-async def test_bootstrap_without_overlay_does_not_put(env, fake):  # noqa: F811
+async def test_bootstrap_without_overlay_does_not_put(env, fake):
     await env.session("alpha")
     rec = await _rec(env, fake)
     await env.rec.reconcile_once()
     assert rec.calls == ["list_sessions", "create_session"]
 
 
-async def test_bootstrap_overlay_refused_records_failure(env, fake):  # noqa: F811
+async def test_bootstrap_overlay_refused_records_failure(env, fake):
     c = await env.session("alpha", wrapper={"managed_settings": OVERLAY})
     rec = await _rec(env, fake, WrapperError(422, "locked_key", "locked"))
     await env.rec.reconcile_once()
@@ -129,7 +128,7 @@ async def test_bootstrap_overlay_refused_records_failure(env, fake):  # noqa: F8
     assert failure.message == "managed settings refused: locked_key"
 
 
-async def test_bootstrap_overlay_5xx_is_deferred_not_recorded(env, fake):  # noqa: F811
+async def test_bootstrap_overlay_5xx_is_deferred_not_recorded(env, fake):
     c = await env.session("alpha", wrapper={"managed_settings": OVERLAY})
     rec = await _rec(env, fake, WrapperError(503, "unavailable", "x"))
     await env.rec.reconcile_once()

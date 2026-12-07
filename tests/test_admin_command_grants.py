@@ -129,7 +129,9 @@ async def test_expired_grant_is_not_listed(rig):
     assert (await rig.get()).json()["items"] == []
     async with rig.pool.connection() as conn:
         assert await command_grants.list_all_live(conn, datetime.now(UTC)) == []
-        assert await command_grants.delete_expired(conn, datetime.now(UTC)) == [rig.target.id]
+        now = datetime.now(UTC)
+        assert await command_grants.expired_sessions(conn, now) == [rig.target.id]
+        assert await command_grants.delete_expired(conn, rig.target.id, now) == 1
     assert await rows(rig.pool) == []
 
 

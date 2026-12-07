@@ -182,6 +182,7 @@ def create_app(  # noqa: PLR0915
     app.state.listener = listener
     app.state.wrapper_http = None
     app.state.grant_push_failed = set()  # sessions whose last overlay push failed (sweep retries)
+    app.state.grant_push_locks = {}  # one asyncio.Lock per session id, see command_grant_sweep
     app.state.on_grants_changed = lambda session_id: command_grant_sweep.push_session(
         app, session_id
     )

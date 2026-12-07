@@ -83,9 +83,20 @@ async def list_all_live(conn: psycopg.AsyncConnection, now: datetime) -> list[Co
     return list(await cur.fetchall())
 
 
-async def delete_expired(conn: psycopg.AsyncConnection, now: datetime) -> list[uuid.UUID]:
-    """Delete the expired grants; the ids of the sessions that lost one (each once)."""
+async def expired_sessions(conn: psycopg.AsyncConnection, now: datetime) -> list[uuid.UUID]:
+    """The sessions that still hold an expired grant row (each once)."""
     cur = await conn.execute(
-        "DELETE FROM command_grants WHERE expires_at <= %s RETURNING session_id", (now,)
+        "SELECT DISTINCT session_id FROM command_grants WHERE expires_at <= %s", (now,)
     )
     return sorted({row[0] for row in await cur.fetchall()}, key=str)
+
+
+async def delete_expired(
+    conn: psycopg.AsyncConnection, session_id: uuid.UUID, now: datetime
+) -> int:
+    """Delete the expired grants of one session; how many went."""
+    cur = await conn.execute(
+        "DELETE FROM command_grants WHERE session_id = %s AND expires_at <= %s",
+        (session_id, now),
+    )
+    return cur.rowcount
