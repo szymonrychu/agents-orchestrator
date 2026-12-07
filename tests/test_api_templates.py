@@ -136,7 +136,7 @@ async def test_broken_override_falls_back_to_the_default():
 @pytest.mark.parametrize(
     ("trigger", "wording", "absent"),
     [
-        ("created", "started with spec S-9 attached", "approved"),
+        ("created", "started with spec S-9 attached", "All decisions"),
         ("approved", "approved - take it into implementation now", "All decisions"),
         ("unblocked", "All decisions on spec S-9 were answered - continue", "approved"),
     ],
@@ -145,6 +145,10 @@ async def test_default_branches_on_trigger(trigger, wording, absent):
     text = rendering.render_spec_start(None, {**SPEC_CONTEXT, "trigger": trigger})
     assert wording in text
     assert absent not in text
-    if trigger != "created":
+    assert "close every task of the spec" in text
+    assert "push retro.md, archive the spec, then self-close" in text
+    if trigger == "created":
+        assert "orchestrator_spec_update status approved" in text
+    else:
         assert "claim the gate task if it is not yet claimed" in text
         assert "T-9" in text
