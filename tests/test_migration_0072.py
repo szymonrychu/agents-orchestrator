@@ -48,7 +48,7 @@ def test_migration_0072_strips_openwebui(empty_dsn, tmp_path, table):
         "0076",
         "0077",
         "0078",
-        "0079",
+        "0080",
     ]
     with psycopg.connect(empty_dsn, autocommit=True) as c:
         if table == "proposals":
