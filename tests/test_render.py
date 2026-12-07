@@ -1083,6 +1083,9 @@ def test_system_append_has_room_prompt():
     sl = config_of(render.render_session(leader, settings, TOKENS))
     assert render.SUPERLEADER_ROOM_PROMPT in sl["prompts"]["system_append"]
     assert render.PROJECT_ROOM_PROMPT not in sl["prompts"]["system_append"]
+    brief_rule = "A brief to another session names only projects and tasks in that session's own"
+    assert brief_rule in sl["prompts"]["system_append"]
+    assert brief_rule not in regular["prompts"]["system_append"]
 
 
 def test_system_append_tells_to_save_a_volume_only_with_backup_on():
@@ -1370,6 +1373,26 @@ def test_subagent_tool_args_render_read_ops_of_allowed_tools_only():
         render.render_session(make_session(image="other.example/agent:1.0.0"), settings, TOKENS)
     )
     assert "subagent_allowed_tool_args" not in other["claude"]
+
+
+def test_subagent_tool_args_render_mindmap_reads_only_with_mindmap():
+    """S-169: mindmap_node/map/direction read ops are rendered only when mindmap is available."""
+    prefix = "mcp__any-mcp__orchestrator_"
+    reads = {
+        prefix + "mindmap_node": {"op": ["get", "history"]},
+        prefix + "mindmap_map": {"op": ["list", "get"]},
+        prefix + "mindmap_direction": {"op": ["list"]},
+    }
+    on = make_settings(agent_api_url=AGENT_URL, mindmap_url="http://mm:8082", mindmap_token="t")
+    off = make_settings(agent_api_url=AGENT_URL)
+    args_on = config_of(render.render_session(make_session(), on, TOKENS))["claude"][
+        "subagent_allowed_tool_args"
+    ]
+    args_off = config_of(render.render_session(make_session(), off, TOKENS))["claude"][
+        "subagent_allowed_tool_args"
+    ]
+    assert reads.items() <= args_on.items()
+    assert not set(reads) & set(args_off)
 
 
 def test_chat_prompt_room_is_an_id_and_status_updates_send_the_delta():

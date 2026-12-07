@@ -546,7 +546,10 @@ PROJECT_ROOM_PROMPT = (
 SUPERLEADER_ROOM_PROMPT = (
     "Hives coordinate in project rooms without you; read them with "
     "orchestrator_project_chat_read (project required) when you need the state of a project, "
-    'and post there with <project-post project="..."> only to step in.'
+    'and post there with <project-post project="..."> only to step in. '
+    "A brief to another session names only projects and tasks in that session's own projects "
+    "(orchestrator_sessions_list shows them); file or comment on a task in any other project "
+    "yourself."
 )
 
 HIVE_ENVELOPE_PROMPT = (

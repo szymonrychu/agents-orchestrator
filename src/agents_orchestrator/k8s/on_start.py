@@ -63,10 +63,10 @@ SUPERLEADER_TOOLS = [
 ]  # fmt: skip
 # Tools a subagent may call although every orchestrator tool is main-agent only (user decision
 # m1223): every route behind them is a GET. A merged tool with a write op (lock, project,
-# spec_queue, chat_notes, init_scripts, mindmap_map, ...) is not read-only, so its reads stay with
-# the main agent. Rendered as `claude.subagent_allowed_tools`, intersected with the pod's role list
-# at pod start (k8s/render.py). spec_pull and plan_export write files only in the working copy and
-# call GET routes only.
+# spec_queue, chat_notes, init_scripts, mindmap_map, ...) is not read-only, so its reads go through
+# READ_OPS instead. Rendered as `claude.subagent_allowed_tools`, intersected with the pod's role
+# list at pod start (k8s/render.py). spec_pull and plan_export write files only in the working
+# copy and call GET routes only.
 READ_ONLY_TOOLS: frozenset[str] = frozenset(
     {
         "me", "activity", "sessions_list", "session_get", "session_events",
@@ -82,6 +82,9 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
 READ_OPS: dict[str, dict[str, list[str]]] = {
     "chat_notes": {"op": ["get"]},
     "schedule": {"action": ["list", "get", "runs", "runs_all", "run_get"]},
+    "mindmap_node": {"op": ["get", "history"]},
+    "mindmap_map": {"op": ["list", "get"]},
+    "mindmap_direction": {"op": ["list"]},
 }
 
 
