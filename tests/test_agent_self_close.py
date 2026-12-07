@@ -354,3 +354,77 @@ async def test_plugin_tool_calls_route(pool, dsn):
     assert refused.is_error
     assert "not_leader" in refused.text
     assert (await close_columns(pool, other["id"]))[:2] == (None, None)
+
+
+async def test_close_reaches_every_live_superleader_once(pool, dsn):
+    """Every live superleader gets the reason (the creator among them only once); the closer and
+    a plain session get none."""
+    bosses = [await insert_session(pool, spec={"session_messaging": True}) for _ in range(2)]
+    for b in bosses:
+        await insert_agent(pool, b["id"], ordinal=0, ready=True)
+    c, _, _ = await hive(pool)
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE sessions SET created_by_session = %s WHERE id = %s", (bosses[0]["id"], c["id"])
+        )
+    r = await post_close(pool, dsn, c["id"], {"reason": "all done"})
+    assert r.status_code == 202, r.text
+    async with pool.connection() as conn:
+        cur = await conn.execute("SELECT session_id FROM messages WHERE notice = 'session_closed'")
+        rows = [sid for (sid,) in await cur.fetchall()]
+    assert sorted(map(str, rows)) == sorted(str(b["id"]) for b in bosses)
+
+
+def board_app(dsn, pool, handler):
+    settings = make_settings(dsn).model_copy(
+        update={"taskboard_url": "http://board", "taskboard_token": "tb"}
+    )
+    app = create_app(settings, pool)
+    app.state.taskboard_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return app
+
+
+async def close_with_board(pool, dsn, handler, session_id):
+    app = board_app(dsn, pool, handler)
+    async with client_for(app, IP0) as http:
+        return await http.post(
+            "/agent/v1/close", json={"reason": "done"}, headers=headers(session_id)
+        )
+
+
+@pytest.mark.parametrize("status", ["approved", "in_progress"])
+async def test_close_refused_while_an_assigned_spec_is_in_flight(pool, dsn, status):
+    c, _, _ = await hive(pool)
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(
+            200, json={"items": [{"key": "S-7", "status": status}], "next_cursor": None}
+        )
+
+    r = await close_with_board(pool, dsn, handler, c["id"])
+    assert_error(r, 409, "spec_in_progress")
+    assert "S-7" in r.json()["error"]["message"]
+    assert seen[0].url.params["assignee_session"] == str(c["id"])
+    assert (await close_columns(pool, c["id"]))[:2] == (None, None)
+
+
+@pytest.mark.parametrize("status", ["blocked", "archived"])
+async def test_close_allowed_for_a_blocked_or_archived_spec(pool, dsn, status):
+    c, _, _ = await hive(pool)
+    r = await close_with_board(
+        pool,
+        dsn,
+        lambda request: httpx.Response(
+            200, json={"items": [{"key": "S-7", "status": status}], "next_cursor": None}
+        ),
+        c["id"],
+    )
+    assert r.status_code == 202, r.text
+
+
+async def test_close_allowed_when_the_taskboard_is_down(pool, dsn):
+    c, _, _ = await hive(pool)
+    r = await close_with_board(pool, dsn, lambda request: httpx.Response(503), c["id"])
+    assert r.status_code == 202, r.text
