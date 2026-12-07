@@ -169,7 +169,6 @@ Every process reads `ORCH_*` variables (the contract `agents-orchestrator-settin
 | `ORCH_PROPOSAL_TTL_SECONDS` | `604800` | api | seconds (at least 3600) a change proposal stays open after its latest revision before it expires |
 | `ORCH_PROPOSALS_OPEN_MAX` | `20` | api | change proposals one session may have open, in rework or stale at once (409 `too_many_proposals` above) |
 | `ORCH_PROPOSAL_SWEEP_SECONDS` | `60` | api | seconds (at least 10), how often the api proposals sweeper runs (expiry, staleness, target gone) |
-| `ORCH_COMMAND_GRANT_SWEEP_SECONDS` | `60` | api | seconds (at least 10), how often the api re-pushes the managed-settings overlay of each session with an expired command grant or a failed last push, then deletes the expired rows (S-230); an expired grant can stay on a pod up to this long |
 | `ORCH_SESSION_MESSAGE_PAIR_MAX_PER_HOUR` | `30` | api | cross-session messages one pair of sessions may exchange, both directions, in the last hour (at least 1); above it a send is refused 429 `pair_budget` |
 | `ORCH_CHAT_URL` | empty | api | http or https base URL of the chat upstream (the matrix connector's agent listener); the chat relay calls `{ORCH_CHAT_URL}/chat/v1/...`. No query or fragment. Set together with `ORCH_CHAT_TOKEN` or neither; empty answers every `/agent/v1/chat/*` call 503 `chat_unconfigured` |
 | `ORCH_CHAT_TOKEN` | empty | api | bearer token the chat relay presents to the chat upstream (`Authorization: Bearer`); secret, never in a repr, a log line or an error body. Set together with `ORCH_CHAT_URL` or neither, else a settings error naming both |
@@ -893,6 +892,7 @@ The rule "services talk only through the queue or HTTP APIs, with no shared stat
 | `cache_sweep_settings` | api (`PUT /api/v1/backups/cleanup/settings`); the reconciler sweeper only reads it |
 | `cache_sweep_requests` | api (`POST /api/v1/backups/cleanup/run`); the reconciler sweeper only reads it |
 | `cache_sweeps` | reconciler (the sweeper); the api only reads it for the cleanup preview |
+| `command_grants` | api inserts (with `pushed_at` NULL); the reconciler only sets `pushed_at` (guarded `WHERE pushed_at IS NULL`, after the overlay reached every ready pod) and deletes expired rows after a push without them (S-230) |
 
 ### NOTIFY channels and polling fallbacks
 
@@ -900,7 +900,7 @@ NOTIFY payloads are wake-up hints that carry ids only. Every loop also polls, be
 
 | Channel | Payload | Sent by | Heard by |
 |---|---|---|---|
-| `session_changed` | `{session_id}` | api (sessions repository); reconciler on status writes and purge | reconciler, status stream |
+| `session_changed` | `{session_id}` | api (sessions repository, command grant insert); reconciler on status writes and purge | reconciler, status stream |
 | `agent_free` | `{session_id, agent_id}` | ingester | dispatcher |
 | `events` | `{session_id, max_id}` | ingester | events stream |
 | `status` | `{session_id}` | ingester, dispatcher, reconciler | status stream |
@@ -2003,6 +2003,7 @@ A superleader turns an owner-answered Go on a command approval into an exact-com
 - `POST` body `{approval_id, ttl_seconds?}` (`ttl_seconds` 1 to `ORCH_COMMAND_GRANT_MAX_TTL_SECONDS`, default 86400; omitted: `ORCH_COMMAND_GRANT_DEFAULT_TTL_SECONDS`, default 3600). The approval is read from the taskboard as the target session. It must be found, answered, answered Go (`{"choice": 0}`), asked by that session, with a non-empty single-line subject that has no `*`. The rule is exactly `Bash(<subject>)`, the subject stripped of surrounding whitespace only. 201 `{id, session, approval_id, task_key, rule, expires_at, confirmed_by}`; the approval's task gets a comment naming the approval, rule, expiry and the confirming superleader (a failed comment is logged only).
 - Errors: 403 `not_superleader`; 404 `not_found` (session) or `approval_not_found` (also an approval another session asked); 422 `approval_not_answered`, `approval_not_go`, `command_invalid`, `ttl_too_long`; 409 `grant_exists` (one grant per approval); 503 `taskboard_unavailable`. A refusal writes no grant.
 - `GET` answers `{items}`: the live (unexpired) grants of the session.
+- Push (asynchronous, no `push` field in the response): the insert NOTIFYs `session_changed` (no generation bump, no rollout) and the reconciler, in that pass and every pass after, PUTs the managed-settings overlay (the preset's `wrapper.managed_settings`, every key and allow entry kept, plus the session's live grant rules appended once to `permissions.allow`) to every ready pod of the session. Only when every pod took it are the pushed grants marked (`pushed_at`) and the expired rows deleted; a failed push changes nothing and the next pass retries. Expiry is eventual: an expired grant can stay on a pod up to `ORCH_RECONCILE_POLL_SECONDS` (plus failed retries). Each bootstrap of a pod PUTs the same composition, so a restarted pod gets the live grants back.
 
 ### Admin session spec edit (GET and PATCH /agent/v1/admin/sessions/{slug})
 

@@ -3,9 +3,9 @@
 A superleader turns an owner-answered Go on a command approval of a session into an exact-command
 allow grant that expires. The approval is read from the taskboard as the target session (an agent
 actor sees only the approvals it asked), so a grant can only come from that session's own Go. The
-rule is exactly `Bash(<subject>)`. The grants reach the session's pods through
-`app.state.on_grants_changed` (an async callable taking the session id, True when every pod took the
-overlay; `api/command_grant_sweep.push_session`), which the create response reports as `push`.
+rule is exactly `Bash(<subject>)`. The api only stores the grant; its insert NOTIFYs
+`session_changed`, and the reconciler pushes the live grants into the managed-settings overlay of
+the session's pods (`reconciler/command_grants.py`), so the push is asynchronous.
 
 The taskboard approval carries no command discriminator: any answered Go approval of the session is
 accepted, and its subject is taken as the command. The superleader's confirmation (the caller of
@@ -15,9 +15,8 @@ this route) is the only guard that the approval is about that command; no code c
 from __future__ import annotations
 
 import logging
-import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
@@ -64,17 +63,8 @@ class CommandGrantView(BaseModel):
     confirmed_by: str
 
 
-class CommandGrantCreated(CommandGrantView):
-    push: Literal["ok", "failed"]  # "failed": the sweep retries the push, the grant stands
-
-
 class CommandGrantList(BaseModel):
     items: list[CommandGrantView]
-
-
-async def noop_on_grants_changed(session_id: uuid.UUID) -> bool:
-    """The hook of an app that was given none: nothing to push, so the push counts as taken."""
-    return True
 
 
 def _view(grant: grants_repo.CommandGrant, slug: str) -> CommandGrantView:
@@ -139,7 +129,7 @@ async def _target(pool: Pool, slug: str) -> sessions_repo.Session:
 @router.post(
     "/sessions/{slug}/command-grants",
     status_code=201,
-    response_model=CommandGrantCreated,
+    response_model=CommandGrantView,
     responses={
         403: FORBIDDEN,
         404: {"description": "approval_not_found or not_found: no such approval or session"},
@@ -150,7 +140,7 @@ async def _target(pool: Pool, slug: str) -> sessions_repo.Session:
 )
 async def create_command_grant(
     slug: str, body: CommandGrantIn, request: Request, pool: Pool, settings: Cfg
-) -> CommandGrantCreated:
+) -> CommandGrantView:
     """Grant the target session the exact command of its owner-answered Go approval until the TTL
     (default `command_grant_default_ttl_seconds`, at most `command_grant_max_ttl_seconds`)."""
     _, caller = caller_of(request)
@@ -163,8 +153,7 @@ async def create_command_grant(
         )
     note_detail(request, approval_id=body.approval_id, ttl_seconds=ttl)
     target = await _target(pool, slug)
-    state = request.app.state
-    transport = getattr(state, "taskboard_transport", None)
+    transport = getattr(request.app.state, "taskboard_transport", None)
     try:
         approval = await taskboard_client.get_approval(
             settings,
@@ -216,15 +205,7 @@ async def create_command_grant(
         text,
         transport=transport,
     )
-    hook = getattr(state, "on_grants_changed", None) or noop_on_grants_changed
-    try:
-        pushed = await hook(target.id)
-    except Exception:
-        # The grant is stored; the sweep retries the push (the session is flagged).
-        log.exception("command grant push failed for session %s", target.slug)
-        getattr(state, "grant_push_failed", set()).add(target.id)
-        pushed = False
-    return CommandGrantCreated(**view.model_dump(), push="ok" if pushed else "failed")
+    return view
 
 
 @router.get(

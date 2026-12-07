@@ -280,23 +280,6 @@ async def fetch_inflight(
         return None
 
 
-async def put_managed_settings(
-    app: FastAPI, settings: Settings, agent: agents_repo.Agent, overlay: dict[str, Any]
-) -> bool:
-    """PUT the managed-settings overlay to an agent's wrapper; False when it cannot take it."""
-    if not agent.url:
-        return False
-    client = WrapperClient(
-        agent.url, tokens_for(settings, agent.session_id).auth, http=get_client(app)
-    )
-    try:
-        await client.put_managed_settings(overlay)
-    except (WrapperError, WrapperUnreachable) as exc:
-        log.warning("managed settings push to %s failed: %s", agent.pod_name, type(exc).__name__)
-        return False
-    return True
-
-
 # ------------------------------------------------------------------------------ file routes
 
 router = APIRouter(prefix="/api/v1")

@@ -44,7 +44,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -78,6 +78,7 @@ from agents_orchestrator.k8s.render import pod_url, render_session
 from agents_orchestrator.reconciler import session_volumes
 from agents_orchestrator.reconciler.cache import CacheRunner
 from agents_orchestrator.reconciler.checks import CheckRunner
+from agents_orchestrator.reconciler.command_grants import GrantPusher
 from agents_orchestrator.reconciler.discard_hook import HookResult, resolve_hooks, run_discard_hook
 from agents_orchestrator.reconciler.init import InitGate, InitRunner
 from agents_orchestrator.reconciler.rollout import BUSY, LEADS, Replacer, agent_pods, terminating
@@ -243,6 +244,9 @@ class Reconciler:
             if wrapper_factory is not None
             else None
         )
+        self.grants = (
+            GrantPusher(pool, wrapper_factory, settings) if wrapper_factory is not None else None
+        )
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -376,6 +380,7 @@ class Reconciler:
         async with self.pool.connection() as conn:
             rows = await sessions.list_sessions(conn)
         self._prune_session_locks({r.id for r in rows})
+        grants = await self.grants.pending(datetime.now(UTC)) if self.grants else set()
         for session in self._hook_order(rows):
             try:
                 async with self._session_lock(session.id):
@@ -383,6 +388,8 @@ class Reconciler:
                         await self._discard(session)
                     else:
                         await self._converge(session)
+                        if session.id in grants:
+                            await self._push_grants(session)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -784,6 +791,14 @@ class Reconciler:
             ]
         token = tokens_for(self.settings, session.id).auth
         return await self.bootstrapper.bootstrap_many(agents, session.spec, token)
+
+    async def _push_grants(self, session: Session) -> None:
+        """Push the session's command grants (S-230); a failure is logged and retried next pass."""
+        assert self.grants is not None
+        try:
+            await self.grants.push(session)
+        except Exception:
+            log.exception("command grant push of session %s failed", session.slug)
 
     async def _agents_exist(self, slug: str) -> bool:
         """The session's StatefulSet or one of its agent pods exists."""

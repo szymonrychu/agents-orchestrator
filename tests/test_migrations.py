@@ -2703,3 +2703,15 @@ def test_0048_columns(empty_dsn):
                 (table, column),
             ).fetchone()
             assert row == ("timestamp with time zone", "YES", None)
+
+
+def test_0079_command_grants_pushed_at_nullable_and_idempotent(empty_dsn):
+    run_migrations(empty_dsn)
+    sql = (MIGRATIONS_DIR / "0079_command_grants_pushed_at.sql").read_text()
+    with psycopg.connect(empty_dsn, autocommit=True) as c:
+        c.execute(sql)  # a second run changes nothing
+        row = c.execute(
+            "SELECT data_type, is_nullable, column_default FROM information_schema.columns"
+            " WHERE table_name = 'command_grants' AND column_name = 'pushed_at'"
+        ).fetchone()
+    assert row == ("timestamp with time zone", "YES", None)

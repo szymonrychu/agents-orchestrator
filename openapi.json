@@ -1653,59 +1653,6 @@
         "title": "CommandAccepted",
         "type": "object"
       },
-      "CommandGrantCreated": {
-        "properties": {
-          "approval_id": {
-            "title": "Approval Id",
-            "type": "integer"
-          },
-          "confirmed_by": {
-            "title": "Confirmed By",
-            "type": "string"
-          },
-          "expires_at": {
-            "format": "date-time",
-            "title": "Expires At",
-            "type": "string"
-          },
-          "id": {
-            "title": "Id",
-            "type": "integer"
-          },
-          "push": {
-            "enum": [
-              "ok",
-              "failed"
-            ],
-            "title": "Push",
-            "type": "string"
-          },
-          "rule": {
-            "title": "Rule",
-            "type": "string"
-          },
-          "session": {
-            "title": "Session",
-            "type": "string"
-          },
-          "task_key": {
-            "title": "Task Key",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "session",
-          "approval_id",
-          "task_key",
-          "rule",
-          "expires_at",
-          "confirmed_by",
-          "push"
-        ],
-        "title": "CommandGrantCreated",
-        "type": "object"
-      },
       "CommandGrantIn": {
         "properties": {
           "approval_id": {
@@ -15968,7 +15915,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CommandGrantCreated"
+                  "$ref": "#/components/schemas/CommandGrantView"
                 }
               }
             },
