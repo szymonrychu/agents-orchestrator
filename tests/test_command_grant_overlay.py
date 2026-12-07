@@ -259,3 +259,29 @@ async def test_sweep_repush_keeps_preset_overlay_and_allow_entries(rig):
     for _, o in rig.wrapper.puts:
         assert o["enabledPlugins"] == OVERLAY["enabledPlugins"]
         assert allow_of(o) == ["Bash(ls)"]
+
+
+async def test_grant_expiring_during_push_is_not_deleted_and_is_revoked_next_pass(rig):
+    assert (await rig.create(ttl_seconds=3600)).status_code == 201
+    async with rig.pool.connection() as conn:
+        await conn.execute("UPDATE command_grants SET expires_at = now() + interval '1 second'")
+    rig.app.state.grant_push_failed.add(rig.target.id)
+    rig.wrapper.puts.clear()
+    rig.wrapper.hold = asyncio.Event()
+    hold = rig.wrapper.hold
+    sweep = asyncio.create_task(command_grant_sweep.sweep_once(rig.app))
+    await rig.wrapper.started.wait()  # the push read the grant as live
+    await asyncio.sleep(1.3)  # the grant expires while the push is in flight
+    hold.set()
+    await sweep
+    assert all(RULE in json.dumps(o) for _, o in rig.wrapper.puts)
+    async with rig.pool.connection() as conn:
+        cur = await conn.execute("SELECT count(*) FROM command_grants")
+        assert (await cur.fetchone())[0] == 1  # not deleted: the pods still carry the rule
+    rig.wrapper.puts.clear()
+    await command_grant_sweep.sweep_once(rig.app)
+    assert len(rig.wrapper.puts) == 2
+    assert all(RULE not in json.dumps(o) for _, o in rig.wrapper.puts)
+    async with rig.pool.connection() as conn:
+        cur = await conn.execute("SELECT count(*) FROM command_grants")
+        assert (await cur.fetchone())[0] == 0

@@ -39,14 +39,15 @@ from agents_orchestrator.wrapper.models import WrapperError, WrapperUnreachable
 log = logging.getLogger(__name__)
 
 
-async def push_session(app: FastAPI, session_id: uuid.UUID) -> bool:
-    """PUT the session's overlay to each of its ready pods; True when every pod took it."""
+async def push_session(app: FastAPI, session_id: uuid.UUID, now: datetime | None = None) -> bool:
+    """PUT the session's overlay to each of its ready pods; True when every pod took it. `now` is
+    the cutoff separating live from expired grants (default: the moment the push starts)."""
     lock = app.state.grant_push_locks.setdefault(session_id, asyncio.Lock())
     async with lock:
-        return await _push_locked(app, session_id)
+        return await _push_locked(app, session_id, now or datetime.now(UTC))
 
 
-async def _push_locked(app: FastAPI, session_id: uuid.UUID) -> bool:
+async def _push_locked(app: FastAPI, session_id: uuid.UUID, now: datetime) -> bool:
     settings: Settings = app.state.settings
     failed: set[uuid.UUID] = app.state.grant_push_failed
     async with app.state.pool.connection() as conn:
@@ -61,7 +62,7 @@ async def _push_locked(app: FastAPI, session_id: uuid.UUID) -> bool:
             for a in await agents_repo.list_agents(conn, session_id)
             if a.url and a.ready and a.gone_at is None
         ]
-        grants = await grants_repo.list_live(conn, session_id, datetime.now(UTC))
+        grants = await grants_repo.list_live(conn, session_id, now)
     preset = session.spec.wrapper.managed_settings if session.spec.wrapper else None
     overlay = compose_overlay(preset, [g.rule for g in grants]) or {}
     token = tokens_for(settings, session_id).auth
@@ -95,9 +96,12 @@ async def sweep_once(app: FastAPI) -> None:
         expired = await grants_repo.expired_sessions(conn, datetime.now(UTC))
     for session_id in sorted({*expired, *app.state.grant_push_failed}, key=str):
         try:
-            if await push_session(app, session_id):
+            # One cutoff for the push's live filter and the delete: a grant that expires while the
+            # push runs was pushed as live, so its row stays and the next pass revokes it.
+            cutoff = datetime.now(UTC)
+            if await push_session(app, session_id, cutoff):
                 async with app.state.pool.connection() as conn:
-                    await grants_repo.delete_expired(conn, session_id, datetime.now(UTC))
+                    await grants_repo.delete_expired(conn, session_id, cutoff)
         except asyncio.CancelledError:
             raise
         except Exception:
