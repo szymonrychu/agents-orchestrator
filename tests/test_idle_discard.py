@@ -356,6 +356,28 @@ async def test_user_discard_notifies_unanswered_senders_once(pool, dsn):
     assert rows[0][1].startswith(f"{s['slug']} closed without answering your message(s) ")
 
 
+async def test_inactivity_flip_tells_every_live_superleader(pool):
+    """A flip of an asked close (not a self close, told at its request) queues the reason as a
+    session_closed notice to each live superleader, not to the closed session."""
+    boss = [await insert_session(pool, spec={"session_messaging": True}) for _ in range(2)]
+    for b in boss:
+        await insert_agent(pool, b["id"], ordinal=0, ready=True)
+    s, _ = await _closing_session(pool)
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE sessions SET close_reason = 'inactive for a day' WHERE id = %s", (s["id"],)
+        )
+    assert await _run(pool) == [s["id"]]
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT session_id, text FROM messages WHERE notice = 'session_closed'"
+        )
+        rows = await cur.fetchall()
+    text = f"{s['slug']} is closing: inactive for a day"
+    assert sorted(map(str, (r[0] for r in rows))) == sorted(str(b["id"]) for b in boss)
+    assert {r[1] for r in rows} == {text}
+
+
 async def test_a_later_failing_flip_keeps_an_earlier_flips_notice(pool):
     """Each flipped session tells its unanswered senders right after its own commit, so a sweep
     that fails on a later candidate keeps the notices of the flips it already committed."""

@@ -1723,7 +1723,7 @@ def test_session_close_columns_apply_after_a_database_already_at_0027(empty_dsn,
     # 0030 backfills close_kind from close_requested_at, so it waits for 0026 as well; 0035 and
     # 0038, 0043, 0047 to 0055, 0066, 0067, 0070 and 0071 need the messages.notice column of 0030,
     # 0041, 0045, 0062 and 0072 the proposal tables of 0038, 0074 the handoff table of 0051, 0077
-    # the session_hooks table of 0070
+    # and 0078 the session_hooks table of 0070
     skipped = (
         "0026_",
         "0030_",
@@ -1756,6 +1756,7 @@ def test_session_close_columns_apply_after_a_database_already_at_0027(empty_dsn,
         "0075_",
         "0076_",
         "0077_",
+        "0078_",
     )
     for path in MIGRATIONS_DIR.glob("*.sql"):
         if not path.name.startswith(skipped):
@@ -1794,6 +1795,7 @@ def test_session_close_columns_apply_after_a_database_already_at_0027(empty_dsn,
         "0075",
         "0076",
         "0077",
+        "0078",
     ]
     assert {"close_requested_at", "close_reason"} <= _columns(empty_dsn, "sessions")
 

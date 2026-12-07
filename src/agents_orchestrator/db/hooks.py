@@ -30,9 +30,13 @@ from agents_orchestrator.spec import SLUG_MAX
 log = logging.getLogger(__name__)
 
 Kind = Literal[
-    "at", "every", "usage", "session_stopped", "spec_created", "spec_updated", "decision_answered"
+    "at", "every", "usage", "session_stopped", "spec_created", "spec_updated", "decision_answered",
+    "task_updated",
 ]  # fmt: skip
-EventKind = Literal["spec_created", "spec_updated", "decision_answered"]
+EventKind = Literal["spec_created", "spec_updated", "decision_answered", "task_updated"]
+# The `detail`s of a taskboard task_updated event a hook fires on (it sends exactly one of status,
+# assignee, comment or fields).
+TASK_HOOK_DETAILS = ("status", "assignee", "comment")
 Metric = Literal["seven_day", "five_hour"]
 METRICS: tuple[Metric, ...] = ("seven_day", "five_hour")
 NOTICE = "hook"
@@ -55,6 +59,7 @@ FIELDS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "spec_created": (frozenset(), frozenset({"project", "once"})),
     "spec_updated": (frozenset(), frozenset({"spec", "project", "by_user", "once"})),
     "decision_answered": (frozenset(), frozenset({"task", "project", "once"})),
+    "task_updated": (frozenset(), frozenset({"task", "project", "by_user", "once"})),
 }
 
 
@@ -146,6 +151,8 @@ class Event:
     task: str | None = None
     actor_kind: str = "user"
     detail: str | None = None
+    #: the session that caused the event, when it was one (S-271)
+    actor_session: uuid.UUID | None = None
 
 
 def field_problem(kind: str, given: set[str]) -> str | None:
@@ -496,6 +503,10 @@ CASE h.kind
     AND (%(kind)s = 'spec_updated' OR %(spec)s IS NOT NULL)
   WHEN 'decision_answered' THEN
     CASE WHEN h.task_key IS NOT NULL THEN h.task_key = %(task)s ELSE h.project = %(project)s END
+  WHEN 'task_updated' THEN
+    (CASE WHEN h.task_key IS NOT NULL THEN h.task_key = %(task)s ELSE h.project = %(project)s END)
+    AND (NOT h.by_user OR %(actor)s = 'user')
+    AND %(detail)s::text = ANY(%(task_details)s::text[])
   ELSE false
 END
 """
@@ -521,6 +532,8 @@ async def fire_event(
         "spec": event.spec,
         "task": event.task,
         "actor": event.actor_kind,
+        "detail": event.detail,
+        "task_details": list(TASK_HOOK_DETAILS),
     }
     await _revive(conn, start, f"{_EVENT_KIND} AND {_PRESET_SCOPE} AND {_EVENT_MATCH}", params)
     async with conn.transaction():

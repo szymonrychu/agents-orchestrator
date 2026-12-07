@@ -355,6 +355,22 @@ async def get_spec(http: httpx.AsyncClient, settings: Settings, key: str) -> Spe
         raise TaskboardUnavailable(type(exc).__name__) from None
 
 
+async def specs_by_assignee(
+    http: httpx.AsyncClient, settings: Settings, session_id: uuid.UUID
+) -> list[dict[str, str]]:
+    """The `{key, status}` of every spec whose assignee is `session_id`; raises
+    `TaskboardUnavailable` when they cannot be read."""
+    response = await _spec_call(http, settings, "GET", f"/specs?assignee_session={session_id}")
+    if not response.is_success:
+        raise TaskboardUnavailable(f"status {response.status_code}")
+    try:
+        return [
+            {"key": str(r["key"]), "status": str(r["status"])} for r in response.json()["items"]
+        ]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise TaskboardUnavailable(type(exc).__name__) from None
+
+
 async def spec_gate_task(http: httpx.AsyncClient, settings: Settings, key: str) -> str | None:
     """The key of the spec's gate task, None when it has none; raises like `get_spec`."""
     response = await _spec_call(http, settings, "GET", f"/specs/{key}/gate")

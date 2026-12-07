@@ -1173,6 +1173,7 @@ async def discard_idle(
     )
 
     unanswered: dict[uuid.UUID, tuple[str, list[session_messaging.Unhandled]]] = {}
+    closing: dict[uuid.UUID, str] = {}
 
     async def flip(session_id: uuid.UUID, row: dict[str, Any]) -> str:
         await conn.execute(_FLIP, (session_id,))
@@ -1183,11 +1184,20 @@ async def discard_idle(
             row["slug"],
             await session_messaging.unhandled_inbound(conn, session_id),
         )
+        if row["close_kind"] != "self":  # a self close told the superleaders at its request
+            closing[session_id] = f"{row['slug']} is closing: {row['close_reason']}"
         return ""
 
     async def tell(session_id: uuid.UUID) -> None:
         slug, pending = unanswered.pop(session_id)
         await session_messaging.notify_unanswered(conn, slug, pending)
+        if text := closing.pop(session_id, None):
+            await session_messaging.notify_superleaders(
+                conn,
+                text,
+                notice=session_messaging.NOTICE_SESSION_CLOSED,
+                exclude=[session_id],
+            )
         await hooks.notify_stopped(conn, session_id, slug, start)
 
     params = {"grace": close_grace_seconds}

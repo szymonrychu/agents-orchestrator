@@ -113,7 +113,7 @@ from agents_orchestrator import (
     taskboard_client,
 )
 from agents_orchestrator.api.scope import scope_of
-from agents_orchestrator.db import handoffs, leadership, queue, status
+from agents_orchestrator.db import handoffs, leadership, queue, session_messaging, status
 from agents_orchestrator.db import sessions as sessions_repo
 from agents_orchestrator.db.eligibility import (
     BACKGROUND_BUSY,
@@ -303,15 +303,6 @@ WHERE h.session_id = %(session)s AND {_STOPPED_EX_LEADER} AND {_DELIVERED}
 ORDER BY h.id
 """
 
-# The live superleader sessions (`spec.session_messaging`) besides `%s`, the escalated
-# session. A superleader's scope is every project (`api/scope.scope_of`), so each covers it.
-_SUPERLEADERS = """
-SELECT c.id FROM sessions c
-WHERE c.desired = 'active' AND c.id <> %s
-  AND COALESCE((c.spec->>'session_messaging')::boolean, false)
-  AND EXISTS (SELECT 1 FROM agents a WHERE a.session_id = c.id AND a.gone_at IS NULL)
-ORDER BY c.id
-"""
 ESCALATION_LABEL = "context-pressure"
 
 # What the pass needs to know about one agent. `idle`: idle, no turn, no background subagent.
@@ -813,7 +804,7 @@ class _Pass:
         elif row.phase != "pressuring":
             return
         text = await escalation_text(self.conn, row, level, subject["context_pct"], waiting_on)
-        targets = await _all(self.conn, _SUPERLEADERS, (self.session["id"],))
+        targets = await session_messaging.live_superleaders(self.conn, exclude=[self.session["id"]])
 
         async def send() -> bool:
             ids = []
@@ -822,7 +813,7 @@ class _Pass:
                     ids.append(
                         await queue.enqueue_message(
                             self.conn,
-                            target["id"],
+                            target,
                             text,
                             lane="regular",
                             notice="handoff_escalation",

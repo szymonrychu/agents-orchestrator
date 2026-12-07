@@ -162,6 +162,43 @@ async def not_inbound(
     return sorted(set(ids) - own)
 
 
+# The live superleader sessions (`spec.session_messaging`) besides `%s`. A superleader's scope is
+# every project (`api/scope.scope_of`), so each covers any session or task.
+_SUPERLEADERS = """
+SELECT c.id FROM sessions c
+WHERE c.desired = 'active' AND c.id <> ALL(%s)
+  AND COALESCE((c.spec->>'session_messaging')::boolean, false)
+  AND EXISTS (SELECT 1 FROM agents a WHERE a.session_id = c.id AND a.gone_at IS NULL)
+ORDER BY c.id
+"""
+
+
+async def live_superleaders(
+    conn: psycopg.AsyncConnection, *, exclude: Sequence[uuid.UUID | None] = ()
+) -> list[uuid.UUID]:
+    """The audience of every orchestrator notice to superleaders: live sessions with
+    `session_messaging` and a live agent, except `exclude`."""
+    async with conn.cursor() as cur:
+        await cur.execute(_SUPERLEADERS, ([i for i in exclude if i is not None],))
+        return [row[0] for row in await cur.fetchall()]
+
+
+async def notify_superleaders(
+    conn: psycopg.AsyncConnection,
+    text: str,
+    *,
+    notice: str,
+    exclude: Sequence[uuid.UUID | None] = (),
+) -> None:
+    """Queue `text` as a `notice` message into every live superleader but `exclude`; a failure
+    for one (it is being deleted) is logged and never stops the others."""
+    for target in await live_superleaders(conn, exclude=exclude):
+        try:
+            await queue.enqueue_message(conn, target, text, lane="regular", notice=notice)
+        except Exception:
+            log.warning("%s notice to superleader %s not queued", notice, target, exc_info=True)
+
+
 async def notify_closed(conn: psycopg.AsyncConnection, requester: uuid.UUID, text: str) -> None:
     """Queue a `session_closed` notice to `requester`; a requester closing itself is skipped."""
     try:

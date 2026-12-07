@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from factories import attach_preset, two_project_fixture
+from factories import attach_preset, insert_agent, insert_session, two_project_fixture
 from psycopg.rows import dict_row
 from test_api_agent import AGENT_PORT, KEY, headers
 from test_api_sessions import assert_error
@@ -226,6 +226,10 @@ def _ans(**over) -> dict:
     return _ev("decision_answered", task="T-1", **over)
 
 
+def _tu(detail: str = "status", **over) -> dict:
+    return _ev("task_updated", task="T-1", detail=detail, **over)
+
+
 async def test_event_fires_matching_hooks_into_their_sessions(api, seats):
     h = (await api.create(seats["A2"], kind="spec_updated", spec="S-7")).json()["id"]
     r = await api.event(_ev(spec="S-7", detail="answered questions"))
@@ -268,17 +272,71 @@ async def test_event_fires_matching_hooks_into_their_sessions(api, seats):
             1,
         ),
         ({"kind": "decision_answered", "task": "T-1"}, _ans(spec="S-7"), 1),
+        ({"kind": "task_updated", "task": "T-1"}, _tu("status"), 1),
+        ({"kind": "task_updated", "task": "T-1"}, _tu("assignee"), 1),
+        ({"kind": "task_updated", "task": "T-1"}, _tu("comment"), 1),
+        ({"kind": "task_updated", "task": "T-1"}, _tu("fields"), 0),
+        ({"kind": "task_updated", "task": "T-2"}, _tu("status"), 0),
+        ({"kind": "task_updated"}, _tu("status"), 1),
+        ({"kind": "task_updated"}, _tu("status", project="b"), 0),
     ],
     ids=[
         "by-user-skips-agent", "any-actor", "project-match", "other-spec", "created",
         "kind-mismatch", "task-match", "other-task", "decision-project", "outside-owner-scope",
         "answer-fires-spec-hook", "answer-other-spec", "answer-without-spec", "answer-project-hook",
         "answer-by-user-skips-agent", "answer-any-actor", "answer-still-fires-decision-hook",
+        "task-status", "task-assignee", "task-comment", "task-fields-skipped", "task-other-key",
+        "task-project", "task-outside-owner-scope",
     ],
 )  # fmt: skip
 async def test_event_matching(api, seats, hook, event, fired):
     assert (await api.create(seats["A2"], **hook)).status_code == 201
     assert (await api.event(event)).json() == {"fired": fired}
+
+
+async def _second_superleader(pool, name: str = "boss2") -> dict:
+    row = await insert_session(pool, slug=name, spec={"replicas": 1, "session_messaging": True})
+    await insert_agent(pool, row["id"], ordinal=0, ready=True)
+    return row
+
+
+async def _all_texts(pool, session_id) -> list[str]:
+    async with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT text FROM messages WHERE session_id = %s ORDER BY id", (session_id,)
+        )
+        return [r["text"] for r in await cur.fetchall()]
+
+
+@pytest.mark.parametrize(
+    "event,text",
+    [
+        (_ev("spec_created", spec="S-9"), "spec_created a S-9 by user"),
+        (_ev(spec="S-9", detail="status approved"), "spec_updated a S-9 status approved by user"),
+        (_ans(spec="S-9"), "decision_answered a S-9 by user"),
+        (_tu("fields"), "task_updated a T-1 fields by user"),
+    ],
+    ids=["spec-created", "spec-status", "decision-answered", "task-fields"],
+)
+async def test_event_notifies_every_live_superleader(api, seats, pool, event, text):
+    boss2 = await _second_superleader(pool)
+    assert (await api.event(event)).status_code == 200
+    assert await _all_texts(pool, seats["S"].id) == [text]
+    assert await _all_texts(pool, boss2["id"]) == [text]
+    assert await _all_texts(pool, seats["A2"].id) == []
+
+
+async def test_event_skips_superleader_notice_for_other_spec_updates(api, seats, pool):
+    assert (await api.event(_ev(spec="S-9", detail="document"))).status_code == 200
+    assert await _all_texts(pool, seats["S"].id) == []
+
+
+async def test_event_does_not_notify_the_actor_session(api, seats, pool):
+    boss2 = await _second_superleader(pool)
+    r = await api.event(_tu("status", actor_session=str(seats["S"].id)))
+    assert r.status_code == 200, r.text
+    assert await _all_texts(pool, seats["S"].id) == []
+    assert await _all_texts(pool, boss2["id"]) == ["task_updated a T-1 status by user"]
 
 
 async def test_superleader_spec_hook_fires_for_any_project(api, seats):

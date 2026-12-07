@@ -30,7 +30,7 @@ from agents_orchestrator import (
     taskboard_client,
 )
 from agents_orchestrator.api import projects as projects_api
-from agents_orchestrator.api import schemas, session_limits, workspace
+from agents_orchestrator.api import schemas, session_limits, spec_start, workspace
 from agents_orchestrator.api import sessions as sessions_api
 from agents_orchestrator.api.errors import ApiError
 from agents_orchestrator.api.scope import ALL_PROJECTS, scope_of
@@ -62,6 +62,7 @@ from agents_orchestrator.db import sessions as sessions_repo
 from agents_orchestrator.db import volumes as volumes_repo
 from agents_orchestrator.dispatcher import feed
 from agents_orchestrator.dispatcher import hive as hive_push
+from agents_orchestrator.settings import Settings
 from agents_orchestrator.spec import WORKDIR_ROOT
 from agents_orchestrator.tokens import tokens_for
 
@@ -340,6 +341,33 @@ async def scale(
     )
 
 
+_SPEC_IN_FLIGHT = frozenset({"approved", "in_progress"})
+
+
+async def _refuse_spec_in_flight(
+    request: Request, settings: Settings, session_id: uuid.UUID
+) -> None:
+    """409 `spec_in_progress` while a spec assigned to the session is approved or in_progress:
+    its owner finishes and archives it, or blocks it on the user (an open decision or approval).
+    A taskboard that cannot answer is logged and allows the close."""
+    if not settings.taskboard_available:
+        return
+    try:
+        specs = await taskboard_client.specs_by_assignee(
+            spec_start.http_client(request.app), settings, session_id
+        )
+    except taskboard_client.TaskboardUnavailable as exc:
+        log.warning("self_close spec guard skipped, taskboard unavailable: %s", exc)
+        return
+    if held := next((s["key"] for s in specs if s["status"] in _SPEC_IN_FLIGHT), None):
+        raise ApiError(
+            409,
+            "spec_in_progress",
+            f"spec {held} is still in flight. Either finish the work and archive the spec, or"
+            " block it on the user with an open decision or approval, then call self_close again.",
+        )
+
+
 def _unhandled_error(pending: list[session_messaging.Unhandled], passed: list[int]) -> ApiError:
     by_sender: dict[uuid.UUID, tuple[str, list[str]]] = {}
     for m in pending:
@@ -367,15 +395,19 @@ def _unhandled_error(pending: list[session_messaging.Unhandled], passed: list[in
     response_model=CloseRequested,
     summary="Close the caller's session once idle (leader only)",
 )
-async def close(agent: Caller, body: CloseRequest, pool: Pool, settings: Cfg) -> CloseRequested:
+async def close(
+    agent: Caller, body: CloseRequest, pool: Pool, settings: Cfg, request: Request
+) -> CloseRequested:
     """Checks in order: leader (403 `not_leader`), `handled` names only the session's own
     incoming session messages (422 `invalid_request`; they are marked handled first), no
     unhandled incoming session message it received (409 `unhandled_messages`, the error lists
-    them in `messages` as `{id, from}`), not being discarded (409 `session_deleting`). The sweeper
+    them in `messages` as `{id, from}`), no assigned spec approved or in_progress (409
+    `spec_in_progress`; an unreadable taskboard allows the close), not being discarded (409
+    `session_deleting`). The sweeper
     discards the session `ORCH_CLOSE_GRACE_SECONDS` after the request; a repeat call keeps the
     first request. After the close request commits, the reason is queued as a session_closed
     notice, best-effort, to the active senders of the `handled` ids and, on the first request
-    only, to the creating superleader."""
+    only, to the creating session and every live superleader."""
     async with pool.connection() as conn:
         session = await _session(conn, agent)
         if not await _leads(conn, agent, session):
@@ -390,6 +422,7 @@ async def close(agent: Caller, body: CloseRequest, pool: Pool, settings: Cfg) ->
         await session_messaging.mark_handled(conn, agent.session_id, body.handled)
         if pending := await session_messaging.unhandled_inbound(conn, agent.session_id):
             raise _unhandled_error(pending, body.handled)
+        await _refuse_spec_in_flight(request, settings, agent.session_id)
         try:
             out = await sessions_repo.request_close(conn, agent.session_id, body.reason)
         except q.SessionBeingDeleted:
@@ -403,8 +436,10 @@ async def close(agent: Caller, body: CloseRequest, pool: Pool, settings: Cfg) ->
         # be gone before a notice share-locks a recipient (deadlock between sessions closing
         # toward each other, see Discarded.tell).
         recipients = await session_messaging.handled_senders(conn, agent.session_id, body.handled)
-        if session.created_by_session is not None and not out.already:
-            recipients.add(session.created_by_session)
+        if not out.already:
+            if session.created_by_session is not None:
+                recipients.add(session.created_by_session)
+            recipients.update(await session_messaging.live_superleaders(conn))
         recipients.discard(agent.session_id)
         await conn.commit()
         text = f"{session.slug} is closing: {out.session.close_reason}"
@@ -1145,7 +1180,7 @@ async def _hook_project(
     """The project an event hook watches: the given one, checked against the caller's scope
     (every project for a superleader), else the home project unless a key is given. A key-only
     hook is scoped at fire time by the event's project (`hooks.fire_event`)."""
-    if body.kind not in ("spec_created", "spec_updated", "decision_answered"):
+    if body.kind not in ("spec_created", "spec_updated", "decision_answered", "task_updated"):
         return None
     if body.project is None:
         return None if (body.spec or body.task) else session.project
