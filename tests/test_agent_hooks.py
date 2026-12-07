@@ -483,3 +483,67 @@ async def test_fresh_start_refusals_are_422(api, seats, pool):
     assert_error(r, 422, "invalid_request")
     r = await api.create(seats["B1"], kind="at", at=_soon(hours=1), fresh_start=True)
     assert_error(r, 422, "invalid_request")
+
+
+async def test_fresh_start_with_deliver_to_is_422(api, seats, pool):
+    await attach_preset(pool, seats["S"].id)
+    r = await api.create(
+        seats["S"], kind="at", at=_soon(hours=1), fresh_start=True, deliver_to="two-b1"
+    )
+    assert_error(r, 422, "fresh_start_deliver_to")
+
+
+async def test_failing_starter_does_not_stop_another_due_hook(api, seats, pool):
+    await _fresh_every_hook(api, pool, seats)
+    at = (await api.create(seats["B1"], kind="at", at=_soon(hours=1))).json()["id"]
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE session_hooks SET next_fire_at = now() - interval '1 second' WHERE id = %s",
+            (int(at.removeprefix("H-")),),
+        )
+
+    async def boom(owner):
+        raise RuntimeError("starter exploded")
+
+    async with pool.connection() as conn:
+        assert await hooks.fire_due(conn, boom) == 1
+    assert len(await api.notices(seats["B1"].id)) == 1
+    assert await _woken(pool) == []
+
+
+async def test_fresh_start_usage_hook_of_a_purged_owner_starts_a_session(api, seats, pool):
+    await attach_preset(pool, seats["A2"].id)
+    r = await api.create(
+        seats["A2"],
+        kind="usage",
+        metric="seven_day",
+        threshold_pct=90,
+        fresh_start=True,
+        prompt="resume",
+    )
+    assert r.status_code == 201, r.text
+    hook_id = int(r.json()["id"].removeprefix("H-"))
+    async with pool.connection() as conn:
+        await sessions_repo.purge(conn, seats["A2"].id)
+        assert await hooks.fire_usage(conn, weekly(97.0), sessions_api.hook_starter(api.app)) == 1
+    (woken,) = await _woken(pool)
+    assert len(await api.notices(woken["id"])) == 1
+    assert await _hook_owner(pool, hook_id) == woken["id"]
+
+
+async def test_fresh_start_session_stopped_hook_of_a_purged_owner_starts_a_session(
+    api, seats, pool
+):
+    await attach_preset(pool, seats["A2"].id)
+    r = await api.create(
+        seats["A2"], kind="session_stopped", session="two-a1", fresh_start=True, prompt="resume"
+    )
+    assert r.status_code == 201, r.text
+    async with pool.connection() as conn:
+        await sessions_repo.purge(conn, seats["A2"].id)
+        start = sessions_api.hook_starter(api.app)
+        assert await hooks.fire_session_stopped(conn, seats["A1"].id, "two-a1", start) == 1
+    (woken,) = await _woken(pool)
+    assert await api.notices(woken["id"]) == [
+        f"Hook {r.json()['id']} fired (session_stopped: two-a1): resume"
+    ]

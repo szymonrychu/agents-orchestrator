@@ -351,7 +351,11 @@ async def _revive(
             r["owner_slug"],
             r["owner_created_by_session"],
         )
-        session_id = await start(owner)
+        try:
+            session_id = await start(owner)
+        except Exception:
+            log.warning("fresh_start hook H-%s not revived", owner.hook_id, exc_info=True)
+            continue
         if session_id is None:
             continue
         async with conn.transaction():
@@ -473,8 +477,6 @@ _OWNER_SCOPE = (
     "(COALESCE((s.spec->>'session_messaging')::boolean, false)"
     " OR s.project = %(project)s OR %(project)s = ANY(s.extra_projects))"
 )
-# An answered question of a spec (the event carries its spec key) also counts as an update of
-# that spec for the spec_updated hooks.
 # The scope the new session of a fresh_start hook gets: the owner's project, the preset's extra
 # projects, every project for a superleader preset.
 _PRESET_SCOPE = (
@@ -482,6 +484,8 @@ _PRESET_SCOPE = (
     " WHERE p.id = h.owner_preset_id AND (COALESCE((p.spec->>'session_messaging')::boolean, false)"
     " OR %(project)s = ANY(p.extra_projects))))"
 )
+# An answered question of a spec (the event carries its spec key) also counts as an update of
+# that spec for the spec_updated hooks.
 _EVENT_KIND = "(h.kind = %(kind)s OR (h.kind = 'spec_updated' AND %(kind)s = 'decision_answered'))"
 _EVENT_MATCH = """
 CASE h.kind

@@ -1168,6 +1168,10 @@ async def hook_create(body: HookIn, agent: Caller, pool: Pool) -> HookOut:
     next_fire_at = _next_fire(body, datetime.now(UTC))
     async with pool.connection() as conn:
         session = await _session(conn, agent)
+        if body.fresh_start and body.deliver_to:
+            raise ApiError(
+                422, "fresh_start_deliver_to", "a fresh_start hook cannot also have deliver_to"
+            )
         if body.fresh_start and session.preset_id is None:
             raise _invalid_hook("fresh_start needs a session started from a preset")
         if body.fresh_start and body.kind == "session_stopped" and body.session == session.slug:
