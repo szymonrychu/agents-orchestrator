@@ -138,7 +138,11 @@ async def test_broken_override_falls_back_to_the_default():
     [
         ("created", "started with spec S-9 attached", "All decisions"),
         ("approved", "approved - take it into implementation now", "All decisions"),
-        ("unblocked", "All decisions on spec S-9 were answered - continue", "approved"),
+        (
+            "unblocked",
+            "All decisions on spec S-9 were answered - continue",
+            "take it into implementation now",
+        ),
     ],
 )
 async def test_default_branches_on_trigger(trigger, wording, absent):
@@ -147,8 +151,8 @@ async def test_default_branches_on_trigger(trigger, wording, absent):
     assert absent not in text
     assert "close every task of the spec" in text
     assert "push retro.md, archive the spec, then self-close" in text
-    if trigger == "created":
+    if trigger != "approved":
         assert "orchestrator_spec_update status approved" in text
-    else:
+    if trigger != "created":
         assert "claim the gate task if it is not yet claimed" in text
         assert "T-9" in text

@@ -78,8 +78,9 @@ DEFAULT_SPEC_START = (
     " superpowers flow without asking again: claim the gate task if it is not yet claimed, pull"
     " the spec and its plan, read the answers, continue from the existing plan at the first"
     " unfinished step with superpowers:subagent-driven-development, reviews, release and deploy,"
-    " the final review. On delivery close every task of the spec (all plan steps and the gate"
-    " task), push retro.md, archive the spec, then self-close."
+    " the final review. If the spec is not yet approved, set it approved"
+    " (orchestrator_spec_update status approved). On delivery close every task of the spec (all"
+    " plan steps and the gate task), push retro.md, archive the spec, then self-close."
     "{% endif %}"
 )
 
