@@ -21,7 +21,8 @@ LINKS_ONLY_TEXT = (
     "the owner DM takes only lab links: send only lab web-UI links to spec, task, approval or"
     " proposal pages (one per line, optional key prefix such as S-1, T-1, P-1, D-1 or approval)"
     " and at most one short neutral sentence; no counts, questions, summaries or reply"
-    " instructions. Resend it in that form"
+    " instructions. Only a direct reply (reply_to) to an owner message may be short plain"
+    " prose. Resend it in that form"
 )
 _KEY = re.compile(r"\b(?:[STPD]-\d+(?:\.\d+)*|approvals?)\b", re.IGNORECASE)
 _WORD = re.compile(r"\w+(?:['-]\w+)*")
@@ -94,11 +95,17 @@ def owner_room(settings: Settings, room: str, questions: str | None) -> bool:
     return room in settings.chat_link_owner_rooms or questions == "links"
 
 
-def links_only_refused(settings: Settings, owner: bool, body: str | None) -> bool:
+def links_only_refused(
+    settings: Settings, owner: bool, body: str | None, reply_to: str | None = None
+) -> bool:
     """True when `body`, posted to the owner DM (`owner`), is not links only (S-252), whoever
     sends it: the `<chat-send>` guard, the occupier relay and the HTTP send apply it. Off without
-    `chat_link_hosts`; a missing or empty body (a files-only post) holds no link and is refused."""
+    `chat_link_hosts`; a missing or empty body (a files-only post) holds no link and is refused.
+    A reply to a message of someone else (`reply_to` set and not an own send id, "s"/"S" prefix)
+    may be prose (T-1220)."""
     if not (owner and settings.chat_link_hosts):
+        return False
+    if reply_to is not None and reply_to[:1] not in ("s", "S"):
         return False
     return not is_links_only(body or "", settings.chat_link_hosts)
 

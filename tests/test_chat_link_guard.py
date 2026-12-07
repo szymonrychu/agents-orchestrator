@@ -61,7 +61,7 @@ async def stop_with(dsn, pool, c, text, *, hosts=HOSTS, turn="t1"):
 
 def send(body: str, room: str | None = None) -> str:
     to = f' room="{room}"' if room else ""
-    return f'<chat-send reply_to="m1"{to}>{body}</chat-send>'
+    return f"<chat-send{to}>{body}</chat-send>"
 
 
 async def test_link_outside_the_owner_dm_is_refused_once_at_stop(dsn, pool):
@@ -396,15 +396,33 @@ async def test_http_reply_to_a_send_without_room_is_guarded_by_the_replied_room(
         assert_error(r, 422, "links_only")
 
 
-@pytest.mark.parametrize(("bound", "refused"), [(OWNER, True), (ROOM, False)])
-async def test_http_m_reply_without_room_is_guarded_by_the_bound_room(pool, dsn, bound, refused):
+@pytest.mark.parametrize(
+    ("reply_to", "refused"),
+    [("m1", False), ("s1", True), (None, True)],
+    ids=["owner", "own", "none"],
+)
+async def test_owner_dm_prose_is_allowed_only_as_a_reply_to_an_owner_message(
+    pool, dsn, reply_to, refused
+):
+    """T-1220: HTTP path; the bound room is the owner DM."""
     rig = Rig(pool, dsn, **GUARDED)
-    rig.fake.rooms = [{**rig.fake.rooms[0], "room_id": bound, "bound": True}]
+    rig.fake.rooms = [{**rig.fake.rooms[0], "room_id": OWNER, "bound": True}]
     sender = await alone(pool, "sender-x")
-    r = await rig.post(sender, text=PROSE, room=None, reply_to="m1")
+    seed_send(rig, sender.id, "s1", OWNER)
+    r = await rig.post(sender, text=PROSE, room=None, reply_to=reply_to)
     assert r.status_code == (422 if refused else 202), r.text
     if refused:
         assert_error(r, 422, "links_only")
+
+
+@pytest.mark.parametrize(("reply_to", "refused"), [("m1", False), (None, True)])
+async def test_chat_send_owner_dm_prose_is_allowed_only_as_a_reply_to_an_owner_message(
+    dsn, pool, reply_to, refused
+):
+    c = await chat_session(pool, questions="links")
+    attr = f' reply_to="{reply_to}"' if reply_to else ""
+    out = await stop_with(dsn, pool, c, f"<chat-send{attr}>{PROSE}</chat-send>")
+    assert (out["decision"] == "block" and "links_only" in out["reason"]) is refused
 
 
 async def test_unreadable_reply_room_is_retried_not_memoised(pool, dsn):
