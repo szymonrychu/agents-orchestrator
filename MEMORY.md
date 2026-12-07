@@ -1029,3 +1029,7 @@ in the namespace, so an attached vault value is exposed to it. Decision: attach 
 
 ## 2026-12-07 spec start prompt closes the whole lifecycle (S-269)
 - `DEFAULT_SPEC_START` now tells the hive to approve the spec when every gate question is answered (created branch), and on delivery to close every task of the spec (plan steps and gate task), push retro.md and archive the spec before self-close. Why: superleader m4483 follow-up, hives left specs in_progress and tasks open.
+
+## 2026-12-07 subagent mindmap reads and superleader brief rule (S-169)
+- `READ_OPS` gains the GET ops of `mindmap_node` (get, history), `mindmap_map` (list, get) and `mindmap_direction` (list), so dream-reader subagents can read nodes and maps (live probe: node get was refused as main agent only). Rendered only when the pod allow list has the tool (mindmap available).
+- `SUPERLEADER_ROOM_PROMPT` tells superleaders a brief to another session names only that session's own projects and tasks; they file tasks in other projects themselves. Why: briefs sent sessions to 403 (project personal) and 404 (tasks in project agents).
