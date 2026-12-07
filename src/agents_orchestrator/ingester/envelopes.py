@@ -176,8 +176,9 @@ async def _refusal(
     settings: Settings, session: sessions_repo.Session, env: Envelope, rooms: chat_core.RoomLookup
 ) -> str | None:
     room = env.attrs.get("room")
-    owner = await rooms.owner_dm(session, room, env.attrs.get("reply_to"))
-    if chat_links.links_only_refused(settings, owner, env.body):
+    reply_to = env.attrs.get("reply_to")
+    owner = await rooms.owner_dm(session, room, reply_to)
+    if chat_links.links_only_refused(settings, owner, env.body, reply_to):
         return chat_links.LINKS_ONLY
     return LINK_NOT_ALLOWED if link_not_allowed(settings, session, env.body, room) else None
 

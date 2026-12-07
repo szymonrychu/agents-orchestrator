@@ -2202,7 +2202,7 @@ async def test_ingester_refuses_reply_to_owner_room_and_file_only_posts(
     h = await harness()
     await guarded_ingester(h, monkeypatch, bound=OWNER_ROOM)
     await h.start()
-    reply = await emit_send(h, pool, ' reply_to="m1"', PROSE)
+    reply = await emit_send(h, pool, "", PROSE)
     assert (reply["status"], reply["error_code"]) == ("invalid", "links_only")
     files = await emit_send(h, pool, f' room="{OWNER_ROOM}" files="a.png"', "")
     assert (files["status"], files["error_code"]) == ("invalid", "links_only")
