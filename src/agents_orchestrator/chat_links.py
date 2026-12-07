@@ -25,6 +25,7 @@ LINKS_ONLY_TEXT = (
     " prose. Resend it in that form"
 )
 _KEY = re.compile(r"\b(?:[STPD]-\d+(?:\.\d+)*|approvals?)\b", re.IGNORECASE)
+_OWNER_MESSAGE_ID = re.compile(r"[mM]\d+")
 _WORD = re.compile(r"\w+(?:['-]\w+)*")
 _SENTENCE_BREAK = re.compile(r"[.!;]\s+\S")
 _NUMBERED = re.compile(r"^\s*\d+[.)](?:\s|$)", re.MULTILINE)
@@ -101,11 +102,11 @@ def links_only_refused(
     """True when `body`, posted to the owner DM (`owner`), is not links only (S-252), whoever
     sends it: the `<chat-send>` guard, the occupier relay and the HTTP send apply it. Off without
     `chat_link_hosts`; a missing or empty body (a files-only post) holds no link and is refused.
-    A reply to a message of someone else (`reply_to` set and not an own send id, "s"/"S" prefix)
-    may be prose (T-1220)."""
+    A reply to a message of someone else (`reply_to` an incoming message id, "m<n>") may be
+    prose (T-1220); an empty, malformed or own send id ("s<n>") reply_to is not."""
     if not (owner and settings.chat_link_hosts):
         return False
-    if reply_to is not None and reply_to[:1] not in ("s", "S"):
+    if reply_to is not None and _OWNER_MESSAGE_ID.fullmatch(reply_to):
         return False
     return not is_links_only(body or "", settings.chat_link_hosts)
 
