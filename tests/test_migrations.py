@@ -111,6 +111,7 @@ def test_fresh_database_gets_all_tables(empty_dsn):
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]  # fmt: skip
 
@@ -199,6 +200,7 @@ def test_presets_migration_on_existing_sessions(empty_dsn, tmp_path):
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]
     with psycopg.connect(empty_dsn) as c:
@@ -254,6 +256,7 @@ def test_superleader_manageable_defaults_false_on_existing_rows(empty_dsn, tmp_p
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]  # fmt: skip
     with psycopg.connect(empty_dsn) as c:
@@ -750,6 +753,7 @@ def test_0005_renames_clusters_to_sessions(empty_dsn, tmp_path):
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]  # fmt: skip
     with psycopg.connect(empty_dsn) as c:
@@ -1030,6 +1034,7 @@ def test_escape_template_tokens_migration(empty_dsn, tmp_path):
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]  # fmt: skip
     with psycopg.connect(empty_dsn) as c:
@@ -1124,6 +1129,7 @@ def test_escape_template_tokens_migration_never_aborts_at_the_limit(empty_dsn, t
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]  # fmt: skip
     with psycopg.connect(empty_dsn) as c:
@@ -1271,6 +1277,7 @@ def test_cache_keys_migration_splits_the_single_key(empty_dsn, tmp_path):
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]
     # 0015 splits the key; the backup data migration then rewrites the result to spec.backup
@@ -1368,6 +1375,7 @@ def test_self_restart_migration_adds_nullable_column_idempotently(empty_dsn, tmp
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]
     with psycopg.connect(empty_dsn, autocommit=True) as c:
@@ -1456,6 +1464,7 @@ def test_preset_secrets_migration_adds_table_and_snapshot_column(empty_dsn, tmp_
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]
     assert _columns(empty_dsn, "preset_secrets") == set()
@@ -1532,6 +1541,7 @@ def test_env_entries_migration_wraps_plaintext_values(empty_dsn, tmp_path):
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]  # fmt: skip
 
@@ -1619,6 +1629,7 @@ def test_created_by_session_migration_adds_nullable_column_idempotently(empty_ds
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]
     with psycopg.connect(empty_dsn, autocommit=True) as c:
@@ -1665,6 +1676,7 @@ def test_command_issuer_migration_adds_nullable_columns_idempotently(empty_dsn, 
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]  # fmt: skip
     with psycopg.connect(empty_dsn, autocommit=True) as c:
@@ -1710,6 +1722,7 @@ def test_permission_mode_state_migration_adds_nullable_columns_idempotently(empt
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]  # fmt: skip
     with psycopg.connect(empty_dsn, autocommit=True) as c:
@@ -1736,7 +1749,7 @@ def test_session_close_columns_apply_after_a_database_already_at_0027(empty_dsn,
     # 0030 backfills close_kind from close_requested_at, so it waits for 0026 as well; 0035 and
     # 0038, 0043, 0047 to 0055, 0066, 0067, 0070 and 0071 need the messages.notice column of 0030,
     # 0041, 0045, 0062 and 0072 the proposal tables of 0038, 0074 the handoff table of 0051, 0077
-    # and 0079 the session_hooks table of 0070
+    # and 0079 the session_hooks table of 0070, 0080 the command_grants table of 0078
     skipped = (
         "0026_",
         "0030_",
@@ -1771,6 +1784,7 @@ def test_session_close_columns_apply_after_a_database_already_at_0027(empty_dsn,
         "0077_",
         "0078_",
         "0079_",
+        "0080_",
     )
     for path in MIGRATIONS_DIR.glob("*.sql"):
         if not path.name.startswith(skipped):
@@ -1811,6 +1825,7 @@ def test_session_close_columns_apply_after_a_database_already_at_0027(empty_dsn,
         "0077",
         "0078",
         "0079",
+        "0080",
     ]
     assert {"close_requested_at", "close_reason"} <= _columns(empty_dsn, "sessions")
 
@@ -1882,6 +1897,7 @@ def test_migration_adds_columns_and_gin_index(empty_dsn, tmp_path):
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]
     with psycopg.connect(empty_dsn, autocommit=True) as c:
@@ -2005,6 +2021,7 @@ def test_inactivity_migration_backfills_now(empty_dsn, tmp_path):
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]
     with psycopg.connect(empty_dsn) as c:
@@ -2085,6 +2102,7 @@ def test_inactivity_migration_moves_discard_after_idle(empty_dsn, tmp_path):
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]
     want = {
@@ -2161,6 +2179,7 @@ def test_discard_force_migration_adds_nullable_column_idempotently(empty_dsn, tm
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]
     with psycopg.connect(empty_dsn, autocommit=True) as c:
@@ -2238,6 +2257,7 @@ def test_kube_cluster_access_migration_renames_field_idempotently(empty_dsn, tmp
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]
 
@@ -2312,6 +2332,7 @@ def test_chat_relay_migration_adds_columns_and_index_idempotently(empty_dsn, tmp
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]
     assert run_migrations(empty_dsn) == []
@@ -2422,6 +2443,7 @@ def test_0035_strips_leader_lease(empty_dsn, tmp_path):
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]  # fmt: skip
 
@@ -2490,6 +2512,7 @@ def test_0039_command_kind_clear(empty_dsn, tmp_path):
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]  # fmt: skip
     with psycopg.connect(empty_dsn, autocommit=True) as c:
@@ -2565,6 +2588,7 @@ def test_reserved_project_labels_are_stripped(empty_dsn, tmp_path):
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]
     with psycopg.connect(empty_dsn) as c:
@@ -2580,7 +2604,7 @@ def test_0041_applies_after_a_database_that_already_holds_0042(empty_dsn, tmp_pa
     for f in MIGRATIONS_DIR.glob("*.sql"):
         if not f.name.startswith("0041_"):
             shutil.copy(f, tmp_path / f.name)
-    assert run_migrations(empty_dsn, tmp_path)[-19:] == [
+    assert run_migrations(empty_dsn, tmp_path)[-20:] == [
         "0061", "0062", "0063", "0064", "0065", "0066", "0067", "0068", "0069", "0070",
         "0071",
         "0072",
@@ -2590,6 +2614,7 @@ def test_0041_applies_after_a_database_that_already_holds_0042(empty_dsn, tmp_pa
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]  # fmt: skip
     assert run_migrations(empty_dsn) == ["0041"]

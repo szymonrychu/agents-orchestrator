@@ -72,6 +72,7 @@ def test_0061_marks_volumes_with_backup_writes_after_the_last_save_dirty(empty_d
         "0076",
         "0077",
         "0078",
+        "0079",
         "0080",
     ]
     with psycopg.connect(empty_dsn) as c:
