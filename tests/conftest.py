@@ -90,6 +90,6 @@ async def fake():
 @pytest_asyncio.fixture
 async def env(pool, dsn, fake):
     """The reconciler environment of the session bootstrap tests (`Env`)."""
-    from test_wrapper_session_bootstrap import Env
+    from bootstrap_env import Env
 
     return Env(pool, dsn, fake)

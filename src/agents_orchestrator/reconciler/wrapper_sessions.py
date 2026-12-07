@@ -59,6 +59,13 @@ STEP_HINT_TIMEOUT = 5.0
 WrapperFactory = Callable[[str, str], Any]
 
 
+async def close_client(client: Any) -> None:
+    """Close a wrapper client built by a `WrapperFactory` (test doubles may have no `aclose`)."""
+    aclose = getattr(client, "aclose", None)
+    if aclose is not None:
+        await aclose()
+
+
 def _newest_first(sessions: list[Snapshot]) -> list[Snapshot]:
     """Newest created first; sessions without a timestamp keep the wrapper's order, reversed."""
     indexed = list(enumerate(sessions))
@@ -125,9 +132,7 @@ class WrapperSessionBootstrapper:
                 message = f"session bootstrap of {agent.pod_name}: {_describe(exc)}"
                 return redact_text(message) or message
             finally:
-                aclose = getattr(client, "aclose", None)
-                if aclose is not None:
-                    await aclose()
+                await close_client(client)
 
     async def _bootstrap(self, client: Any, agent: Agent, spec: SessionSpec) -> str | None:  # noqa: C901
         preset = spec.wrapper.managed_settings if spec.wrapper is not None else None

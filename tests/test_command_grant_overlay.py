@@ -19,6 +19,7 @@ from agents_orchestrator.api.admin import ADMIN_PREFIX
 from agents_orchestrator.api.app import create_app
 from agents_orchestrator.command_grant_overlay import compose_overlay
 from agents_orchestrator.db import command_grants
+from agents_orchestrator.reconciler import command_grants as grants_mod
 from agents_orchestrator.settings import Settings
 from agents_orchestrator.wrapper.models import WrapperUnreachable
 
@@ -173,10 +174,10 @@ async def test_failed_revocation_keeps_the_expired_row_until_a_push_takes(env, f
     c, client = await running(env, fake)
     await grant(env, c.id, timedelta(seconds=-1))
     client.down = True
-    assert await env.rec.grants.push(c) is False
+    await env.rec.grants.push(c)
     assert len(await pushed_at(env.pool)) == 1  # the revocation is not lost
     client.down = False
-    assert await env.rec.grants.push(c) is True
+    await env.rec.grants.push(c)
     assert all(RULE not in json.dumps(o) for o in client.puts)
     assert await pushed_at(env.pool) == []
 
@@ -184,7 +185,7 @@ async def test_failed_revocation_keeps_the_expired_row_until_a_push_takes(env, f
 async def test_grant_expiring_between_cutoff_and_delete_is_kept_and_revoked_next(env, fake):
     c, client = await running(env, fake)
     await grant(env, c.id, timedelta(seconds=-1))  # expired now, but live at the earlier cutoff
-    assert await env.rec.grants.push(c, datetime.now(UTC) - timedelta(seconds=10))
+    await env.rec.grants.push(c, datetime.now(UTC) - timedelta(seconds=10))
     assert [allowed(o) for o in client.puts] == [[RULE]]
     assert len(await pushed_at(env.pool)) == 1  # the pods still carry the rule: not deleted
     client.puts.clear()
@@ -192,6 +193,27 @@ async def test_grant_expiring_between_cutoff_and_delete_is_kept_and_revoked_next
     await env.rec.grants.push(c)
     assert all(RULE not in json.dumps(o) for o in client.puts)
     assert await pushed_at(env.pool) == []
+
+
+async def test_grant_inserted_between_read_and_settle_stays_unpushed(env, fake, monkeypatch):
+    c, client = await running(env, fake)
+    await grant(env, c.id, timedelta(hours=1))
+    real = grants_mod.grants_repo.list_live
+
+    async def read_then_insert(conn, session_id, now):
+        rows = await real(conn, session_id, now)
+        await grant(env, c.id, timedelta(hours=1), approval_id=8)  # lands after the read
+        return rows
+
+    monkeypatch.setattr(grants_mod.grants_repo, "list_live", read_then_insert)
+    await env.rec.grants.push(c)
+    monkeypatch.undo()
+    pushed = await pushed_at(env.pool)
+    assert pushed[0] is not None
+    assert pushed[1] is None
+    assert await env.rec.grants.pending(datetime.now(UTC)) == {c.id}
+    await env.rec.grants.push(c)
+    assert all(p is not None for p in await pushed_at(env.pool))
 
 
 async def test_repush_keeps_preset_keys_and_allow_entries(env, fake):

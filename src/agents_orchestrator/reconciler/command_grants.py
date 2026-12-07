@@ -5,11 +5,15 @@ The api only inserts a grant (`pushed_at` NULL) and NOTIFYs `session_changed`, w
 reconcile pass. Each pass pushes every session that has a grant not pushed yet or an expired grant
 row (`pending`); `push` takes one cutoff, PUTs `compose_overlay(preset overlay, rules live at the
 cutoff)` to every ready pod of the session and, only when every pod took it, marks the pushed
-grants and deletes the expired rows (`db.command_grants.settle`, both bounded by the cutoff). On
+grants and deletes the expired rows (`db.command_grants.settle`, bounded by the cutoff and by the
+ids of the grants the push carried). On
 any failure nothing changes, so the next pass retries; the state is durable in the table, nothing
 is lost across a restart. A grant that expires after the cutoff was pushed as live: its row stays
 and the next pass revokes it. An expired grant can therefore stay on a pod up to
 `reconcile_poll_seconds` (plus failed retries): the revocation is eventual.
+
+A session with zero ready pods counts as pushed: there is nothing to PUT to, and the bootstrap of a
+pod that starts later composes the live grants itself, so the grants are marked pushed.
 
 The reconciler calls `push` under its per-session lock, after the session's bootstrap (which PUTs
 the same composition), so pushes of one session never interleave.
@@ -27,7 +31,7 @@ from agents_orchestrator.command_grant_overlay import compose_overlay
 from agents_orchestrator.db import agents as agents_repo
 from agents_orchestrator.db import command_grants as grants_repo
 from agents_orchestrator.db.sessions import Session
-from agents_orchestrator.reconciler.wrapper_sessions import WrapperFactory
+from agents_orchestrator.reconciler.wrapper_sessions import WrapperFactory, close_client
 from agents_orchestrator.settings import Settings
 from agents_orchestrator.tokens import tokens_for
 from agents_orchestrator.wrapper.models import WrapperError, WrapperUnreachable, describe_exception
@@ -48,9 +52,9 @@ class GrantPusher:
         async with self.pool.connection() as conn:
             return set(await grants_repo.pending_sessions(conn, now))
 
-    async def push(self, session: Session, cutoff: datetime | None = None) -> bool:
+    async def push(self, session: Session, cutoff: datetime | None = None) -> None:
         """PUT the session's overlay (live grants at `cutoff`, default now) to each of its ready
-        pods; settle the rows when every pod took it. True on success."""
+        pods; settle the rows when every pod took it."""
         cutoff = cutoff or datetime.now(UTC)
         async with self.pool.connection() as conn:
             # A pod belongs to exactly one session (1:1), so every ready agent here is its pod.
@@ -75,13 +79,10 @@ class GrantPusher:
                     "command grant push to %s failed: %s", agent.pod_name, describe_exception(exc)
                 )
             finally:
-                aclose = getattr(client, "aclose", None)
-                if aclose is not None:
-                    await aclose()
-        ok = taken == len(agents)
-        if ok:
+                await close_client(client)
+        if taken == len(agents):
             async with self.pool.connection() as conn:
-                await grants_repo.settle(conn, session.id, cutoff)
+                await grants_repo.settle(conn, session.id, cutoff, [g.id for g in grants])
         log.info(
             "command grant push: session=%s grants=%d pods=%d pushed=%d",
             session.slug,
@@ -89,4 +90,3 @@ class GrantPusher:
             len(agents),
             taken,
         )
-        return ok

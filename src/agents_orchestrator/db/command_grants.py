@@ -83,15 +83,6 @@ async def list_live(
     return list(await cur.fetchall())
 
 
-async def list_all_live(conn: psycopg.AsyncConnection, now: datetime) -> list[CommandGrant]:
-    """The unexpired grants of every session, oldest first."""
-    cur = conn.cursor(row_factory=class_row(CommandGrant))
-    await cur.execute(
-        f"SELECT {_COLUMNS} FROM command_grants WHERE expires_at > %s ORDER BY id", (now,)
-    )
-    return list(await cur.fetchall())
-
-
 async def pending_sessions(conn: psycopg.AsyncConnection, now: datetime) -> list[uuid.UUID]:
     """The sessions (each once) whose pods need their overlay pushed: a grant not pushed yet or a
     grant expired at `now` whose row is still there."""
@@ -103,16 +94,22 @@ async def pending_sessions(conn: psycopg.AsyncConnection, now: datetime) -> list
     return sorted({row[0] for row in await cur.fetchall()}, key=str)
 
 
-async def settle(conn: psycopg.AsyncConnection, session_id: uuid.UUID, cutoff: datetime) -> None:
+async def settle(
+    conn: psycopg.AsyncConnection,
+    session_id: uuid.UUID,
+    cutoff: datetime,
+    pushed_ids: list[int],
+) -> None:
     """After an overlay composed at `cutoff` reached every pod of the session: mark the grants it
-    carried as pushed (guarded on NULL, live at `cutoff` only) and delete the grants expired at
-    `cutoff`. A grant that expires after `cutoff` was pushed as live, so it stays for the next
-    pass to revoke."""
+    carried (`pushed_ids`, the ids the push read) as pushed (guarded on NULL, live at `cutoff`
+    only) and delete the grants expired at `cutoff`. A grant inserted after the push read the live
+    grants is not in `pushed_ids`, so it stays unpushed for the next pass. A grant that expires
+    after `cutoff` was pushed as live, so it stays for the next pass to revoke."""
     async with conn.transaction():
         await conn.execute(
             "UPDATE command_grants SET pushed_at = now()"
-            " WHERE session_id = %s AND pushed_at IS NULL AND expires_at > %s",
-            (session_id, cutoff),
+            " WHERE session_id = %s AND pushed_at IS NULL AND expires_at > %s AND id = ANY(%s)",
+            (session_id, cutoff, pushed_ids),
         )
         await delete_expired(conn, session_id, cutoff)
 

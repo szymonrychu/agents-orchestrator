@@ -5,9 +5,9 @@ from __future__ import annotations
 
 import pytest
 import pytest_asyncio
+from bootstrap_env import Env
 from fakes.fake_wrapper import FakeWrapper
 from test_agent_session_messaging import _app, _list, alone
-from test_wrapper_session_bootstrap import Env
 
 from agents_orchestrator.api import sessions as sessions_api
 from agents_orchestrator.db import sessions
