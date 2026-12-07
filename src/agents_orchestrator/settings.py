@@ -411,6 +411,10 @@ class Settings(BaseSettings):
     proposals_open_max: int = Field(default=20, ge=1)
     proposal_sweep_seconds: int = Field(default=60, ge=10)
 
+    # command grants (S-230): the lifetime of a superleader-confirmed allow grant and its cap
+    command_grant_default_ttl_seconds: int = Field(default=3600, ge=1)
+    command_grant_max_ttl_seconds: int = Field(default=86400, ge=1)
+
     chat_url: str = ""
     chat_token: str = Field(default="", repr=False)
 
@@ -514,6 +518,16 @@ class Settings(BaseSettings):
         quiet = info.data.get("handover_quiet_seconds")
         if quiet is not None and v < quiet:
             raise ValueError("handover_quiet_cap_seconds must be at least handover_quiet_seconds")
+        return v
+
+    @field_validator("command_grant_max_ttl_seconds")
+    @classmethod
+    def _check_grant_ttl_cap(cls, v: int, info: ValidationInfo) -> int:
+        default = info.data.get("command_grant_default_ttl_seconds")
+        if default is not None and v < default:
+            raise ValueError(
+                "command_grant_max_ttl_seconds must be at least command_grant_default_ttl_seconds"
+            )
         return v
 
     @field_validator("service_port")

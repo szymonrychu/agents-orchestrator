@@ -25,6 +25,7 @@ from agents_orchestrator.api import (
     autoclose,
     backups,
     chat,
+    command_grants,
     credential_sweep,
     envelope,
     errors,
@@ -188,6 +189,7 @@ def create_app(  # noqa: PLR0915
     app.include_router(admin.agent_router)
     app.include_router(admin.leader_router)
     app.include_router(admin.discard_router)
+    app.include_router(command_grants.router)
     app.include_router(proposal_routes.proposal_router)
     app.include_router(chat.router)
     app.include_router(tasks.router)

@@ -27,6 +27,10 @@ class FakeTaskboard:
     info: dict[str, dict[str, Any]] = field(default_factory=dict)
     created: list[dict[str, Any]] = field(default_factory=list)
     comments: list[dict[str, Any]] = field(default_factory=list)
+    # approval rows as the taskboard lists them (`id`, `asking_session`, `status`, `kind`, ...)
+    approvals: list[dict[str, Any]] = field(default_factory=list)
+    # list every approval whoever asks (to pin the orchestrator's own asking_session guard)
+    approvals_unfiltered: bool = False
 
     def handler(self, request: httpx.Request) -> httpx.Response:  # noqa: C901, PLR0911
         self.calls.append(request)
@@ -40,6 +44,17 @@ class FakeTaskboard:
                 {"key": key, "assignee_session": who, "decisions": [], **self.info.get(key, {})}
                 for key, who in sorted(self.assignees.items())
                 if key in self.tasks and (session is None or who == session)
+            ]
+            return httpx.Response(200, json={"items": items, "next_cursor": None})
+        if path == "/approvals" and request.method == "GET":
+            # an agent sees only the approvals it asked
+            mine = request.headers["x-orch-session"]
+            status = request.url.params.get("status", "open")
+            items = [
+                a
+                for a in self.approvals
+                if (self.approvals_unfiltered or a["asking_session"] == mine)
+                and status in ("all", a["status"])
             ]
             return httpx.Response(200, json={"items": items, "next_cursor": None})
         if path == "/tasks" and request.method == "POST":

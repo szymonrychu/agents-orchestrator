@@ -160,6 +160,8 @@ AGENT_SCOPE: dict[tuple[str, str], ScopeClass] = {
     ("POST", f"{_ADMIN}/presets/{{ref}}/copy"): "superleader",
     ("GET", f"{_ADMIN}/vault"): "superleader",
     ("GET", f"{_ADMIN}/sessions"): "agent",
+    ("POST", f"{_ADMIN}/sessions/{{slug}}/command-grants"): "superleader",
+    ("GET", f"{_ADMIN}/sessions/{{slug}}/command-grants"): "superleader",
     ("GET", f"{_ADMIN}/meta"): "superleader",
     ("GET", f"{_ADMIN}/backups"): "reader",
     ("POST", f"{_ADMIN}/backups/copy"): "reader",

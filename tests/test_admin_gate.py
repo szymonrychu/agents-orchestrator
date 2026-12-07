@@ -15,7 +15,13 @@ from test_agent_session_messaging import alone, hive
 from test_api_agent import client_for, headers, make_settings
 from test_api_sessions import assert_error
 
-from agents_orchestrator.api import admin, admin_backups, admin_specs, proposal_routes  # noqa: F401
+from agents_orchestrator.api import (  # noqa: F401
+    admin,
+    admin_backups,
+    admin_specs,
+    command_grants,
+    proposal_routes,
+)
 from agents_orchestrator.api.admin import (
     ADMIN_PREFIX,
     require_agent,
@@ -36,6 +42,7 @@ GET_PRESETS = f"{ADMIN_PREFIX}/presets"
 
 GATES = {
     id(admin.router): require_superleader,
+    id(command_grants.router): require_superleader,
     id(admin.session_router): require_session_editor,
     id(proposal_routes.proposal_router): require_proposer,
     # the reader reads and the backup copy, and the room notes update
@@ -48,6 +55,7 @@ GATES = {
 }
 ROUTERS = (
     admin.router,
+    command_grants.router,
     admin.session_router,
     proposal_routes.proposal_router,
     admin.reader_router,
@@ -234,7 +242,15 @@ async def test_flag_does_not_bypass_gate(pool, dsn):
 @pytest.mark.parametrize(
     "router",
     [r for r in ROUTERS if r is not admin.agent_router],  # the agent gate admits member pods
-    ids=["superleader", "session_editor", "proposer", "reader", "leader", "discarder"],
+    ids=[
+        "superleader",
+        "command_grants",
+        "session_editor",
+        "proposer",
+        "reader",
+        "leader",
+        "discarder",
+    ],
 )
 async def test_superleader_member_pod_refused(pool, dsn, router):
     """Decision 919: a member pod of a superleader hive is not a superleader; every admin gate

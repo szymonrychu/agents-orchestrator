@@ -90,3 +90,13 @@ def test_allowed_cidrs_parsed_and_bad_entry_rejected(monkeypatch):
     monkeypatch.setenv("ORCH_ALLOWED_CIDRS", "10.0.0.0/8,nonsense")
     with pytest.raises(SettingsError, match="ORCH_ALLOWED_CIDRS"):
         Settings()
+
+
+def test_command_grant_default_ttl_may_not_exceed_cap(monkeypatch):
+    monkeypatch.setenv("ORCH_COMMAND_GRANT_DEFAULT_TTL_SECONDS", "7200")
+    monkeypatch.setenv("ORCH_COMMAND_GRANT_MAX_TTL_SECONDS", "3600")
+    with pytest.raises(SettingsError) as exc:
+        Settings()
+    assert "ORCH_COMMAND_GRANT_MAX_TTL_SECONDS" in exc.value.problems
+    monkeypatch.setenv("ORCH_COMMAND_GRANT_MAX_TTL_SECONDS", "7200")
+    assert Settings().command_grant_max_ttl_seconds == 7200
