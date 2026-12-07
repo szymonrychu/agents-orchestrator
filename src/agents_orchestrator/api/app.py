@@ -25,6 +25,7 @@ from agents_orchestrator.api import (
     autoclose,
     backups,
     chat,
+    command_grant_sweep,
     command_grants,
     credential_sweep,
     envelope,
@@ -136,10 +137,21 @@ def create_app(  # noqa: PLR0915
         app.state.project_post_sweep_task = post_sweeper
         cred_sweeper = asyncio.create_task(credential_sweep.sweep(app), name="credential_sweep")
         app.state.credential_sweep_task = cred_sweeper
+        grant_sweeper = asyncio.create_task(
+            command_grant_sweep.sweep(app), name="command_grant_sweep"
+        )
+        app.state.command_grant_sweep_task = grant_sweeper
         try:
             yield
         finally:
-            for task in (migration, sweeper, proposal_sweeper, post_sweeper, cred_sweeper):
+            for task in (
+                migration,
+                sweeper,
+                proposal_sweeper,
+                post_sweeper,
+                cred_sweeper,
+                grant_sweeper,
+            ):
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
@@ -169,6 +181,10 @@ def create_app(  # noqa: PLR0915
     app.state.pool = pool
     app.state.listener = listener
     app.state.wrapper_http = None
+    app.state.grant_push_failed = set()  # sessions whose last overlay push failed (sweep retries)
+    app.state.on_grants_changed = lambda session_id: command_grant_sweep.push_session(
+        app, session_id
+    )
     app.state.chat_http = None
     app.state.taskboard_http = None
     app.state.admin_http = None

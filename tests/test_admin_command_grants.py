@@ -53,6 +53,7 @@ async def rig(pool, dsn):
 
     async def on_changed(session_id):
         r.changed.append(session_id)
+        return True
 
     app.state.on_grants_changed = on_changed
     r.app, r.pool = app, pool

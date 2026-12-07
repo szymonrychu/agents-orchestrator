@@ -28,11 +28,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from psycopg_pool import AsyncConnectionPool
 
+from agents_orchestrator.command_grant_overlay import compose_overlay
 from agents_orchestrator.db import agents as agents_repo
+from agents_orchestrator.db import command_grants as grants_repo
 from agents_orchestrator.db.agents import Agent
 from agents_orchestrator.reconciler.checks import log_tail
 from agents_orchestrator.redact import redact_text
@@ -127,9 +130,13 @@ class WrapperSessionBootstrapper:
                     await aclose()
 
     async def _bootstrap(self, client: Any, agent: Agent, spec: SessionSpec) -> str | None:  # noqa: C901
-        if spec.wrapper is not None and spec.wrapper.managed_settings is not None:
+        preset = spec.wrapper.managed_settings if spec.wrapper is not None else None
+        async with self.pool.connection() as conn:
+            grants = await grants_repo.list_live(conn, agent.session_id, datetime.now(UTC))
+        overlay = compose_overlay(preset, [g.rule for g in grants])
+        if overlay is not None:
             try:  # every bootstrap: the wrapper keeps no overlay across restarts
-                await client.put_managed_settings(spec.wrapper.managed_settings)
+                await client.put_managed_settings(overlay)
             except WrapperError as exc:
                 if exc.status >= 500 or exc.status == 429:
                     raise

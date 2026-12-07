@@ -3,8 +3,9 @@
 A superleader turns an owner-answered Go on a command approval of a session into an exact-command
 allow grant that expires. The approval is read from the taskboard as the target session (an agent
 actor sees only the approvals it asked), so a grant can only come from that session's own Go. The
-rule is exactly `Bash(<subject>)`. Step 2 pushes the grants into the wrapper's managed settings
-through `app.state.on_grants_changed` (an async callable taking the session id; a no-op until then).
+rule is exactly `Bash(<subject>)`. The grants reach the session's pods through
+`app.state.on_grants_changed` (an async callable taking the session id, True when every pod took the
+overlay; `api/command_grant_sweep.push_session`), which the create response reports as `push`.
 
 The taskboard approval carries no command discriminator: any answered Go approval of the session is
 accepted, and its subject is taken as the command. The superleader's confirmation (the caller of
@@ -16,7 +17,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
@@ -63,12 +64,17 @@ class CommandGrantView(BaseModel):
     confirmed_by: str
 
 
+class CommandGrantCreated(CommandGrantView):
+    push: Literal["ok", "failed"]  # "failed": the sweep retries the push, the grant stands
+
+
 class CommandGrantList(BaseModel):
     items: list[CommandGrantView]
 
 
-async def noop_on_grants_changed(session_id: uuid.UUID) -> None:
-    """The default hook: step 2 replaces it with the push into the wrapper's managed settings."""
+async def noop_on_grants_changed(session_id: uuid.UUID) -> bool:
+    """The hook of an app that was given none: nothing to push."""
+    return True
 
 
 def _view(grant: grants_repo.CommandGrant, slug: str) -> CommandGrantView:
@@ -133,7 +139,7 @@ async def _target(pool: Pool, slug: str) -> sessions_repo.Session:
 @router.post(
     "/sessions/{slug}/command-grants",
     status_code=201,
-    response_model=CommandGrantView,
+    response_model=CommandGrantCreated,
     responses={
         403: FORBIDDEN,
         404: {"description": "approval_not_found or not_found: no such approval or session"},
@@ -144,7 +150,7 @@ async def _target(pool: Pool, slug: str) -> sessions_repo.Session:
 )
 async def create_command_grant(
     slug: str, body: CommandGrantIn, request: Request, pool: Pool, settings: Cfg
-) -> CommandGrantView:
+) -> CommandGrantCreated:
     """Grant the target session the exact command of its owner-answered Go approval until the TTL
     (default `command_grant_default_ttl_seconds`, at most `command_grant_max_ttl_seconds`)."""
     _, caller = caller_of(request)
@@ -210,8 +216,8 @@ async def create_command_grant(
         text,
         transport=transport,
     )
-    await (getattr(state, "on_grants_changed", None) or noop_on_grants_changed)(target.id)
-    return view
+    pushed = await (getattr(state, "on_grants_changed", None) or noop_on_grants_changed)(target.id)
+    return CommandGrantCreated(**view.model_dump(), push="ok" if pushed else "failed")
 
 
 @router.get(
