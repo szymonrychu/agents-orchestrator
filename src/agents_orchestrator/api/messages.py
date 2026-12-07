@@ -6,6 +6,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 
 from agents_orchestrator import chat_links
 from agents_orchestrator.api import attachments as attachments_mod
@@ -138,16 +139,17 @@ async def attach_spec(
     async with pool.connection() as conn:
         session = await _require_open_session(conn, session_id)
     http = spec_start.http_client(request.app)
-    started = await spec_start.prepare(http, settings, pool, body.spec_key, body.trigger)
+    started = await spec_start.prepare(http, settings, body.spec_key, body.trigger)
     spec_start.check_project(started, session)
     await spec_start.assign(http, settings, session, started)
+    text = await run_in_threadpool(started.render, session.spec.spec_start_prompt)
     async with pool.connection() as conn, conn.transaction():
         await _require_open_session(conn, session_id)
         try:
             mid = await queue.enqueue_message(
                 conn,
                 session_id,
-                started.text,
+                text,
                 lane="regular",
                 origin_service=service_auth.calling_service(request),
             )

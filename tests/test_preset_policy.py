@@ -444,6 +444,7 @@ SECURITY = frozenset(
         "session_messaging",
         "init_scripts",
         "start_prompt",
+        "spec_start_prompt",
         "env",
         "any_mcp_config",
         "any_mcp_sources",

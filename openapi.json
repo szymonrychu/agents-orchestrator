@@ -7352,6 +7352,17 @@
             ],
             "title": "Session Messaging"
           },
+          "spec_start_prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec Start Prompt"
+          },
           "start_prompt": {
             "anyOf": [
               {
@@ -7735,6 +7746,17 @@
               }
             ],
             "title": "Session Messaging"
+          },
+          "spec_start_prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec Start Prompt"
           },
           "start_prompt": {
             "anyOf": [
@@ -8481,60 +8503,6 @@
           "message_id"
         ],
         "title": "SpecAttached",
-        "type": "object"
-      },
-      "SpecStartTemplateIn": {
-        "additionalProperties": false,
-        "properties": {
-          "template": {
-            "title": "Template",
-            "type": "string"
-          }
-        },
-        "required": [
-          "template"
-        ],
-        "title": "SpecStartTemplateIn",
-        "type": "object"
-      },
-      "SpecStartTemplateView": {
-        "properties": {
-          "default": {
-            "title": "Default",
-            "type": "string"
-          },
-          "source": {
-            "enum": [
-              "database",
-              "default"
-            ],
-            "title": "Source",
-            "type": "string"
-          },
-          "template": {
-            "title": "Template",
-            "type": "string"
-          },
-          "updated_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Updated At"
-          }
-        },
-        "required": [
-          "template",
-          "default",
-          "source",
-          "updated_at"
-        ],
-        "title": "SpecStartTemplateView",
         "type": "object"
       },
       "StopOut": {
@@ -26470,62 +26438,6 @@
           }
         },
         "summary": "List Terminals"
-      }
-    },
-    "/api/v1/settings/spec-start-template": {
-      "get": {
-        "description": "The template the spec start prompt renders from: the override, else the default.",
-        "operationId": "get_spec_start_template_api_v1_settings_spec_start_template_get",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SpecStartTemplateView"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Get Spec Start Template"
-      },
-      "put": {
-        "description": "Save the override; an empty template restores the default. A template that does not\nrender against the sample context is refused (422).",
-        "operationId": "put_spec_start_template_api_v1_settings_spec_start_template_put",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SpecStartTemplateIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SpecStartTemplateView"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Put Spec Start Template"
       }
     },
     "/api/v1/stream": {

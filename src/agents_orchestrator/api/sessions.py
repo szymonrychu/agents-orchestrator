@@ -495,7 +495,7 @@ async def create(  # noqa: C901, PLR0912
         except ValueError as exc:
             raise ApiError(422, "invalid_request", str(exc)) from None
     started = (
-        await spec_start.prepare(taskboard, settings, pool, body.spec_key, body.spec_trigger)
+        await spec_start.prepare(taskboard, settings, body.spec_key, body.spec_trigger)
         if body.spec_key is not None
         else None
     )
@@ -544,7 +544,12 @@ async def create(  # noqa: C901, PLR0912
                     settings.usage_quota_default,
                     datetime.now(UTC),
                 )
-                await _queue_start_prompt(conn, session, started.text if started else None)
+                spec_text = (
+                    await run_in_threadpool(started.render, session.spec.spec_start_prompt)
+                    if started
+                    else None
+                )
+                await _queue_start_prompt(conn, session, spec_text)
         except Exception:
             # the transaction has rolled back: no row names the pins, so free them now
             if pinned is not None and vault is not None:

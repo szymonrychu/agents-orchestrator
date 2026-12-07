@@ -9,7 +9,6 @@ from test_api_sessions import client_for, make_settings
 from agents_orchestrator import rendering
 from agents_orchestrator.api import templates
 from agents_orchestrator.api.app import create_app
-from agents_orchestrator.db import spec_start_template
 
 URL = "/api/v1/templates/preview"
 
@@ -122,21 +121,11 @@ SPEC_CONTEXT = {
     "gate_task_key": "T-9",
     "trigger": "approved",
 }
-SETTING = "/api/v1/settings/spec-start-template"
 
 
 async def test_preview_renders_spec_start(http):
     r = await post(http, "{{ spec_key }} {{ trigger }}", "spec_start", context=SPEC_CONTEXT)
     assert r.json()["rendered"] == "S-9 approved"
-
-
-async def test_put_override_is_what_renders(http, pool):
-    r = await http.put(SETTING, json={"template": "go {{ spec_key }} ({{ trigger }})"})
-    assert r.status_code == 200
-    assert r.json()["source"] == "database"
-    async with pool.connection() as conn:
-        stored = await spec_start_template.get(conn)
-    assert rendering.render_spec_start(stored[0], SPEC_CONTEXT) == "go S-9 (approved)"
 
 
 async def test_broken_override_falls_back_to_the_default():
@@ -159,18 +148,3 @@ async def test_default_branches_on_trigger(trigger, wording, absent):
     if trigger != "created":
         assert "claim the gate task if it is not yet claimed" in text
         assert "T-9" in text
-
-
-async def test_put_template_that_does_not_render_is_422(http):
-    r = await http.put(SETTING, json={"template": "{% if %}"})
-    assert r.status_code == 422
-    assert r.json()["error"]["code"] == "invalid_template"
-
-
-async def test_empty_put_restores_the_default(http):
-    await http.put(SETTING, json={"template": "custom {{ spec_key }}"})
-    r = await http.put(SETTING, json={"template": ""})
-    assert r.status_code == 200
-    got = (await http.get(SETTING)).json()
-    assert got["source"] == "default"
-    assert got["template"] == rendering.DEFAULT_SPEC_START
