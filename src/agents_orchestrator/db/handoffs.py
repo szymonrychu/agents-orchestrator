@@ -1,6 +1,6 @@
-"""agent_handoffs and agent_limits: cooperative handoff of an agent's context (Postgres).
+"""agent_handoffs: cooperative handoff of an agent's context (Postgres).
 
-Writer of both tables: this module. A row follows an agent under context pressure: it is opened
+Writer of the table: this module. A row follows an agent under context pressure: it is opened
 `pressuring`, the agent submits its own handoff (`submitted`), the successor takes over
 (`moving`, `discussing`) and the ex-leader is cleared after an accepted submit only. Shutdown
 rows (the pod-shutdown path) open at `handed` and keep their own flow. Every change is a
@@ -589,25 +589,6 @@ async def queued_messages(
             (row_id, notices_only),
         )
         return [r[0] for r in await cur.fetchall()]
-
-
-async def limits_start(conn: psycopg.AsyncConnection, agent_id: uuid.UUID) -> int | None:
-    cur = await conn.execute(
-        "SELECT start_context_tokens FROM agent_limits WHERE agent_id = %s", (agent_id,)
-    )
-    row = await cur.fetchone()
-    return row[0] if row else None
-
-
-async def set_limits_start(
-    conn: psycopg.AsyncConnection, agent_id: uuid.UUID, tokens: int | None
-) -> None:
-    await conn.execute(
-        "INSERT INTO agent_limits (agent_id, start_context_tokens) VALUES (%s, %s)"
-        " ON CONFLICT (agent_id) DO UPDATE"
-        " SET start_context_tokens = EXCLUDED.start_context_tokens, since = now()",
-        (agent_id, tokens),
-    )
 
 
 # Phases before the discussion: a leader that moves while its row is in one of them carries the

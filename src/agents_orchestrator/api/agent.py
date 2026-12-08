@@ -88,7 +88,7 @@ class ProjectRoom(BaseModel):
 
 
 class PressureView(BaseModel):
-    """The context pressure of a solo agent or a hive leader (spec 5.3)."""
+    """The context pressure of the leader of a hive with more than one live agent (spec 5.3)."""
 
     level: int
     context_pct: float | None
@@ -127,7 +127,7 @@ class Me(BaseModel):
     # one room cursor per project of a (non-superleader) current leader, home first then the
     # extra projects (T-120); empty for a member or a superleader
     project_rooms: list[ProjectRoom] = []
-    # context pressure; only for a solo agent or the current leader (None for a member)
+    # context pressure; only for the leader of more than one live agent (else None)
     pressure: PressureView | None = None
 
 
@@ -570,14 +570,14 @@ async def handover(
     body: schemas.HandoverIn, agent: Caller, pool: Pool
 ) -> schemas.LeadershipRequested:
     """Queue a handover. The checks here fail fast; the dispatcher re-checks at apply time. Only
-    the leader of a hive may hand leadership over; a solo agent submits a handoff instead."""
+    the leader of a hive may hand leadership over."""
     async with pool.connection() as conn:
         session = await _session(conn, agent)
         if session.spec.alone:
             raise ApiError(
                 409,
                 "not_hive",
-                "a solo agent has no leader to change: use orchestrator_handoff_submit",
+                "a solo agent has no leader to change",
             )
         leader = await leadership.current_leader(conn, agent.session_id)
         if leader is None or leader.agent_id != agent.id:
@@ -644,9 +644,10 @@ async def handoff_submit(  # noqa: C901, PLR0912, PLR0915
     body: schemas.HandoffSubmitIn, request: Request, agent: Caller, pool: Pool, settings: Cfg
 ) -> schemas.HandoffAccepted:
     """Check order: hive leader and epoch, an open row (reused; a voluntary one is opened only
-    once the text passes), the quality of the text (422 `handoff_rejected`), then the in-flight
-    gate (409 `in_flight`, the handoff stored). A gate-clear submit is accepted 202; the
-    dispatcher then moves leadership (hive) or clears the context and returns the handoff (solo)
+    once the text passes), more than one live agent (409 `single_agent`: one live agent only
+    compacts), the quality of the text (422 `handoff_rejected`), then the in-flight gate (409
+    `in_flight`, the handoff stored). A gate-clear submit is accepted 202; the dispatcher then
+    moves leadership, or clears the context and returns the handoff when no peer can take over,
     once the agent is idle."""
     async with pool.connection() as conn:
         session = await _session(conn, agent)
@@ -661,17 +662,19 @@ async def handoff_submit(  # noqa: C901, PLR0912, PLR0915
         if row is not None and row.phase not in _REUSABLE:
             raise ApiError(409, "handoff_open", f"a handoff is already {row.phase}")
         subject = await hive_push.pressure_subject(conn, session.id, agent.id, settings)
+        if subject is None:  # D1375: one live agent only compacts
+            raise ApiError(
+                409, "single_agent", "one live agent: auto-compaction frees the context, no handoff"
+            )
         profile = row.profile if row is not None else None
         if profile is None:
             profile = await handoff_profile.detect(
                 conn,
                 {"id": session.id, "spec": {"handoff_profile": session.spec.handoff_profile}},
                 agent.id,
-                None
-                if subject is None
-                else datetime.now(UTC) - timedelta(seconds=subject.tenure_seconds),
+                datetime.now(UTC) - timedelta(seconds=subject.tenure_seconds),
             )
-        used = None if subject is None else subject.used_tokens
+        used = subject.used_tokens
     inflight = await workspace.fetch_inflight(request.app, settings, agent)
     reasons = handoff_quality.check(body, profile, inflight, body.abandon, settings)
     gate = handoff_gate.evaluate(inflight, body.abandon)

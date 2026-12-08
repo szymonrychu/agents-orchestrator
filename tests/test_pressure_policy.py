@@ -31,8 +31,8 @@ def _row(phase="pressuring", inflight=None) -> Handoff:
     )  # fmt: skip
 
 
-def _build(row=None, *, l1_on=True, window=200_000, profile="work", hive_=True, extras=EXTRAS):
-    return pp.build(LV, window, l1_on, profile, row, hive=hive_, version=3, extras=extras)
+def _build(row=None, *, l1_on=True, window=200_000, profile="work", extras=EXTRAS):
+    return pp.build(LV, window, l1_on, profile, row, version=3, extras=extras)
 
 
 def test_policy_thresholds_and_state_mapping():
@@ -43,7 +43,7 @@ def test_policy_thresholds_and_state_mapping():
     assert (th["l1_pct"], th["l2_pct"], th["l3_pct"], th["compact_pct"]) == (80, 85, 90, 95)
     assert body["version"] == 3 and body["profile"] == "work"
     assert body["handoff_state"] == "none"
-    big = pp.build(LV, 1_000_000, True, "work", None, hive=True, version=1, extras=EXTRAS)
+    big = pp.build(LV, 1_000_000, True, "work", None, version=1, extras=EXTRAS)
     assert (big["thresholds"]["l2_tokens"], big["thresholds"]["l3_tokens"]) == (850_000, 900_000)
 
     blocking = {"subagents": 1, "background_tasks": [{"id": "bf3a", "description": "CI"}]}
@@ -70,7 +70,7 @@ def test_policy_l1_off_clears_the_l1_thresholds():
 
 def test_policy_without_start_tokens_uses_the_percent_fallback_point():
     lv = pressure_levels.levels({}, None, SETTINGS)
-    body = pp.build(lv, 200_000, True, "work", None, hive=False, version=1, extras=EXTRAS)
+    body = pp.build(lv, 200_000, True, "work", None, version=1, extras=EXTRAS)
     assert body["thresholds"]["l1_tokens"] == 130_000  # min(fallback 80% = 160k, l2)
 
 
@@ -134,9 +134,7 @@ def test_policy_body_validates_against_the_wrapper_schema(profile, state):
 
 def test_l1_threshold_shared_with_due_level():
     lv = pressure_levels.levels({}, None, Settings(database_url="postgresql://u:p@db/o"))
-    body = pp.build(
-        lv, 1_000_000, True, "work", None, hive=False, version=1, extras=pp.PolicyExtras()
-    )
+    body = pp.build(lv, 1_000_000, True, "work", None, version=1, extras=pp.PolicyExtras())
     l1 = body["thresholds"]["l1_tokens"]
     assert l1 == 800_000
     assert pressure_levels.due_level(lv, l1, 1_000_000, None, 9e9, 0, False) == "l1"
@@ -230,7 +228,7 @@ def _wrapper_level(th, used, pct, window):
 @pytest.mark.parametrize("fraction", [0.05, 0.14, 0.3, 0.6, 0.8, 0.88, 0.93])
 def test_due_level_matches_wrapper_rule(compact, window, fraction):
     lv = pressure_levels.levels({"auto_compact_pct": compact}, None, SETTINGS)
-    body = pp.build(lv, window, True, "work", None, hive=True, version=1, extras=EXTRAS)
+    body = pp.build(lv, window, True, "work", None, version=1, extras=EXTRAS)
     th = body["thresholds"]
     eff = window or pp.DEFAULT_WINDOW_TOKENS
     used = int(fraction * compact / 100 * eff / 0.95) if window else None

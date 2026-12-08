@@ -84,11 +84,18 @@ from agents_orchestrator.reconciler.init import InitGate, InitRunner
 from agents_orchestrator.reconciler.rollout import BUSY, LEADS, Replacer, agent_pods, terminating
 from agents_orchestrator.reconciler.sweeper import CacheSweeper
 from agents_orchestrator.reconciler.volumes import VolumeReconciler
-from agents_orchestrator.reconciler.wrapper_sessions import WrapperSessionBootstrapper
+from agents_orchestrator.reconciler.wrapper_sessions import (
+    WrapperSessionBootstrapper,
+    close_client,
+)
 from agents_orchestrator.settings import DiscardHook, Settings
 from agents_orchestrator.spec import parse_quantity
 from agents_orchestrator.tokens import tokens_for
-from agents_orchestrator.wrapper.models import describe_exception
+from agents_orchestrator.wrapper.models import (
+    WrapperError,
+    WrapperUnreachable,
+    describe_exception,
+)
 
 log = logging.getLogger(__name__)
 
@@ -121,6 +128,9 @@ TO_ON_DELETE: Obj = {"spec": {"updateStrategy": {"type": "OnDelete", "rollingUpd
 # A Secret is never read, so an unchanged one is applied again only this often, which restores
 # one deleted out of band without a PATCH on every pass.
 SECRET_REASSERT_SECONDS = 600.0
+
+# The bound of a discard's `skip_shutdown_handoff` calls (all run concurrently).
+SKIP_HANDOFF_TIMEOUT_SECONDS = 5.0
 
 _HOOK_FAILURE_KEYS = (
     "discard_hook_failed",
@@ -923,6 +933,7 @@ class Reconciler:
         async with self.pool.connection() as conn:
             await queue.cancel_checks(conn, session.id)
         session = await self._abandon_forced(session)
+        await self._skip_shutdown_handoffs(session)
         if not await self._quiesce(session):
             return
         session, saved = await self.cache.transcripts_save_step(session)
@@ -965,6 +976,37 @@ class Reconciler:
             await sessions.purge(conn, session.id)
             await notify(conn, "status", {"session_id": str(session.id)})
         log.info("session %s discarded", slug)
+
+    async def _skip_shutdown_handoffs(self, session: Session) -> None:
+        """A close is no rotation (D1376): before the pods go, every live agent's wrapper is told
+        to skip its shutdown handoff. Once per discard (status `shutdown_handoff_skipped`),
+        concurrent and bounded; best effort, so a failure (an older wrapper answers 404) is
+        logged and the discard goes on."""
+        factory = self.wrapper_factory
+        if factory is None or session.status.get("shutdown_handoff_skipped"):
+            return
+        async with self.pool.connection() as conn:
+            agents = [
+                a
+                for a in await agents_repo.list_agents(conn, session.id)
+                if a.url and a.wrapper_session_id and a.gone_at is None
+            ]
+        token = tokens_for(self.settings, session.id).auth
+
+        async def skip(agent: agents_repo.Agent) -> None:
+            assert agent.url is not None
+            client = factory(agent.url, token)
+            try:
+                await client.skip_shutdown_handoff(timeout=SKIP_HANDOFF_TIMEOUT_SECONDS)
+            except (WrapperError, WrapperUnreachable) as exc:
+                log.info("shutdown handoff skip on %s failed: %s", agent.pod_name, exc)
+            finally:
+                await close_client(client)
+
+        await asyncio.gather(*(skip(a) for a in agents))
+        await self._write_status(
+            session, {"shutdown_handoff_skipped": True}, session.observed_generation
+        )
 
     async def _retain_pvc(self, session: Session) -> None:
         """Keep the workspace PVC of a discard that abandoned a hook: the history that hook did

@@ -189,7 +189,6 @@ async def test_solo_leadership_handover_409_not_hive(pool, dsn):
     c, a0 = await solo_session(pool)
     r = await post_handover(dsn, pool, c, ip=SOLO_IP, reason="my handoff", epoch=None)
     assert (r.status_code, r.json()["error"]["code"]) == (409, "not_hive")
-    assert "orchestrator_handoff_submit" in r.json()["error"]["message"]
     async with pool.connection() as conn:
         assert await handoffs.open_row(conn, a0["id"]) is None
     assert await requests(pool, c["id"]) == []

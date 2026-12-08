@@ -1,4 +1,4 @@
-"""db.handoffs: the agent_handoffs rows and the agent_limits start-context record (Postgres)."""
+"""db.handoffs: the agent_handoffs rows (Postgres)."""
 
 from datetime import UTC, datetime
 
@@ -60,18 +60,6 @@ async def test_close_sets_reason_and_time(pool):
         phase, reason, closed_at = await cur.fetchone()
     assert (phase, reason) == ("cancelled", "agent_gone")
     assert closed_at is not None
-
-
-async def test_limits_start_upsert(pool):
-    _, agent_id = await _agent(pool)
-    async with pool.connection() as conn:
-        assert await handoffs.limits_start(conn, agent_id) is None
-        await handoffs.set_limits_start(conn, agent_id, 1234)
-        assert await handoffs.limits_start(conn, agent_id) == 1234
-        await handoffs.set_limits_start(conn, agent_id, 99)
-        assert await handoffs.limits_start(conn, agent_id) == 99
-        await handoffs.set_limits_start(conn, agent_id, None)
-        assert await handoffs.limits_start(conn, agent_id) is None
 
 
 async def test_advance_never_closes_or_reopens(pool):

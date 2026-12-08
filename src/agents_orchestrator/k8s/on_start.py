@@ -42,7 +42,7 @@ MEMBER_TOOLS = [
     "plan_questions_ask", "volumes", "volume_save", "history_search", "history_get", "handoffs",
     "hook",
 ]  # fmt: skip
-# L, a superset of M: the hive leader (and every solo session) also hands over, scales its own
+# L, a superset of M: the hive leader (and every solo session) also scales its own
 # hive, messages and discards sessions of P, reads its own room and the project room, patches and
 # proposes for its own session and presets of P, reads presets of P and the current usage window,
 # and closes its own session.

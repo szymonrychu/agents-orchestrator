@@ -44,6 +44,7 @@ from agents_orchestrator.reconciler.loop import grow_only_pvc
 from agents_orchestrator.settings import Settings, SettingsError
 from agents_orchestrator.spec import SessionSpec
 from agents_orchestrator.tokens import tokens_for
+from agents_orchestrator.wrapper.models import WrapperError
 
 pytestmark = pytest.mark.critical
 
@@ -809,6 +810,42 @@ async def test_pre_discard_false_blocks_deletion(env):
     await env.rec.reconcile_once()
     assert await env.get(c.id) is None
     assert sorted(k for (k, _ns, _n) in env.kube.deletes) == sorted(FIVE)
+
+
+async def test_discard_skips_shutdown_handoffs_once_before_the_pods_go(env):
+    c = await env.session("alpha", replicas=3)
+    await env.delete(c.id)
+    for i, (url, wsid) in enumerate(
+        [("http://a0", "w0"), ("http://a1", "w1"), ("http://a2", None)]
+    ):
+        await insert_agent(env.pool, c.id, ordinal=i, url=url, wrapper_session_id=wsid)
+    await insert_agent(env.pool, c.id, ordinal=3, url="http://g", wrapper_session_id="wg",
+                       gone_at=datetime.now(UTC))  # fmt: skip
+    skipped: list[tuple[str, int]] = []
+
+    class Client:
+        def __init__(self, url, token):
+            self.url = url
+
+        async def skip_shutdown_handoff(self, timeout):
+            skipped.append((self.url, len(env.kube.deletes)))
+            if self.url == "http://a1":  # an older wrapper: best effort, the discard goes on
+                raise WrapperError(404, "not_found", "no route")
+
+    env.rec.wrapper_factory = Client
+    allow = False
+
+    async def pre_discard(session):
+        return allow
+
+    env.rec.pre_discard = pre_discard
+    env.kube.reset_records()
+    await env.rec.reconcile_once()
+    await env.rec.reconcile_once()
+    allow = True
+    await env.rec.reconcile_once()
+    assert sorted(skipped) == [("http://a0", 0), ("http://a1", 0)]
+    assert await env.get(c.id) is None
 
 
 async def test_default_pre_discard_allows(env):

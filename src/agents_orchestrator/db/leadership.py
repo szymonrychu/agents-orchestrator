@@ -235,6 +235,8 @@ DEFAULT_POLICY = PassPolicy()
 HIVE = "coalesce(c.spec->>'max_replicas', c.spec->>'replicas')::int > 1"
 # A session that is not a hive (neither field set counts as one agent).
 SOLO = "coalesce(coalesce(c.spec->>'max_replicas', c.spec->>'replicas')::int, 1) <= 1"
+# More than one live agent: only then is a leader under context pressure (one live agent compacts).
+MULTI = "(SELECT count(*) FROM agents x WHERE x.session_id = c.id AND x.gone_at IS NULL) > 1"
 
 # Hive sessions whose leadership needs a pass: queued requests, no leader row while an agent
 # could lead, a leader that is gone, not ready, dead, auth-failed or stopping, an unready mark

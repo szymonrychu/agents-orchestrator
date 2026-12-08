@@ -314,6 +314,11 @@ class WrapperClient:
         """Remove the session's pressure policy (the agent is no longer under pressure)."""
         await self._request("DELETE", f"/sessions/{session_id}/pressure")
 
+    async def skip_shutdown_handoff(self, timeout: float = DEFAULT_TIMEOUT) -> None:
+        """Tell the wrapper its next SIGTERM is a close, not a rotation: no shutdown handoff
+        (D1376; 404 from a wrapper without the route)."""
+        await self._request("POST", "/shutdown/handoff/skip", timeout=timeout)
+
     async def get_inflight(self, session_id: str, timeout: float = 15.0) -> Inflight:
         """The in-flight inventory the gate reads before any clear or move."""
         resp = await self._request("GET", f"/sessions/{session_id}/inflight", timeout=timeout)

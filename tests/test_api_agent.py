@@ -265,7 +265,7 @@ async def test_me_project_room_none_for_member_and_superleader(pool, dsn):
     assert (await _me(app, r["S"], r["S"].leader_ip))["project_rooms"] == []
 
 
-async def test_me_pressure_for_solo_and_leader_none_for_member(pool, dsn):
+async def test_me_pressure_for_leader_none_for_member_and_one_live_agent(pool, dsn):
     from agents_orchestrator.db import handoffs
 
     # a hive: the leader (a0) has pressure, the member (a1) has none
@@ -303,10 +303,8 @@ async def test_me_pressure_for_solo_and_leader_none_for_member(pool, dsn):
     assert (p["phase"], p["profile"], p["rejects"]) == ("pressuring", "chat", 1)
     assert (await _me(app, type("A", (), {"id": c["id"]}), IP1))["pressure"] is None
 
-    # a solo agent
+    # one live agent only compacts: no pressure
     s = await insert_session(pool, spec={"replicas": 1})
     s0 = await insert_agent(pool, s["id"], ordinal=0, ready=True)
     await set_ip(pool, s0["id"], "10.9.0.60")
-    solo = (await _me(app, type("A", (), {"id": s["id"]}), "10.9.0.60"))["pressure"]
-    assert solo["level"] == 0 and solo["used_tokens"] is None and solo["window_tokens"] is None
-    assert solo["l2_tokens"] > 0
+    assert (await _me(app, type("A", (), {"id": s["id"]}), "10.9.0.60"))["pressure"] is None

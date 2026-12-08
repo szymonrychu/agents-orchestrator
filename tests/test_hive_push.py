@@ -116,10 +116,6 @@ class Env:
         await set_agent_status(self.pool, a["id"], state="idle", context_pct=ctx)
         return a
 
-    async def limits_start(self, agent_id):
-        async with self.pool.connection() as conn:
-            return await handoffs.limits_start(conn, agent_id)
-
     async def lpass(self, session_id):
         async with self.pool.connection() as conn:
             return await leadership.leadership_pass(conn, session_id)
@@ -488,7 +484,6 @@ async def test_hive_state_and_due_text_carry_budget_and_rule(env):
 class Subject:
     session_id: uuid.UUID
     agent_id: uuid.UUID
-    solo: bool
     level: str
 
 
@@ -497,66 +492,53 @@ async def _subjects(env) -> dict:
         rows = await hive._subject_rows(conn)
     return {
         r["session_id"]: Subject(
-            r["session_id"], r["agent_id"], r["solo"], hive._row_level(r, env.settings)[1]
+            r["session_id"], r["agent_id"], hive._row_level(r, env.settings)[1]
         )
         for r in rows
     }
 
 
-async def test_solo_agent_gets_pressure_policy(env):
-    solo = await insert_session(env.pool, spec={})  # neither replicas nor max_replicas set
-    s0 = await env.agent(solo["id"], 0)
+@pytest.mark.parametrize("spec", [{}, {"replicas": 1, "max_replicas": 2}])
+async def test_one_live_agent_only_compacts_until_a_second_joins(env, spec):
+    c = await insert_session(env.pool, spec=spec)
+    a0 = await env.agent(c["id"], 0)
+    if spec:
+        await env.lpass(c["id"])
+        await env.age_leader(c["id"])
     gauge = dict(state="idle", context_window_tokens=1000000)
-    await set_agent_status(env.pool, s0["id"], context_used_tokens=50000, context_pct=5, **gauge)
-    assert await env.push() == 0
-    # the first tick with a gauge records the start context
-    assert await env.limits_start(s0["id"]) == 50000
-    assert env.notes(s0, None) == [] and env.notes(s0) == []  # no notes for a solo agent
-    assert env.policy(s0) is None  # L0
-
-    await set_agent_status(env.pool, s0["id"], context_used_tokens=90000, context_pct=9, **gauge)
+    await set_agent_status(env.pool, a0["id"], context_used_tokens=900000, context_pct=90, **gauge)
     await env.push()
-    assert await env.limits_start(s0["id"]) == 50000  # recorded once
+    assert await _subjects(env) == {}  # L3 by gauge, yet no limit subject
+    policy = env.policy(a0)
+    assert policy["texts"] == {} and policy["thresholds"]["l2_tokens"]  # compaction only
+    assert all("Hand off" not in n for n in env.notes(a0))
+    assert policy["compact_instructions"].startswith("Preserve verbatim")
+    assert policy["reinject_text"] == ""  # no cached ids or todo
+    env.state.steering[c["id"]] = hive.Steering(("T-9",), ("ship it",), 0.0)
+    await env.push()
+    policy = env.policy(a0)
+    assert "T-9" in policy["compact_instructions"] and "ship it" in policy["compact_instructions"]
+    assert "T-9" in policy["reinject_text"] and "ship it" in policy["reinject_text"]
+    if not spec:
+        return
+    await env.agent(c["id"], 1)
+    await env.push()
+    assert [x.level for x in (await _subjects(env)).values()] == ["l3"]
+    assert "orchestrator_handoff_submit" in env.policy(a0)["texts"]["l3"]["full"]
+    assert "Hand off with orchestrator_handoff_submit" in env.notes(a0)[-1]
 
-    # tenure counts from the recorded start; the budget is start + 150k
-    await env.run("UPDATE agent_limits SET since = now() - interval '1 hour'")
-    await set_agent_status(env.pool, s0["id"], context_used_tokens=200000, context_pct=20, **gauge)
-    assert await env.push() == 0  # a policy, not a note
-    assert env.policy(s0)["thresholds"]["l1_tokens"] == 200000
-    assert env.policy(s0)["version"] == 1
-    assert (await _subjects(env))[solo["id"]].level == "l1"
 
-    # a clear re-arms the start context: the next gauge is recorded again
-    await insert_event(
-        env.pool, solo["id"], s0["id"], type="session_cleared", data={}, ts=await env.ago(0)
+async def test_one_live_agent_with_an_open_row_still_only_compacts(env):
+    c = await insert_session(env.pool, spec={})
+    a0 = await env.agent(c["id"], 0)
+    await set_agent_status(
+        env.pool, a0["id"], state="idle", context_window_tokens=1000000, context_used_tokens=900000
     )
-    await set_agent_status(env.pool, s0["id"], context_used_tokens=30000, context_pct=3, **gauge)
+    async with env.pool.connection() as conn:
+        await handoffs.open_pressure(conn, c["id"], a0["id"], 2, "work")
     await env.push()
-    assert await env.limits_start(s0["id"]) == 30000
-    await env.push()
-    assert (await _subjects(env))[solo["id"]].level == "none"
-    # pushed before: it keeps its (now L0) policy, a new tenure holds L1 back, a new version
-    assert env.policy(s0)["thresholds"]["l1_tokens"] is None
-    assert env.policy(s0)["version"] == 2
-    assert env.notes(s0, None) == []
-
-
-async def test_solo_start_ignores_gauge_older_than_the_clear(env):
-    solo = await insert_session(env.pool, spec={})
-    s0 = await env.agent(solo["id"], 0)
-    gauge = dict(state="idle", context_window_tokens=1000000)
-    await set_agent_status(env.pool, s0["id"], context_used_tokens=50000, context_pct=5, **gauge)
-    await env.push()
-    assert await env.limits_start(s0["id"]) == 50000
-    await set_agent_status(env.pool, s0["id"], context_used_tokens=160000, context_pct=16, **gauge)
-    await insert_event(
-        env.pool, solo["id"], s0["id"], type="session_cleared", data={}, ts=await env.ago(0)
-    )
-    await env.push()  # the gauge still shows the pre-clear context: not a start
-    assert await env.limits_start(s0["id"]) == 50000
-    await set_agent_status(env.pool, s0["id"], context_used_tokens=30000, context_pct=3, **gauge)
-    await env.push()
-    assert await env.limits_start(s0["id"]) == 30000
+    policy = env.policy(a0)
+    assert policy["texts"] == {} and policy["compact_instructions"]
 
 
 async def test_member_never_gets_pressure(env):
@@ -564,25 +546,10 @@ async def test_member_never_gets_pressure(env):
     for a in (a0, a1):
         await set_agent_status(env.pool, a["id"], state="idle", context_pct=90)
     subjects = await _subjects(env)
-    assert [(x.agent_id, x.solo, x.level) for x in subjects.values()] == [(a0["id"], False, "l3")]
+    assert [(x.agent_id, x.level) for x in subjects.values()] == [(a0["id"], "l3")]
     await env.push()
     assert env.policy(a0) is not None
     assert env.policy(a1) is None
-    assert await env.limits_start(a1["id"]) is None
-
-
-async def test_trigger_created_solo_session_is_a_subject(env):
-    solo = await insert_session(env.pool, spec={"replicas": 1}, created_by_service="agents-webhook")
-    s0 = await env.agent(solo["id"], 0)
-    await set_agent_status(env.pool, s0["id"], state="idle", context_pct=90)
-    other = await insert_session(env.pool, spec={"replicas": 1}, desired="deleting")
-    await env.agent(other["id"], 0)
-    gone = await insert_session(env.pool, spec={"replicas": 1})
-    g0 = await env.agent(gone["id"], 0)
-    await env.run("UPDATE agents SET gone_at = now() WHERE id = %s", (g0["id"],))
-    subjects = await _subjects(env)
-    assert set(subjects) == {solo["id"]}
-    assert (subjects[solo["id"]].solo, subjects[solo["id"]].level) == (True, "l3")
 
 
 async def test_pressure_runs_when_hive_state_unchanged(env):

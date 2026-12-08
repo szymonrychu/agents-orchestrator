@@ -2759,7 +2759,7 @@
       "HandoffAccepted": {
         "properties": {
           "applies": {
-            "default": "once you are idle: leadership moves (hive) or your context is cleared and the handoff comes back to you (solo)",
+            "default": "once you are idle: leadership moves, or when no peer can take over your context is cleared and the handoff comes back to you",
             "title": "Applies",
             "type": "string"
           },
@@ -5506,7 +5506,7 @@
         "type": "object"
       },
       "PressureView": {
-        "description": "The context pressure of a solo agent or a hive leader (spec 5.3).",
+        "description": "The context pressure of the leader of a hive with more than one live agent (spec 5.3).",
         "properties": {
           "compact_tokens": {
             "title": "Compact Tokens",
@@ -19839,7 +19839,7 @@
     },
     "/agent/v1/handoff": {
       "post": {
-        "description": "Check order: hive leader and epoch, an open row (reused; a voluntary one is opened only\nonce the text passes), the quality of the text (422 `handoff_rejected`), then the in-flight\ngate (409 `in_flight`, the handoff stored). A gate-clear submit is accepted 202; the\ndispatcher then moves leadership (hive) or clears the context and returns the handoff (solo)\nonce the agent is idle.",
+        "description": "Check order: hive leader and epoch, an open row (reused; a voluntary one is opened only\nonce the text passes), more than one live agent (409 `single_agent`: one live agent only\ncompacts), the quality of the text (422 `handoff_rejected`), then the in-flight gate (409\n`in_flight`, the handoff stored). A gate-clear submit is accepted 202; the dispatcher then\nmoves leadership, or clears the context and returns the handoff when no peer can take over,\nonce the agent is idle.",
         "operationId": "handoff_submit_agent_v1_handoff_post",
         "parameters": [
           {
@@ -20259,7 +20259,7 @@
     },
     "/agent/v1/leadership/handover": {
       "post": {
-        "description": "Queue a handover. The checks here fail fast; the dispatcher re-checks at apply time. Only\nthe leader of a hive may hand leadership over; a solo agent submits a handoff instead.",
+        "description": "Queue a handover. The checks here fail fast; the dispatcher re-checks at apply time. Only\nthe leader of a hive may hand leadership over.",
         "operationId": "handover_agent_v1_leadership_handover_post",
         "parameters": [
           {

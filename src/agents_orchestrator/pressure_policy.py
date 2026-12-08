@@ -74,7 +74,7 @@ def build(
     profile: Literal["work", "chat"],
     row: Handoff | None,
     *,
-    hive: bool,
+    compaction_only: bool = False,
     version: int,
     extras: PolicyExtras,
 ) -> dict[str, Any]:
@@ -92,7 +92,8 @@ def build(
         "compact_pct": float(lv.compact_pct),
     }
     state = handoff_state(row)
-    texts = handoff_texts.level_texts(profile, hive)
+    # one live agent (D1375): no level texts, so the wrapper only steers compaction
+    texts = {} if compaction_only else handoff_texts.level_texts(profile)
     if not window_tokens or window_tokens <= 0:
         texts = _append(texts, handoff_texts.window_unknown_text())
     waiting = waiting_on(row)
