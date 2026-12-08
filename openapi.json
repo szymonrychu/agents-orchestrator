@@ -15931,7 +15931,7 @@
             "description": "grant_exists"
           },
           "422": {
-            "description": "approval_not_go, approval_not_answered, command_invalid, ttl_too_long: the approval cannot become a grant"
+            "description": "approval_not_go, approval_not_answered, approval_not_owner, command_invalid, ttl_too_long: the approval cannot become a grant"
           },
           "503": {
             "description": "taskboard_unavailable"

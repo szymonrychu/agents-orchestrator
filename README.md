@@ -892,7 +892,7 @@ The rule "services talk only through the queue or HTTP APIs, with no shared stat
 | `cache_sweep_settings` | api (`PUT /api/v1/backups/cleanup/settings`); the reconciler sweeper only reads it |
 | `cache_sweep_requests` | api (`POST /api/v1/backups/cleanup/run`); the reconciler sweeper only reads it |
 | `cache_sweeps` | reconciler (the sweeper); the api only reads it for the cleanup preview |
-| `command_grants` | api inserts (with `pushed_at` NULL); the reconciler only sets `pushed_at` (guarded `WHERE pushed_at IS NULL`, after the overlay reached every ready pod) and deletes expired rows after a push without them (S-230) |
+| `command_grants` | api inserts (with `pushed_at` NULL); the reconciler only sets `pushed_at` (guarded `WHERE pushed_at IS NULL`, after the overlay reached every ready pod) and `revoked_at` on expired rows after a push without them; expired rows are never deleted, so one approval yields one grant for good (S-230) |
 
 ### NOTIFY channels and polling fallbacks
 

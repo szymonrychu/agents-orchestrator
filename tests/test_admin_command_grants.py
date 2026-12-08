@@ -37,6 +37,7 @@ def approval(target, **over):
         "kind": "approval",
         "subject": "git push origin main",
         "answer": {"choice": 0},
+        "answered_via": "web",
     }
     return {**row, **over}
 
@@ -139,8 +140,8 @@ async def test_expired_grant_is_not_listed(rig):
         assert await command_grants.list_live(conn, rig.target.id, datetime.now(UTC)) == []
         now = datetime.now(UTC)
         assert await command_grants.pending_sessions(conn, now) == [rig.target.id]
-        assert await command_grants.delete_expired(conn, rig.target.id, now) == 1
-    assert await rows(rig.pool) == []
+        assert await command_grants.mark_expired(conn, rig.target.id, now) == 1
+        assert await command_grants.pending_sessions(conn, now) == []
 
 
 @pytest.mark.parametrize(
@@ -151,6 +152,9 @@ async def test_expired_grant_is_not_listed(rig):
         ({"status": "withdrawn", "answer": None}, 422, "approval_not_answered"),
         ({"asking_session": str(uuid.uuid4())}, 404, "approval_not_found"),
         ({"answer": {"choice": False}}, 422, "approval_not_go"),
+        ({"answered_via": "chat"}, 422, "approval_not_owner"),
+        ({"answered_via": None}, 422, "approval_not_owner"),
+        ({"answered_via": "delegate:x"}, 422, "approval_not_owner"),
         ({"subject": "echo )("}, 422, "command_invalid"),
         ({"subject": "echo (a"}, 422, "command_invalid"),
         ({"kind": "question"}, 422, "command_invalid"),
@@ -225,3 +229,13 @@ async def test_comment_failure_does_not_fail_the_grant(rig):
     rig.board.tasks.clear()  # the comment route answers 404
     assert (await rig.post({"approval_id": 7})).status_code == 201
     assert len(await rows(rig.pool)) == 1
+
+
+async def test_second_grant_after_expiry_is_409(rig):
+    rig.board.approvals.append(approval(rig.target))
+    assert (await rig.post({"approval_id": 7})).status_code == 201
+    async with rig.pool.connection() as conn:
+        await conn.execute("UPDATE command_grants SET expires_at = now() - interval '1 second'")
+        await command_grants.mark_expired(conn, rig.target.id, datetime.now(UTC))
+    assert_error(await rig.post({"approval_id": 7}), 409, "grant_exists")
+    assert (await rig.get()).json()["items"] == []

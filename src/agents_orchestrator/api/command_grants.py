@@ -7,6 +7,11 @@ rule is exactly `Bash(<subject>)`. The api only stores the grant; its insert NOT
 `session_changed`, and the reconciler pushes the live grants into the managed-settings overlay of
 the session's pods (`reconciler/command_grants.py`), so the push is asynchronous.
 
+The taskboard marks who answered (`answered_via`): only `web`, the owner in the web UI, counts; an
+approval an agent recorded as answered in chat (`chat`, free `answer_ref`) is refused 422
+`approval_not_owner`. A grant is one per approval for good: an expired row is revoked, not deleted,
+so UNIQUE(approval_id) keeps answering 409 `grant_exists`.
+
 The taskboard approval carries no command discriminator: any answered Go approval of the session is
 accepted, and its subject is taken as the command. The superleader's confirmation (the caller of
 this route) is the only guard that the approval is about that command; no code check is possible.
@@ -42,9 +47,10 @@ router = APIRouter(
     prefix=ADMIN_PREFIX, tags=["admin"], route_class=AdminRoute, dependencies=[Superleader]
 )
 GO = 0
+OWNER_VIA = "web"  # taskboard `answered_via` of an answer the owner gave in the web UI
 _REFUSED = {
-    "description": "approval_not_go, approval_not_answered, command_invalid, ttl_too_long: "
-    "the approval cannot become a grant"
+    "description": "approval_not_go, approval_not_answered, approval_not_owner, command_invalid, "
+    "ttl_too_long: the approval cannot become a grant"
 }
 
 
@@ -101,6 +107,8 @@ def check_approval(approval: dict[str, Any] | None, target: sessions_repo.Sessio
         raise _invalid("the decision is not an approval")
     if approval.get("status") != "answered":
         raise ApiError(422, "approval_not_answered", "the approval is not answered")
+    if approval.get("answered_via") != OWNER_VIA:
+        raise ApiError(422, "approval_not_owner", "the approval was not answered by the owner")
     answer = approval.get("answer")
     choice = answer.get("choice") if isinstance(answer, dict) else None
     if type(choice) is not int or choice != GO:
