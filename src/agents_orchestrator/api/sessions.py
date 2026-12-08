@@ -952,6 +952,7 @@ async def verify_agent_token(
 class Discarded:
     view: schemas.SessionView
     unanswered: list[session_messaging.Unhandled]
+    by: str | None = None  # the discard reason when it flipped an active session, else None
 
     async def tell(self, conn, start: hooks.Start | None = None) -> None:
         """Queue the unanswered senders' `session_closed` notices (decision 1027) and fire the
@@ -961,6 +962,13 @@ class Discarded:
         call it with no other transaction of the caller's still wanting to roll back."""
         await conn.commit()
         await session_messaging.notify_unanswered(conn, self.view.slug, self.unanswered)
+        if self.by is not None:
+            await session_messaging.notify_superleaders(
+                conn,
+                f"{self.view.slug} is closing: discarded by {self.by}",
+                notice=session_messaging.NOTICE_SESSION_CLOSED,
+                exclude=[self.view.id],
+            )
         await hooks.notify_stopped(conn, self.view.id, self.view.slug, start)
 
 
@@ -974,9 +982,10 @@ async def discard(
         session, unanswered = await repo.request_delete(conn, session_id, force=force)
     except repo.SessionNotFound:
         raise not_found("session") from None
-    if before is not None and before.desired == "active":
+    flipped = before is not None and before.desired == "active"
+    if flipped:
         repo.log_close(session_id, close_kind="discard", reason=by, step="discard")
-    return Discarded(await one_view(conn, session, settings), unanswered)
+    return Discarded(await one_view(conn, session, settings), unanswered, by if flipped else None)
 
 
 # Documents the flag; `force_flag` reads it strictly (only `true` or `false`, no other parameter).

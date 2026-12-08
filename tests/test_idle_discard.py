@@ -356,6 +356,27 @@ async def test_user_discard_notifies_unanswered_senders_once(pool, dsn):
     assert rows[0][1].startswith(f"{s['slug']} closed without answering your message(s) ")
 
 
+async def test_api_discard_tells_live_superleaders_once(pool, dsn):
+    """A discard through the API queues `<slug> is closing: discarded by user` as a
+    session_closed notice to each live superleader, not to the discarded session, and only on
+    the flip from active: a repeat (forced) discard adds none."""
+    boss = [await insert_session(pool, spec={"session_messaging": True}) for _ in range(2)]
+    for b in boss:
+        await insert_agent(pool, b["id"], ordinal=0, ready=True)
+    s = await insert_session(pool)
+    async with client_for(create_app(make_settings(dsn), pool)) as http:
+        assert (await http.delete(f"/api/v1/sessions/{s['id']}")).status_code == 202
+        r = await http.delete(f"/api/v1/sessions/{s['id']}", params={"force": "true"})
+        assert r.status_code == 202, r.text
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT session_id, text FROM messages WHERE notice = 'session_closed'"
+        )
+        rows = await cur.fetchall()
+    assert sorted(map(str, (r[0] for r in rows))) == sorted(str(b["id"]) for b in boss)
+    assert {r[1] for r in rows} == {f"{s['slug']} is closing: discarded by user"}
+
+
 async def test_inactivity_flip_tells_every_live_superleader(pool):
     """A flip of an asked close (not a self close, told at its request) queues the reason as a
     session_closed notice to each live superleader, not to the closed session."""
