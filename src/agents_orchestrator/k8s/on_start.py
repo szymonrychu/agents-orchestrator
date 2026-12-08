@@ -163,11 +163,13 @@ def any_mcp_config(
 
 
 def render_on_start(spec: SessionSpec, settings: Settings, slug: str | None = None) -> str:
-    """The onStart script; an install failure is one stderr line naming the step, never an exit.
+    """The onStart script: each install step is tried 3 times (sleep 5 s, then 10 s between).
 
-    D6: the venv plus pip install and `any-mcp plugins install` are swallowed (the wrapper denies
-    on exit 2 whatever on_error says); a failed package install writes no `.ref`, so the next
-    start retries, and every later install step and the `--help` check are skipped.
+    The package install recreates the venv on every attempt. After the last failed attempt the
+    script prints `on-start: <step> failed after 3 attempts (exit N)` and exits 2, which the
+    wrapper treats as a deny whatever on_error says, so the container restarts and retries (no
+    `.ref` was written). A failing `--help` check (last) removes `.ref`, prints
+    `on-start: any-mcp --help failed (exit N)` and exits 2 the same way.
     """
     body = json.dumps(any_mcp_config(spec, settings, slug), indent=2, sort_keys=True)
     if DELIMITER in body.splitlines():
@@ -177,25 +179,39 @@ def render_on_start(spec: SessionSpec, settings: Settings, slug: str | None = No
     return f"""#!/bin/sh
 set -eu
 REF={ref}
-ok=1
-install() {{
+retry() {{
   step=$1
   shift
-  [ "$ok" = 1 ] || return 0
-  "$@" && return 0
-  echo "on-start: $step failed (exit $?)" >&2
-  ok=0
+  n=1
+  while :; do
+    "$@" && return 0
+    rc=$?
+    echo "on-start: $step attempt $n failed (exit $rc)" >&2
+    if [ "$n" -ge 3 ]; then
+      echo "on-start: $step failed after 3 attempts (exit $rc)" >&2
+      exit 2
+    fi
+    sleep $((n * 5))
+    n=$((n + 1))
+  done
+}}
+package() {{
+  rm -rf {ROOT}/* {ROOT}/.ref
+  python3 -m venv {ROOT} && {ROOT}/bin/pip install --no-cache-dir {requirement}
 }}
 if ! grep -qxF -- "$REF" {ROOT}/.ref 2>/dev/null; then
-  rm -rf {ROOT}/* {ROOT}/.ref
-  install 'any-mcp package install' python3 -m venv {ROOT}
-  install 'any-mcp package install' {ROOT}/bin/pip install --no-cache-dir {requirement}
-  [ "$ok" = 0 ] || printf '%s\\n' "$REF" > {ROOT}/.ref
+  retry 'any-mcp package install' package
+  printf '%s\\n' "$REF" > {ROOT}/.ref
 fi
 mkdir -p {ROOT}/etc
 cat > {CONFIG_PATH} <<'{DELIMITER}'
 {body}
 {DELIMITER}
-install 'any-mcp plugins install' {ROOT}/bin/any-mcp plugins install --config {CONFIG_PATH}
-[ "$ok" = 0 ] || {ROOT}/bin/any-mcp --help >/dev/null
+retry 'any-mcp plugins install' {ROOT}/bin/any-mcp plugins install --config {CONFIG_PATH}
+{ROOT}/bin/any-mcp --help >/dev/null || {{
+  rc=$?
+  rm -f {ROOT}/.ref
+  echo "on-start: any-mcp --help failed (exit $rc)" >&2
+  exit 2
+}}
 """
