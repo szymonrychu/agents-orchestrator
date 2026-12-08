@@ -512,6 +512,13 @@ async def test_one_live_agent_only_compacts_until_a_second_joins(env, spec):
     policy = env.policy(a0)
     assert policy["texts"] == {} and policy["thresholds"]["l2_tokens"]  # compaction only
     assert all("Hand off" not in n for n in env.notes(a0))
+    assert policy["compact_instructions"].startswith("Preserve verbatim")
+    assert policy["reinject_text"] == ""  # no cached ids or todo
+    env.state.steering[c["id"]] = hive.Steering(("T-9",), ("ship it",), 0.0)
+    await env.push()
+    policy = env.policy(a0)
+    assert "T-9" in policy["compact_instructions"] and "ship it" in policy["compact_instructions"]
+    assert "T-9" in policy["reinject_text"] and "ship it" in policy["reinject_text"]
     if not spec:
         return
     await env.agent(c["id"], 1)

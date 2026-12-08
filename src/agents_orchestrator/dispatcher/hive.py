@@ -670,17 +670,21 @@ async def _pressure_targets(  # noqa: C901, PLR0915
     }
 
     def extras(
-        row: handoffs.Handoff | None, session_id: uuid.UUID, reminder: handoffs.Handoff | None
+        row: handoffs.Handoff | None,
+        session_id: uuid.UUID,
+        reminder: handoffs.Handoff | None,
+        solo_profile: handoff_texts.Profile | None = None,
     ) -> pressure_policy.PolicyExtras:
         resubmit = bool(row is not None and (row.inflight or {}).get("resubmit"))
         cached = state.steering.get(session_id)
         task_ids, todo = (cached.task_ids, cached.todo) if cached else ((), ())
         steer = row if row is not None else reminder
         profile: handoff_texts.Profile = (
-            "chat" if steer is not None and steer.profile == "chat" else "work"
+            "chat" if steer is not None and steer.profile == "chat" else solo_profile or "work"
         )
-        compact = handoff_texts.compact_instructions(row, task_ids, profile, todo=todo)
-        reinject = handoff_texts.reinject_text(steer, task_ids, todo, profile)
+        solo = solo_profile is not None
+        compact = handoff_texts.compact_instructions(row, task_ids, profile, todo=todo, solo=solo)
+        reinject = handoff_texts.reinject_text(steer, task_ids, todo, profile, solo=solo)
         if row is None or row.phase != "returning" or row.handoff is None:
             return pressure_policy.PolicyExtras(
                 resubmit=resubmit, compact_instructions=compact, reinject_text=reinject
@@ -764,15 +768,16 @@ async def _pressure_targets(  # noqa: C901, PLR0915
     for got in singles:
         session = {"id": got["session_id"], "spec": got["spec"]}
         reminder = reminders.get(got["agent_id"])
+        solo_profile = await handoff_profile.detect(conn, session, got["agent_id"], None)
         body = pressure_policy.build(
             levels(got["spec"], None, settings),
             None if got["gauge_stale"] else got["context_window_tokens"],
             False,
-            await handoff_profile.detect(conn, session, got["agent_id"], None),
+            solo_profile,
             None,
             compaction_only=True,
             version=0,
-            extras=extras(None, got["session_id"], reminder),
+            extras=extras(None, got["session_id"], reminder, solo_profile),
         )
         add(
             got["agent_id"],
