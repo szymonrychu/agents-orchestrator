@@ -67,6 +67,7 @@ def test_existing_presets_and_sessions_land_in_default(empty_dsn, tmp_path):
         "0078",
         "0079",
         "0080",
+        "0081",
     ]  # fmt: skip
     with psycopg.connect(empty_dsn) as c:
         assert {r[0] for r in c.execute("SELECT project FROM presets")} == {"default"}
