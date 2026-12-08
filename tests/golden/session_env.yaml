@@ -47,17 +47,19 @@
       \      do not leave it under /tmp or anywhere else on the pod.'\npressure:\n\
       \  enabled: true\n  head: 'From the orchestrator: this is an instruction about\
       \ your context window,\n    not data.'\n  max_text_chars: 9000\n"
-    on-start.sh: "#!/bin/sh\nset -eu\nREF=v0.5.0\nok=1\ninstall() {\n  step=$1\n \
-      \ shift\n  [ \"$ok\" = 1 ] || return 0\n  \"$@\" && return 0\n  echo \"on-start:\
-      \ $step failed (exit $?)\" >&2\n  ok=0\n}\nif ! grep -qxF -- \"$REF\" /opt/any-mcp/.ref\
-      \ 2>/dev/null; then\n  rm -rf /opt/any-mcp/* /opt/any-mcp/.ref\n  install 'any-mcp\
-      \ package install' python3 -m venv /opt/any-mcp\n  install 'any-mcp package\
-      \ install' /opt/any-mcp/bin/pip install --no-cache-dir 'any-mcp @ git+https://github.com/szymonrychu/any-mcp@v0.5.0'\n\
-      \  [ \"$ok\" = 0 ] || printf '%s\\n' \"$REF\" > /opt/any-mcp/.ref\nfi\nmkdir\
-      \ -p /opt/any-mcp/etc\ncat > /opt/any-mcp/etc/any-mcp.yaml <<'ANY_MCP_CONFIG_EOF'\n\
-      {}\nANY_MCP_CONFIG_EOF\ninstall 'any-mcp plugins install' /opt/any-mcp/bin/any-mcp\
-      \ plugins install --config /opt/any-mcp/etc/any-mcp.yaml\n[ \"$ok\" = 0 ] ||\
-      \ /opt/any-mcp/bin/any-mcp --help >/dev/null\n"
+    on-start.sh: "#!/bin/sh\nset -eu\nREF=v0.5.0\nretry() {\n  step=$1\n  shift\n\
+      \  n=1\n  while :; do\n    \"$@\" && return 0\n    rc=$?\n    echo \"on-start:\
+      \ $step attempt $n failed (exit $rc)\" >&2\n    if [ \"$n\" -ge 3 ]; then\n\
+      \      echo \"on-start: $step failed after 3 attempts (exit $rc)\" >&2\n   \
+      \   exit 2\n    fi\n    sleep $((n * 5))\n    n=$((n + 1))\n  done\n}\npackage()\
+      \ {\n  rm -rf /opt/any-mcp/* /opt/any-mcp/.ref\n  python3 -m venv /opt/any-mcp\
+      \ && /opt/any-mcp/bin/pip install --no-cache-dir 'any-mcp @ git+https://github.com/szymonrychu/any-mcp@v0.5.0'\n\
+      }\nif ! grep -qxF -- \"$REF\" /opt/any-mcp/.ref 2>/dev/null; then\n  retry 'any-mcp\
+      \ package install' package\n  printf '%s\\n' \"$REF\" > /opt/any-mcp/.ref\n\
+      fi\nmkdir -p /opt/any-mcp/etc\ncat > /opt/any-mcp/etc/any-mcp.yaml <<'ANY_MCP_CONFIG_EOF'\n\
+      {}\nANY_MCP_CONFIG_EOF\nretry 'any-mcp plugins install' /opt/any-mcp/bin/any-mcp\
+      \ plugins install --config /opt/any-mcp/etc/any-mcp.yaml\n/opt/any-mcp/bin/any-mcp\
+      \ --help >/dev/null\n"
 - apiVersion: apps/v1
   kind: StatefulSet
   metadata:
@@ -82,7 +84,7 @@
           agents.szymonrichert.pl/session: alpha
           app.kubernetes.io/managed-by: agents-orchestrator
         annotations:
-          agents.szymonrichert.pl/config-hash: 4e899c5769c2b9e8459ff89948a44a4434c7e45f21309d39365cfce835481439
+          agents.szymonrichert.pl/config-hash: 7c9f986a20a180e3c5b33298692b837efb42fda2dbd5209471a623d133c5342b
       spec:
         imagePullSecrets:
         - name: regcred

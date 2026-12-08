@@ -361,7 +361,8 @@ def _fake_tools(tmp_path: Path) -> tuple[Path, Path]:
     """Fake `python3 -m venv`, `pip` and `any-mcp` that log their argv to calls.log.
 
     `VENV_EXIT`, `PIP_EXIT` and `PLUGINS_EXIT` make the venv, the package install or
-    `any-mcp plugins install` exit with that code; any-mcp exists only after a pip install
+    `any-mcp plugins install` exit with that code (only the first `FAILS` runs of pip and
+    plugins install, default all); `sleep` only logs; any-mcp exists only after a pip install
     succeeded, as with a real venv.
     """
     bin_dir = tmp_path / "bin"
@@ -372,6 +373,9 @@ def _fake_tools(tmp_path: Path) -> tuple[Path, Path]:
         f"""#!/bin/sh
 echo "any-mcp $*" >> {log}
 if [ "$1 $2" = "plugins install" ]; then
+  n=$(($(cat {tmp_path}/plugins.count 2>/dev/null || echo 0) + 1))
+  echo $n > {tmp_path}/plugins.count
+  [ "$n" -le "${{FAILS:-99}}" ] || exit 0
   exit "${{PLUGINS_EXIT:-0}}"
 fi
 """
@@ -380,13 +384,18 @@ fi
     pip.write_text(
         f"""#!/bin/sh
 echo "pip $*" >> {log}
-if [ "${{PIP_EXIT:-0}}" != 0 ]; then
+n=$(($(cat {tmp_path}/pip.count 2>/dev/null || echo 0) + 1))
+echo $n > {tmp_path}/pip.count
+if [ "${{PIP_EXIT:-0}}" != 0 ] && [ "$n" -le "${{FAILS:-99}}" ]; then
   exit "$PIP_EXIT"
 fi
 cp {any_mcp} "$(dirname "$0")/any-mcp"
 chmod +x "$(dirname "$0")/any-mcp"
 """
     )
+    sleep = bin_dir / "sleep"
+    sleep.write_text(f"""#!/bin/sh\necho "sleep $*" >> {log}\n""")
+    sleep.chmod(sleep.stat().st_mode | stat.S_IEXEC)
     python3 = bin_dir / "python3"
     python3.write_text(
         f"""#!/bin/sh
@@ -413,59 +422,44 @@ def _run_script(tmp_path: Path, **exits: int) -> subprocess.CompletedProcess[str
     return subprocess.run(["sh", str(path)], env=env, capture_output=True, text=True)
 
 
-def test_plugin_install_failure_logged_and_exits_zero(tmp_path):
-    """D6: a failed `any-mcp plugins install` is one stderr line, exit 0, no --help check."""
+def test_install_failing_once_is_retried(tmp_path):
+    """A transient pip failure is retried after a back-off and the install completes."""
     log, root = _fake_tools(tmp_path)
-    done = _run_script(tmp_path, PLUGINS_EXIT=1)
+    done = _run_script(tmp_path, PIP_EXIT=1, FAILS=1)
     assert done.returncode == 0
-    assert done.stderr.splitlines() == ["on-start: any-mcp plugins install failed (exit 1)"]
+    assert done.stderr.splitlines() == [
+        "on-start: any-mcp package install attempt 1 failed (exit 1)"
+    ]
     calls = log.read_text()
-    assert f"any-mcp plugins install --config {root}/etc/any-mcp.yaml" in calls
-    assert "any-mcp --help" not in calls
-    assert (root / ".ref").read_text().strip() == "v1.0.0"
-    assert json.loads((root / "etc" / "any-mcp.yaml").read_text()) == {"a": 1}
-
-
-def test_any_mcp_install_failure_logged_and_retried_next_start(tmp_path):
-    """D6: a failed package install writes no .ref, skips both any-mcp steps, retries next start."""
-    log, root = _fake_tools(tmp_path)
-    done = _run_script(tmp_path, PIP_EXIT=1)
-    assert done.returncode == 0
-    assert done.stderr.splitlines() == ["on-start: any-mcp package install failed (exit 1)"]
-    calls = log.read_text()
-    assert "pip install --no-cache-dir" in calls
-    assert "any-mcp plugins install" not in calls and "any-mcp --help" not in calls
-    assert not (root / ".ref").exists()
-    assert json.loads((root / "etc" / "any-mcp.yaml").read_text()) == {"a": 1}
-
-    log.write_text("")
-    done = _run_script(tmp_path)
-    assert done.returncode == 0 and done.stderr == ""
-    calls = log.read_text()
-    assert calls.count("pip install") == 1
-    assert "any-mcp plugins install" in calls and calls.splitlines()[-1] == "any-mcp --help"
+    assert calls.count("pip install") == 2 and "sleep 5" in calls
+    assert calls.splitlines()[-1] == "any-mcp --help"
     assert (root / ".ref").read_text().strip() == "v1.0.0"
 
 
 @pytest.mark.parametrize(
-    "failing,step",
+    "failing,step,ref",
     [
-        ("VENV_EXIT", "any-mcp package install"),
-        ("PIP_EXIT", "any-mcp package install"),
-        ("PLUGINS_EXIT", "any-mcp plugins install"),
+        ("VENV_EXIT", "any-mcp package install", False),
+        ("PIP_EXIT", "any-mcp package install", False),
+        ("PLUGINS_EXIT", "any-mcp plugins install", True),
     ],
 )
-def test_install_exit_two_never_propagates(tmp_path, failing, step):
-    """The wrapper denies on exit 2 whatever on_error says, so an install exit 2 never escapes."""
+def test_install_failing_three_times_exits_two(tmp_path, failing, step, ref):
+    """The wrapper denies on exit 2, so the container restarts; no .ref means a package retry."""
     log, root = _fake_tools(tmp_path)
-    done = _run_script(tmp_path, **{failing: 2})
-    assert done.returncode == 0
-    assert done.stderr.splitlines() == [f"on-start: {step} failed (exit 2)"]
+    done = _run_script(tmp_path, **{failing: 1})
+    assert done.returncode == 2
+    assert done.stderr.splitlines()[-1] == f"on-start: {step} failed after 3 attempts (exit 1)"
+    assert [c for c in log.read_text().splitlines() if c.startswith("sleep")] == [
+        "sleep 5",
+        "sleep 10",
+    ]
     assert "any-mcp --help" not in log.read_text()
+    assert (root / ".ref").exists() is ref
 
 
 def test_config_write_failure_still_fails(tmp_path):
-    """Only the installs are swallowed: a config that cannot be written fails the script."""
+    """A config that cannot be written fails the script."""
     _fake_tools(tmp_path)
     root = tmp_path / "any-mcp"
     root.mkdir()
