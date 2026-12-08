@@ -3,7 +3,8 @@ session from an owner-answered Go on a command approval.
 
 Writers: the api inserts a row (`pushed_at` NULL) and NOTIFYs `session_changed` in the same
 transaction, which wakes the reconciler; the reconciler pushes the session's overlay, then only
-sets `pushed_at` (`mark_pushed`, guarded on NULL) and deletes expired rows (`delete_expired`)."""
+sets `pushed_at` (guarded on NULL) and `revoked_at` on expired rows (`mark_expired`). An expired row
+is never deleted: UNIQUE(approval_id) must keep refusing a second grant from the same approval."""
 
 from __future__ import annotations
 
@@ -85,10 +86,10 @@ async def list_live(
 
 async def pending_sessions(conn: psycopg.AsyncConnection, now: datetime) -> list[uuid.UUID]:
     """The sessions (each once) whose pods need their overlay pushed: a grant not pushed yet or a
-    grant expired at `now` whose row is still there."""
+    grant expired at `now` not revoked yet."""
     cur = await conn.execute(
         "SELECT DISTINCT session_id FROM command_grants"
-        " WHERE pushed_at IS NULL OR expires_at <= %s",
+        " WHERE revoked_at IS NULL AND (pushed_at IS NULL OR expires_at <= %s)",
         (now,),
     )
     return sorted({row[0] for row in await cur.fetchall()}, key=str)
@@ -102,8 +103,8 @@ async def settle(
 ) -> None:
     """After an overlay composed at `cutoff` reached every pod of the session: mark the grants it
     carried (`pushed_ids`, the ids the push read) as pushed (guarded on NULL, live at `cutoff`
-    only) and delete the grants expired at `cutoff`. A grant inserted after the push read the live
-    grants is not in `pushed_ids`, so it stays unpushed for the next pass. A grant that expires
+    only) and mark the grants expired at `cutoff` revoked. A grant inserted after the push read the
+    live grants is not in `pushed_ids`, so it stays unpushed for the next pass. A grant that expires
     after `cutoff` was pushed as live, so it stays for the next pass to revoke."""
     async with conn.transaction():
         await conn.execute(
@@ -111,15 +112,15 @@ async def settle(
             " WHERE session_id = %s AND pushed_at IS NULL AND expires_at > %s AND id = ANY(%s)",
             (session_id, cutoff, pushed_ids),
         )
-        await delete_expired(conn, session_id, cutoff)
+        await mark_expired(conn, session_id, cutoff)
 
 
-async def delete_expired(
-    conn: psycopg.AsyncConnection, session_id: uuid.UUID, now: datetime
-) -> int:
-    """Delete the expired grants of one session; how many went."""
+async def mark_expired(conn: psycopg.AsyncConnection, session_id: uuid.UUID, now: datetime) -> int:
+    """Mark the expired, not yet revoked grants of one session revoked (the rows stay, so the
+    approval cannot be granted again); how many were marked."""
     cur = await conn.execute(
-        "DELETE FROM command_grants WHERE session_id = %s AND expires_at <= %s",
+        "UPDATE command_grants SET revoked_at = now()"
+        " WHERE session_id = %s AND expires_at <= %s AND revoked_at IS NULL",
         (session_id, now),
     )
     return cur.rowcount

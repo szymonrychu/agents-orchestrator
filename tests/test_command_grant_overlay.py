@@ -105,6 +105,12 @@ async def pushed_at(pool) -> list:
         return [row[0] for row in await cur.fetchall()]
 
 
+async def revoked(pool) -> list[bool]:
+    async with pool.connection() as conn:
+        cur = await conn.execute("SELECT revoked_at IS NOT NULL FROM command_grants ORDER BY id")
+        return [row[0] for row in await cur.fetchall()]
+
+
 async def grant(env, session_id, expires_in: timedelta, approval_id: int = 7):
     async with env.pool.connection() as conn:
         await command_grants.insert(
@@ -157,7 +163,7 @@ async def test_push_failure_leaves_pushed_at_null_and_next_pass_retries(env, fak
     assert (await pushed_at(env.pool))[0] is not None
 
 
-async def test_expiry_pushes_without_the_rule_then_deletes(env, fake):
+async def test_expiry_pushes_without_the_rule_then_revokes(env, fake):
     c, client = await running(env, fake)
     await grant(env, c.id, timedelta(hours=1))
     await env.rec.grants.push(c)
@@ -167,7 +173,7 @@ async def test_expiry_pushes_without_the_rule_then_deletes(env, fake):
     assert await env.rec.grants.pending(datetime.now(UTC)) == {c.id}
     await env.rec.grants.push(c)
     assert client.puts == [{}]  # no preset overlay: the empty overlay replaces the rule away
-    assert await pushed_at(env.pool) == []
+    assert await revoked(env.pool) == [True]  # revoked, row kept
 
 
 async def test_failed_revocation_keeps_the_expired_row_until_a_push_takes(env, fake):
@@ -179,20 +185,20 @@ async def test_failed_revocation_keeps_the_expired_row_until_a_push_takes(env, f
     client.down = False
     await env.rec.grants.push(c)
     assert all(RULE not in json.dumps(o) for o in client.puts)
-    assert await pushed_at(env.pool) == []
+    assert await revoked(env.pool) == [True]  # revoked, row kept
 
 
-async def test_grant_expiring_between_cutoff_and_delete_is_kept_and_revoked_next(env, fake):
+async def test_grant_expiring_between_cutoff_and_revoke_is_kept_and_revoked_next(env, fake):
     c, client = await running(env, fake)
     await grant(env, c.id, timedelta(seconds=-1))  # expired now, but live at the earlier cutoff
     await env.rec.grants.push(c, datetime.now(UTC) - timedelta(seconds=10))
     assert [allowed(o) for o in client.puts] == [[RULE]]
-    assert len(await pushed_at(env.pool)) == 1  # the pods still carry the rule: not deleted
+    assert len(await pushed_at(env.pool)) == 1  # the pods still carry the rule: not revoked
     client.puts.clear()
     assert await env.rec.grants.pending(datetime.now(UTC)) == {c.id}
     await env.rec.grants.push(c)
     assert all(RULE not in json.dumps(o) for o in client.puts)
-    assert await pushed_at(env.pool) == []
+    assert await revoked(env.pool) == [True]  # revoked, row kept
 
 
 async def test_grant_inserted_between_read_and_settle_stays_unpushed(env, fake, monkeypatch):
