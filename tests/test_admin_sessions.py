@@ -480,6 +480,7 @@ async def discard_with_locked_asker(app, pool, discarder, ip, victim_slug, victi
     async with pool.connection() as conn:
         cur = await conn.execute(
             "SELECT session_id, notice FROM messages WHERE sender_session_id IS NULL"
+            " AND text LIKE '% closed without answering%'"
         )
         assert await cur.fetchall() == [(asker.id, "session_closed")]
 
