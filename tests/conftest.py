@@ -76,3 +76,20 @@ async def pool(dsn: str) -> AsyncIterator:
         yield p
     finally:
         await p.close()
+
+
+@pytest_asyncio.fixture
+async def fake():
+    """An in-process fake claude-code-wrapper."""
+    from fakes.fake_wrapper import FakeWrapper
+
+    async with FakeWrapper() as fw:
+        yield fw
+
+
+@pytest_asyncio.fixture
+async def env(pool, dsn, fake):
+    """The reconciler environment of the session bootstrap tests (`Env`)."""
+    from bootstrap_env import Env
+
+    return Env(pool, dsn, fake)

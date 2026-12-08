@@ -892,6 +892,7 @@ The rule "services talk only through the queue or HTTP APIs, with no shared stat
 | `cache_sweep_settings` | api (`PUT /api/v1/backups/cleanup/settings`); the reconciler sweeper only reads it |
 | `cache_sweep_requests` | api (`POST /api/v1/backups/cleanup/run`); the reconciler sweeper only reads it |
 | `cache_sweeps` | reconciler (the sweeper); the api only reads it for the cleanup preview |
+| `command_grants` | api inserts (with `pushed_at` NULL); the reconciler only sets `pushed_at` (guarded `WHERE pushed_at IS NULL`, after the overlay reached every ready pod) and deletes expired rows after a push without them (S-230) |
 
 ### NOTIFY channels and polling fallbacks
 
@@ -899,7 +900,7 @@ NOTIFY payloads are wake-up hints that carry ids only. Every loop also polls, be
 
 | Channel | Payload | Sent by | Heard by |
 |---|---|---|---|
-| `session_changed` | `{session_id}` | api (sessions repository); reconciler on status writes and purge | reconciler, status stream |
+| `session_changed` | `{session_id}` | api (sessions repository, command grant insert); reconciler on status writes and purge | reconciler, status stream |
 | `agent_free` | `{session_id, agent_id}` | ingester | dispatcher |
 | `events` | `{session_id, max_id}` | ingester | events stream |
 | `status` | `{session_id}` | ingester, dispatcher, reconciler | status stream |
@@ -2002,6 +2003,7 @@ A superleader turns an owner-answered Go on a command approval into an exact-com
 - `POST` body `{approval_id, ttl_seconds?}` (`ttl_seconds` 1 to `ORCH_COMMAND_GRANT_MAX_TTL_SECONDS`, default 86400; omitted: `ORCH_COMMAND_GRANT_DEFAULT_TTL_SECONDS`, default 3600). The approval is read from the taskboard as the target session. It must be found, answered, answered Go (`{"choice": 0}`), asked by that session, with a non-empty single-line subject that has no `*`. The rule is exactly `Bash(<subject>)`, the subject stripped of surrounding whitespace only. 201 `{id, session, approval_id, task_key, rule, expires_at, confirmed_by}`; the approval's task gets a comment naming the approval, rule, expiry and the confirming superleader (a failed comment is logged only).
 - Errors: 403 `not_superleader`; 404 `not_found` (session) or `approval_not_found` (also an approval another session asked); 422 `approval_not_answered`, `approval_not_go`, `command_invalid`, `ttl_too_long`; 409 `grant_exists` (one grant per approval); 503 `taskboard_unavailable`. A refusal writes no grant.
 - `GET` answers `{items}`: the live (unexpired) grants of the session.
+- Push (asynchronous, no `push` field in the response): the insert NOTIFYs `session_changed` (no generation bump, no rollout) and the reconciler, in that pass and every pass after, PUTs the managed-settings overlay (the preset's `wrapper.managed_settings`, every key and allow entry kept, plus the session's live grant rules appended once to `permissions.allow`) to every ready pod of the session. Only when every pod took it are the pushed grants marked (`pushed_at`) and the expired rows deleted; a failed push changes nothing and the next pass retries. Expiry is eventual: an expired grant can stay on a pod up to `ORCH_RECONCILE_POLL_SECONDS` (plus failed retries). Each bootstrap of a pod PUTs the same composition, so a restarted pod gets the live grants back.
 
 ### Admin session spec edit (GET and PATCH /agent/v1/admin/sessions/{slug})
 

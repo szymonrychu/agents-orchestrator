@@ -3,8 +3,9 @@
 A superleader turns an owner-answered Go on a command approval of a session into an exact-command
 allow grant that expires. The approval is read from the taskboard as the target session (an agent
 actor sees only the approvals it asked), so a grant can only come from that session's own Go. The
-rule is exactly `Bash(<subject>)`. Step 2 pushes the grants into the wrapper's managed settings
-through `app.state.on_grants_changed` (an async callable taking the session id; a no-op until then).
+rule is exactly `Bash(<subject>)`. The api only stores the grant; its insert NOTIFYs
+`session_changed`, and the reconciler pushes the live grants into the managed-settings overlay of
+the session's pods (`reconciler/command_grants.py`), so the push is asynchronous.
 
 The taskboard approval carries no command discriminator: any answered Go approval of the session is
 accepted, and its subject is taken as the command. The superleader's confirmation (the caller of
@@ -14,7 +15,6 @@ this route) is the only guard that the approval is about that command; no code c
 from __future__ import annotations
 
 import logging
-import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -65,10 +65,6 @@ class CommandGrantView(BaseModel):
 
 class CommandGrantList(BaseModel):
     items: list[CommandGrantView]
-
-
-async def noop_on_grants_changed(session_id: uuid.UUID) -> None:
-    """The default hook: step 2 replaces it with the push into the wrapper's managed settings."""
 
 
 def _view(grant: grants_repo.CommandGrant, slug: str) -> CommandGrantView:
@@ -157,8 +153,7 @@ async def create_command_grant(
         )
     note_detail(request, approval_id=body.approval_id, ttl_seconds=ttl)
     target = await _target(pool, slug)
-    state = request.app.state
-    transport = getattr(state, "taskboard_transport", None)
+    transport = getattr(request.app.state, "taskboard_transport", None)
     try:
         approval = await taskboard_client.get_approval(
             settings,
@@ -210,7 +205,6 @@ async def create_command_grant(
         text,
         transport=transport,
     )
-    await (getattr(state, "on_grants_changed", None) or noop_on_grants_changed)(target.id)
     return view
 
 

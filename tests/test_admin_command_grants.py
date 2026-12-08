@@ -4,10 +4,12 @@ session. The taskboard is a `FakeTaskboard`."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import psycopg
 import pytest
 from fakes.fake_taskboard import FakeTaskboard
 from test_agent_session_messaging import hive
@@ -49,15 +51,20 @@ async def rig(pool, dsn):
     r = Rig()
     r.board = FakeTaskboard(TOKEN)
     app.state.taskboard_transport = httpx.MockTransport(r.board.handler)
-    r.changed = []
-
-    async def on_changed(session_id):
-        r.changed.append(session_id)
-
-    app.state.on_grants_changed = on_changed
     r.app, r.pool = app, pool
     r.boss = await hive(pool, "cg-boss", superleader=True)
     r.target = await hive(pool, "cg-target")
+    lconn = await psycopg.AsyncConnection.connect(dsn, autocommit=True)
+    await lconn.execute("LISTEN session_changed")
+
+    async def changed():
+        """The session ids NOTIFYed on `session_changed` (the reconciler's wake) so far."""
+        return [
+            uuid.UUID(json.loads(n.payload)["session_id"])
+            async for n in lconn.notifies(timeout=0.3)
+        ]
+
+    r.changed = changed
 
     async def call(method, who, slug, **kw):
         async with client_for(app, who.leader_ip) as http:
@@ -72,7 +79,8 @@ async def rig(pool, dsn):
         "POST", who or r.boss, slug or r.target.slug, json=body
     )
     r.get = lambda slug=None: call("GET", r.boss, slug or r.target.slug)
-    return r
+    yield r
+    await lconn.close()
 
 
 async def rows(pool):
@@ -109,7 +117,8 @@ async def test_create_grants_exact_rule_and_lists_it(rig, subject, rule):
     listed = (await rig.get()).json()
     assert [g["rule"] for g in listed["items"]] == [rule]
     assert listed["items"][0]["id"] == body["id"]
-    assert rig.changed == [rig.target.id]
+    assert "push" not in body  # the push is the reconciler's, after the response
+    assert await rig.changed() == [rig.target.id]
 
 
 async def test_ttl_is_honoured(rig):
@@ -127,8 +136,10 @@ async def test_expired_grant_is_not_listed(rig):
         await conn.execute("UPDATE command_grants SET expires_at = now() - interval '1 second'")
     assert (await rig.get()).json()["items"] == []
     async with rig.pool.connection() as conn:
-        assert await command_grants.list_all_live(conn, datetime.now(UTC)) == []
-        assert await command_grants.delete_expired(conn, datetime.now(UTC)) == [rig.target.id]
+        assert await command_grants.list_live(conn, rig.target.id, datetime.now(UTC)) == []
+        now = datetime.now(UTC)
+        assert await command_grants.pending_sessions(conn, now) == [rig.target.id]
+        assert await command_grants.delete_expired(conn, rig.target.id, now) == 1
     assert await rows(rig.pool) == []
 
 
@@ -156,7 +167,7 @@ async def test_refused_approvals_write_no_grant(rig, over, status, code):
     rig.board.approvals.append(approval(rig.target, **over))
     assert_error(await rig.post({"approval_id": 7}), status, code)
     assert await rows(rig.pool) == []
-    assert rig.changed == []
+    assert await rig.changed() == []
     assert rig.board.comments == []
 
 

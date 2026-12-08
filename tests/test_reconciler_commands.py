@@ -7,9 +7,9 @@ import asyncio
 import time
 
 import pytest_asyncio
+from bootstrap_env import Env
 from factories import insert_command
 from fakes.fake_wrapper import FakeWrapper
-from test_wrapper_session_bootstrap import Env
 
 from agents_orchestrator.settings import Settings
 from agents_orchestrator.wrapper.client import WrapperClient
