@@ -148,6 +148,14 @@ class Env:
         )
 
     async def solo(self, used: int = STRONG) -> tuple[dict, dict]:
+        """The leader of a two-agent hive whose peer is live but not ready: no successor, so it
+        follows the solo order (clear itself, its handoff back)."""
+        c, (a, peer) = await self.hive(2, used)
+        await self.run("UPDATE agents SET ready = false WHERE id = %s", (peer["id"],))
+        return c, a
+
+    async def alone(self, used: int = STRONG) -> tuple[dict, dict]:
+        """The one agent of a non-hive session (the shutdown path's `solo` role)."""
         c = await insert_session(self.pool, spec={})
         a = await self.agent(c["id"], 0)
         await self.gauge(a["id"], used)
@@ -321,8 +329,8 @@ async def test_l1_opens_pressuring_row_and_pushes_policy(env, dsn):
     env.settings = Settings(database_url=dsn, master_key=KEY, handover_budget_tokens=50000)
     c, a = await env.solo(used=100000)  # past start + 50k, below L2 (130k)
     await env.run(
-        "INSERT INTO agent_limits (agent_id, start_context_tokens, since)"
-        " VALUES (%s, 0, now() - interval '2 hours')",
+        "UPDATE session_leaders SET start_context_tokens = 0, since = now() - interval '2 hours'"
+        " WHERE agent_id = %s",
         (a["id"],),
     )
     assert await env.step(c["id"]) == [f"pressuring:{a['id']}"]
@@ -608,6 +616,15 @@ async def test_single_live_hive_follows_solo_order(env):
     assert await env.step(c["id"]) == [f"returning:{a0['id']}"]
     (ret,) = await env.messages(a0["id"], "handoff_return")
     assert "open the draft PR" in ret["text"]
+
+
+async def test_one_live_agent_at_l3_opens_nothing(env):
+    c, (a0, a1) = await env.hive(2, used=CRITICAL)
+    await env.run("UPDATE agents SET gone_at = now() WHERE id = %s", (a1["id"],))
+    await env.run("UPDATE session_leaders SET since = now() - interval '2 hours'")
+    assert await env.step(c["id"]) == []
+    assert await env.rows("SELECT 1 FROM agent_handoffs WHERE agent_id = %s", (a0["id"],)) == []
+    assert await env.messages(a0["id"]) == []  # no nudge, no escalation
 
 
 async def test_solo_voluntary_submit_below_l1_clears_and_returns(env):
@@ -1590,7 +1607,7 @@ async def _deliver(env) -> list:
 
 
 async def test_shutdown_solo_next_pod_clears_then_returns(env):
-    c, a = await env.solo(LOW)
+    c, a = await env.alone(LOW)
     work = await insert_message(env.pool, c["id"], text="user work", lane="regular")
     await _shutdown(env, c["id"], a["id"], "solo shutdown text")
     assert await env.step(c["id"]) == [f"shutdown_handed:{a['id']}"]
@@ -2386,7 +2403,7 @@ async def test_resume_pending_cleared_after_return_turn(env):
 
 async def test_solo_shutdown_rejected_text_returns_package_with_inventory(env):
     env.settings = env.settings.model_copy(update={"handoff_min_chars": 300})
-    c, a = await env.solo(LOW)
+    c, a = await env.alone(LOW)
     await _shutdown(env, c["id"], a["id"], "[thumbs-up]")
     assert await env.step(c["id"]) == [f"shutdown_handed:{a['id']}"]
     await _next_pod(env, a["id"])

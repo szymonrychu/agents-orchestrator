@@ -1261,7 +1261,7 @@ def test_rendered_pressure_limit_admits_the_longest_policy_the_orchestrator_buil
         reinject_text=handoff_texts.reinject_text(row, ["T-1"], ["x" * 20_000], "chat"),
     )
     lv = pressure_levels.levels({}, 20_000, make_settings())
-    body = pressure_policy.build(lv, None, True, "chat", row, hive=True, version=1, extras=extras)
+    body = pressure_policy.build(lv, None, True, "chat", row, version=1, extras=extras)
     longest = PressurePolicy.model_validate(body).max_text_len()
     assert longest > 4000  # the wrapper default would refuse it
     assert longest == handoff_texts.STEERING_MAX_CHARS  # the maximal row hits the cap
@@ -1299,9 +1299,7 @@ def test_rendered_pressure_limit_admits_returning_resume_and_suffixed_level_text
         for window in (None, 20_000):
             r = replace(row, phase=phase, inflight=inflight)
             lv = pressure_levels.levels({}, window, make_settings())
-            body = pressure_policy.build(
-                lv, window, True, "chat", r, hive=True, version=1, extras=extras
-            )
+            body = pressure_policy.build(lv, window, True, "chat", r, version=1, extras=extras)
             assert PressurePolicy.model_validate(body).max_text_len() <= limit
             assert len(body["resume_text"]) <= handoff_texts.STEERING_MAX_CHARS
 

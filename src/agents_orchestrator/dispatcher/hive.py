@@ -15,14 +15,14 @@ The hash covers only the structure (leader, epoch, members, wrapper sessions, re
 busy/idle flip or a context change pushes nothing. Members pull live state with
 `orchestrator_me` and peers' activity with `orchestrator_activity`; nothing is streamed.
 
-Limit subjects (hive-decoupling D4, T-256, T-423): a hive leader and the single agent of a
-non-hive session (a "solo" agent, see `_subject_rows`) are under context pressure from L1 on
-(`due_level`: L1 once its context grew by ORCH_HANDOVER_BUDGET_TOKENS on top of the context it had
-when its tenure began, after ORCH_HANDOVER_MIN_TENURE_SECONDS and never while its pod awaits a
-rollout; L2 at the strong point, L3 at the critical point, neither needing tenure). The start
-context is `session_leaders.start_context_tokens` for a leader and
-`agent_limits.start_context_tokens` for a solo agent (recorded on the first tick with a gauge and
-again after each clear); the dispatcher fills both.
+Limit subjects (hive-decoupling D4, T-256, T-423): the leader of a hive with more than one live
+agent (see `_subject_rows`) is under context pressure from L1 on (`due_level`: L1 once its
+context grew by ORCH_HANDOVER_BUDGET_TOKENS on top of the context it had when its tenure began,
+after ORCH_HANDOVER_MIN_TENURE_SECONDS and never while its pod awaits a rollout; L2 at the strong
+point, L3 at the critical point, neither needing tenure). The start context is
+`session_leaders.start_context_tokens`, filled by the dispatcher. The one live agent of a session
+(any max_replicas) is no subject (D1375): auto-compaction alone frees its context, steered by the
+compaction-only policy (no level texts) every such agent gets.
 
 Pressure is a policy, not a note (`_push_pressure`, spec 5.2): every limit subject at L1 or above,
 every agent with an open handoff row (an ex-leader waiting for its clear included) and every
@@ -202,13 +202,14 @@ def render_hive_state(payload: dict[str, Any], slug: str, advice: str) -> str:
         f"(epoch {payload['epoch']}). Members: {', '.join(members)}."
         + (" The hive is static: agents are not added or removed." if payload["static"] else ""),
     ]
-    lines.append(
-        advice
-        if role == "leader"
-        else f"Leader: {clean(payload['leader'])}. Ask the leader for work; leader-only tools "
-        "(handoff_submit, scale, session_send, chat, project chat, spec, proposals, init "
-        "scripts, lock reassign) refuse you."
-    )
+    if role == "member":
+        lines.append(
+            f"Leader: {clean(payload['leader'])}. Ask the leader for work; leader-only tools "
+            "(handoff_submit, scale, session_send, chat, project chat, spec, proposals, init "
+            "scripts, lock reassign) refuse you."
+        )
+    elif advice:  # empty for one live agent: it only compacts
+        lines.append(advice)
     lines.append(PULL_SENTENCE)
     lines.append("</hive-state>")
     return "\n".join(lines)
@@ -327,7 +328,7 @@ async def _read(
         session_id=cid,
         slug=session["slug"],
         levels=lv,
-        advice=handover_advice(lv, settings),
+        advice=handover_advice(lv, settings) if len(members) > 1 else "",
         fill_start=fill_start,
         max_replicas=spec.get("max_replicas") or spec.get("replicas") or 1,
         static=bool(spec.get("static")),
@@ -517,62 +518,44 @@ async def _push_session(
 
 # ---------------------------------------------------------------- limit subjects
 
-# Gauge rows of the agents the limits apply to. A hive leader keeps its start context and
-# tenure on `session_leaders` (the start is reset when the solo order clears it, see
-# `handoff._Pass.send_return`). A solo agent (the one live agent of a session that is not a
-# hive) keeps them in `agent_limits`; a row older than the agent's last `session_cleared` is
-# stale (the context was cleared since), so its start is unknown again and is recorded afresh.
-# For both, a gauge not updated since the clear still shows the old context and is read as no
-# gauge (`eligibility.GAUGE_STALE`).
-_SUBJECT_COLUMNS = """
-    c.id AS session_id, c.slug, c.spec, c.status, a.id AS agent_id, a.ordinal, a.pod_name,
+# Gauge rows of the agents the limits apply to: the leader of a hive with more than one live
+# agent. It keeps its start context and tenure on `session_leaders` (the start is reset when the
+# solo order clears it, see `handoff._Pass.send_return`). A gauge not updated since the clear
+# still shows the old context and is read as no gauge (`eligibility.GAUGE_STALE`). The one live
+# agent of a session is no subject: auto-compaction frees its context (`_SINGLE_AGENTS`).
+_SUBJECTS = f"""
+SELECT c.id AS session_id, c.slug, c.spec, c.status, a.id AS agent_id, a.ordinal, a.pod_name,
     a.url, a.wrapper_session_id, a.ready,
     coalesce(s.state, 'unknown') AS state, s.context_pct,
-    s.context_used_tokens, s.context_window_tokens
-"""
-_HIVE_SUBJECTS = f"""
-SELECT {_SUBJECT_COLUMNS}, false AS solo, {GAUGE_STALE} AS gauge_stale, l.epoch,
+    s.context_used_tokens, s.context_window_tokens, {GAUGE_STALE} AS gauge_stale, l.epoch,
     l.start_context_tokens AS start_tokens,
     extract(epoch FROM now() - l.since) AS tenure
 FROM sessions c
 JOIN session_leaders l ON l.session_id = c.id
 JOIN agents a ON a.id = l.agent_id AND a.gone_at IS NULL
 LEFT JOIN agent_status s ON s.agent_id = a.id
-WHERE c.desired = 'active' AND {leadership.HIVE}
+WHERE c.desired = 'active' AND {leadership.HIVE} AND {leadership.MULTI}
 """
-_SOLO_SUBJECTS = f"""
-SELECT {_SUBJECT_COLUMNS}, true AS solo, 0 AS epoch, {GAUGE_STALE} AS gauge_stale,
-    CASE WHEN fresh.ok THEN lim.start_context_tokens END AS start_tokens,
-    CASE WHEN fresh.ok THEN extract(epoch FROM now() - lim.since) ELSE 0 END AS tenure
+# The one live agent of each active session that has exactly one: it gets the compaction-only
+# policy (thresholds and compaction steering, no level texts).
+_SINGLE_AGENTS = f"""
+SELECT c.id AS session_id, c.spec, a.id AS agent_id, a.url, a.wrapper_session_id,
+    s.context_used_tokens, s.context_window_tokens, {GAUGE_STALE} AS gauge_stale
 FROM sessions c
-JOIN LATERAL (
-    SELECT x.* FROM agents x WHERE x.session_id = c.id AND x.gone_at IS NULL
-    ORDER BY x.ordinal LIMIT 1) a ON true
+JOIN agents a ON a.session_id = c.id AND a.gone_at IS NULL
 LEFT JOIN agent_status s ON s.agent_id = a.id
-LEFT JOIN agent_limits lim ON lim.agent_id = a.id
-LEFT JOIN LATERAL (
-    SELECT lim.since IS NOT NULL AND NOT EXISTS (
-        SELECT 1 FROM events e WHERE e.agent_id = a.id AND e.type = 'session_cleared'
-        AND e.created_at > lim.since) AS ok) fresh ON true
-WHERE c.desired = 'active' AND {leadership.SOLO}
+WHERE c.desired = 'active' AND NOT {leadership.MULTI}
 """
 
 
 async def _subject_rows(
-    conn: psycopg.AsyncConnection, *, session_id: uuid.UUID | None = None, solo: bool | None = None
+    conn: psycopg.AsyncConnection, *, session_id: uuid.UUID | None = None
 ) -> list[dict[str, Any]]:
-    """The hive leaders and solo agents of active sessions (one session when `session_id`)."""
-    queries = []
-    if solo is not True:
-        queries.append(_HIVE_SUBJECTS)
-    if solo is not False:
-        queries.append(_SOLO_SUBJECTS)
-    rows: list[dict[str, Any]] = []
-    for query in queries:
-        where = " AND c.id = %(session)s" if session_id is not None else ""
-        async with conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(query + where + " ORDER BY c.id", {"session": session_id})
-            rows.extend(await cur.fetchall())
+    """The limit subjects of active sessions (one session when `session_id`)."""
+    where = " AND c.id = %(session)s" if session_id is not None else ""
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(_SUBJECTS + where + " ORDER BY c.id", {"session": session_id})
+        rows = await cur.fetchall()
     for row in rows:
         if row["gauge_stale"]:  # the gauge predates the last clear: no reading yet
             row["context_pct"] = row["context_used_tokens"] = None
@@ -603,7 +586,7 @@ def _row_level(row: dict[str, Any], settings: Settings) -> tuple[Levels, Level, 
 
 @dataclass(frozen=True)
 class PressureSubject:
-    """The live pressure reading of one leader or solo agent (`Me` and the submit route)."""
+    """The live pressure reading of one limit subject (`Me` and the submit route)."""
 
     levels: Levels
     level: int
@@ -616,8 +599,8 @@ class PressureSubject:
 async def pressure_subject(
     conn: psycopg.AsyncConnection, session_id: uuid.UUID, agent_id: uuid.UUID, settings: Settings
 ) -> PressureSubject | None:
-    """The reading of `agent_id` when it is the leader or solo agent of an active session, else
-    None. The level is computed in tokens (unknown gauge: 0)."""
+    """The reading of `agent_id` when it is a limit subject (the leader of an active session with
+    more than one live agent), else None. The level is computed in tokens (unknown gauge: 0)."""
     for row in await _subject_rows(conn, session_id=session_id):
         if row["agent_id"] != agent_id:
             continue
@@ -631,27 +614,6 @@ async def pressure_subject(
             tenure_seconds=float(row["tenure"]),
         )
     return None
-
-
-async def _fill_solo_start(
-    pool: AsyncConnectionPool,
-    session_id: uuid.UUID,
-    settings: Settings,
-    state: HiveState,
-    clock: Callable[[], float],
-) -> None:
-    """Under the session lock, record a solo agent's start context when unknown (its first
-    gauge, or the first after a clear). Solo agents get no notes: their pressure is the policy."""
-    async with pool.connection() as conn, conn.transaction():
-        if not await _try_lock(conn, session_id):
-            return
-        state.last_tick[session_id] = clock()
-        rows = await _subject_rows(conn, session_id=session_id, solo=True)
-        if not rows:
-            return
-        fill = _row_level(rows[0], settings)[2]
-        if fill is not None:
-            await handoffs.set_limits_start(conn, rows[0]["agent_id"], fill)
 
 
 # ---------------------------------------------------------------- pressure policy push
@@ -678,11 +640,12 @@ class _PressureTarget:
     reminder_row: int | None = None  # the row whose handoff this policy reminds of
 
 
-async def _pressure_targets(
+async def _pressure_targets(  # noqa: C901, PLR0915
     conn: psycopg.AsyncConnection, settings: Settings, state: HiveState
 ) -> list[_PressureTarget]:
     """Every limit subject at L1 or above, with an open row, or pushed before; every other agent
-    with an open handoff row (an ex-leader). Shutdown rows have their own path."""
+    with an open handoff row (an ex-leader); the one live agent of every session that has one
+    (compaction only). Shutdown rows have their own path."""
     from agents_orchestrator import handoff_profile, pressure_policy  # cycle: they import hive
 
     rows = {h.agent_id: h for h in await handoffs.open_rows_all(conn) if h.trigger != "shutdown"}
@@ -722,7 +685,7 @@ async def _pressure_targets(
             return pressure_policy.PolicyExtras(
                 resubmit=resubmit, compact_instructions=compact, reinject_text=reinject
             )
-        # a solo agent's fresh context: the resume check until the return turn ends
+        # a self-cleared leader's fresh context: the resume check until the return turn ends
         first = [str(n) for n in row.handoff.get("next") or [] if str(n).strip()]
         text = handoff_texts.resume_text(
             [], first[0] if first else None, chat=row.profile == "chat"
@@ -767,7 +730,6 @@ async def _pressure_targets(
             l1_on,
             profile,
             row,
-            hive=not subject["solo"],
             version=0,
             extras=extras(row, subject["session_id"], reminder),
         )
@@ -792,11 +754,34 @@ async def _pressure_targets(
                     False,
                     "chat" if row.profile == "chat" else "work",
                     row,
-                    hive=True,
                     version=0,
                     extras=extras(row, got["session_id"], None),
                 )
                 add(got["agent_id"], got["session_id"], got["url"], got["wrapper_session_id"], body)
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(_SINGLE_AGENTS)
+        singles = [got for got in await cur.fetchall() if got["agent_id"] not in rows]
+    for got in singles:
+        session = {"id": got["session_id"], "spec": got["spec"]}
+        reminder = reminders.get(got["agent_id"])
+        body = pressure_policy.build(
+            levels(got["spec"], None, settings),
+            None if got["gauge_stale"] else got["context_window_tokens"],
+            False,
+            await handoff_profile.detect(conn, session, got["agent_id"], None),
+            None,
+            compaction_only=True,
+            version=0,
+            extras=extras(None, got["session_id"], reminder),
+        )
+        add(
+            got["agent_id"],
+            got["session_id"],
+            got["url"],
+            got["wrapper_session_id"],
+            body,
+            reminder.id if reminder is not None and body["reinject_text"] else None,
+        )
     return out
 
 
@@ -948,15 +933,15 @@ async def _push_pressure(
     return sum(taken)
 
 
-async def push_once(  # noqa: C901
+async def push_once(
     pool: AsyncConnectionPool,
     settings: Settings,
     client_factory: ClientFactory,
     state: HiveState | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> int:
-    """One push pass over every hive session and solo agent; returns the number of notes accepted
-    (pressure policies are not notes and are not counted).
+    """One push pass over every hive session and the pressure policies; returns the number of
+    notes accepted (pressure policies are not notes and are not counted).
 
     A session is evaluated at most once per PUSH_INTERVAL_SECONDS (by `clock`). One failing
     session is logged and never holds up the others.
@@ -964,18 +949,7 @@ async def push_once(  # noqa: C901
     state = state if state is not None else HiveState()
     async with pool.connection() as conn:
         sessions = await leadership.hive_sessions(conn)
-        solo_ids = [r["session_id"] for r in await _subject_rows(conn, solo=True)]
     total = 0
-    for session_id in solo_ids:
-        last = state.last_tick.get(session_id)
-        if last is not None and clock() - last < PUSH_INTERVAL_SECONDS:
-            continue
-        try:
-            await _fill_solo_start(pool, session_id, settings, state, clock)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("limit push for session %s failed", session_id)
     for session in sessions:
         last = state.last_tick.get(session["id"])
         if last is not None and clock() - last < PUSH_INTERVAL_SECONDS:

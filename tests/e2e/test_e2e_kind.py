@@ -3639,71 +3639,6 @@ def no_countdown(api: httpx.Client, cid: str) -> None:
     COUNTDOWN_CHECKED.append(len(api.get(f"/sessions/{cid}/messages").json()))
 
 
-def test_strong_path_solo_cycle(api: httpx.Client, baseline: dict) -> None:
-    with scale_session(api, "strong-solo", {"replicas": 1, "max_replicas": 1, "static": True}) as c:
-        cid = c["id"]
-        (agent,) = ready_agents(api, cid, 1)
-        pod, aid = agent["pod_name"], agent["id"]
-        ramp = post_message(api, cid, "ramp to l2")
-        wait_level_delivered(api, cid, aid, 2)
-        wait_for("an open pressure cycle", lambda: (pressure_of(pod) or {}).get("phase"), 60, 2)
-        wait_for("the ramp turn", lambda: turn_completed(message(api, ramp)), TURN_TIMEOUT, 1)
-
-        status, body = submit_handoff(pod, doing="[thumbs-up]", done=[], next=[], in_flight=[])
-        assert status == 422 and body["error"]["code"] == "handoff_rejected", (status, body)
-
-        # The idle agent at L2 with nothing running gets its one nudge turn. Messages no longer
-        # wait for agent_free, so "background watcher" sent now could be typed into the tail of
-        # that turn (the fake claude then keeps it in its input box and the watcher never runs):
-        # let the nudge turn end first.
-        def nudge_done() -> bool:
-            rows = notice_messages(api, cid, "handoff_nudge")
-            return bool(rows) and turn_completed(message(api, rows[-1]["id"]))
-
-        wait_for("the nudge turn", nudge_done, STRONG_TIMEOUT, 1)
-
-        mid = post_message(api, cid, "background watcher")
-        wait_for("the watcher turn", lambda: turn_completed(message(api, mid)), TURN_TIMEOUT, 1)
-        time.sleep(6)  # the background Stop (1 s after the turn) records the running task
-        status, body = submit_handoff(pod)
-        assert status == 409 and body["error"]["code"] == "in_flight", (status, body)
-        assert "bg1" in json.dumps(body["error"]["waiting_on"]), body
-
-        mid = post_message(api, cid, "watcher done")
-        wait_for("the done turn", lambda: turn_completed(message(api, mid)), TURN_TIMEOUT, 1)
-        status, body = submit_handoff(pod)
-        assert status == 202, (status, body)
-
-        wait_for(
-            "a session_cleared event",
-            lambda: strong_events(api, cid, aid, "session_cleared"),
-            STRONG_TIMEOUT,
-            3,
-        )
-
-        def returned() -> dict[str, Any] | None:
-            rows = notice_messages(api, cid, "handoff_return")
-            return rows[-1] if rows and rows[-1]["text"].startswith("Resume now:") else None
-
-        ret = wait_for("the handoff_return message", returned, STRONG_TIMEOUT, 3)
-        wait_for(
-            "the return turn", lambda: turn_completed(message(api, ret["id"])), TURN_TIMEOUT, 2
-        )
-        cleared = strong_events(api, cid, aid, "session_cleared")[-1]
-        tools = [e for e in strong_events(api, cid, aid, "tool_result") if e["id"] > cleared["id"]]
-        assert tools, "the return turn made no tool call"
-        later = [
-            m
-            for m in api.get(f"/sessions/{cid}/messages").json()
-            if m["id"] > ret["id"] and m["notice"] is None
-        ]
-        assert later == [], "a user message followed the return"
-        wait_for(
-            "the cycle to close", lambda: (pressure_of(pod) or {}).get("phase") is None, 120, 3
-        )
-        no_countdown(api, cid)
-
-
 def test_strong_path_hive_cycle(api: httpx.Client, baseline: dict) -> None:
     with scale_session(api, "strong-hive", {"replicas": 2, "max_replicas": 2}) as c:
         cid = c["id"]
@@ -3753,13 +3688,14 @@ def test_strong_path_hive_cycle(api: httpx.Client, baseline: dict) -> None:
 
 
 def test_strong_path_never_cooperates(api: httpx.Client, baseline: dict) -> None:
-    with scale_session(
-        api, "strong-never", {"replicas": 1, "max_replicas": 1, "static": True}
-    ) as c:
+    with scale_session(api, "strong-never", {"replicas": 2, "max_replicas": 2}) as c:
         cid = c["id"]
-        (agent,) = ready_agents(api, cid, 1)
-        pod, aid = agent["pod_name"], agent["id"]
-        post_message(api, cid, "ramp to l3")
+        ready_agents(api, cid, 2)  # one live agent only compacts (D1375): a hive leader
+        wait_for("the first election", lambda: leader_view(api, cid)[1] is not None, LEADER_TIMEOUT)
+        leader, _ = leader_view(api, cid)
+        assert leader is not None
+        pod, aid = leader["pod_name"], leader["id"]
+        post_message(api, cid, "ramp to l3", aid)
         wait_level_delivered(api, cid, aid, 3)
         wait_for(
             "the escalation",
@@ -3770,7 +3706,7 @@ def test_strong_path_never_cooperates(api: httpx.Client, baseline: dict) -> None
         time.sleep(30)  # the agent never submits: nothing clears it
         assert strong_events(api, cid, aid, "session_cleared") == []
 
-        mid = post_message(api, cid, "compact now")
+        mid = post_message(api, cid, "compact now", aid)
         wait_for("the compact turn", lambda: turn_completed(message(api, mid)), TURN_TIMEOUT, 1)
         wait_for("a compacted event", lambda: strong_events(api, cid, aid, "compacted"), 120, 3)
         wait_for(
@@ -3782,4 +3718,4 @@ def test_strong_path_never_cooperates(api: httpx.Client, baseline: dict) -> None
 
 def test_no_countdown_messages() -> None:
     """Every strong-path test above saw messages and not one countdown or request notice."""
-    assert len(COUNTDOWN_CHECKED) == 3 and all(n > 0 for n in COUNTDOWN_CHECKED), COUNTDOWN_CHECKED
+    assert len(COUNTDOWN_CHECKED) == 2 and all(n > 0 for n in COUNTDOWN_CHECKED), COUNTDOWN_CHECKED

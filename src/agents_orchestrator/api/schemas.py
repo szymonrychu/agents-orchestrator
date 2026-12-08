@@ -1177,8 +1177,8 @@ class HandoffAccepted(BaseModel):
     handoff_id: int
     phase: Literal["submitted"] = "submitted"
     applies: str = (
-        "once you are idle: leadership moves (hive) or your context is cleared and the handoff "
-        "comes back to you (solo)"
+        "once you are idle: leadership moves, or when no peer can take over your context is "
+        "cleared and the handoff comes back to you"
     )
     handled: list[int] = []
 

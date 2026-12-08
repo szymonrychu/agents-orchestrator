@@ -3,10 +3,11 @@ dispatcher process only.
 
 Per session, under the session's claim advisory lock (the one `leadership_pass` takes; skipped
 when another dispatcher holds it) and in one transaction, every open `agent_handoffs` row of the
-session moves at most along its phases and every limit subject (hive leader or solo agent, see
-`hive._subject_rows`) at L1 or above without an open row gets one. Every transition is a
-status-guarded update; an enqueue happens in a savepoint with the guarded update it belongs to,
-so a lost race leaves no orphan message, command or request.
+session moves at most along its phases and every limit subject (the leader of a hive with more
+than one live agent, see `hive._subject_rows`; one live agent only compacts) at L1 or above
+without an open row gets one. Every transition is a status-guarded update; an enqueue happens
+in a savepoint with the guarded update it belongs to, so a lost race leaves no orphan message,
+command or request.
 
 Nothing here forces anything on an agent because of its context (decision 716): no deadline, no
 request for a handoff, no capture of reply text, no interrupt. A `clear` command or a `limit`
@@ -227,15 +228,14 @@ _STOPPING = (
     "s.stopping_since IS NOT NULL AND s.stopping_since > now() - make_interval(secs => %(window)s)"
 )
 
-# Sessions a pass can do something for: active unparked hive sessions with a leader, active
-# unparked solo sessions with a live agent, any session with an open row (closing ones included,
-# to cancel it) and any session with a shutdown handoff to store. A parked session (T-224) opens
-# no new handoff: its queue is held.
+# Sessions a pass can do something for: active unparked hive sessions with a leader and more
+# than one live agent, any session with an open row (closing ones included, to cancel it) and any
+# session with a shutdown handoff to store. A parked session (T-224) opens no new handoff: its
+# queue is held.
 _SESSIONS = f"""
-SELECT c.id FROM sessions c WHERE c.desired = 'active' AND c.parked_at IS NULL AND (
-    ({leadership.HIVE} AND EXISTS (SELECT 1 FROM session_leaders l WHERE l.session_id = c.id))
-    OR ({leadership.SOLO} AND EXISTS (
-        SELECT 1 FROM agents a WHERE a.session_id = c.id AND a.gone_at IS NULL)))
+SELECT c.id FROM sessions c WHERE c.desired = 'active' AND c.parked_at IS NULL
+    AND {leadership.HIVE} AND {leadership.MULTI}
+    AND EXISTS (SELECT 1 FROM session_leaders l WHERE l.session_id = c.id)
 UNION
 SELECT h.session_id FROM agent_handoffs h WHERE h.phase = ANY(%(open)s)
 UNION
@@ -865,7 +865,7 @@ class _Pass:
                 self.out.append(f"resubmit:{row.agent_id}")
             return
         # accepted with the gate clear, and still clear
-        if subject is not None and not subject["solo"]:
+        if subject is not None:
             leader = await leadership.current_leader(self.conn, self.session["id"])
             if (
                 leader is not None
