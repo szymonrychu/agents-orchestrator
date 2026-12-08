@@ -93,7 +93,7 @@ def build(
     }
     state = handoff_state(row)
     # one live agent (D1375): no level texts, so the wrapper only steers compaction
-    texts = {} if compaction_only else handoff_texts.level_texts(profile, True)
+    texts = {} if compaction_only else handoff_texts.level_texts(profile)
     if not window_tokens or window_tokens <= 0:
         texts = _append(texts, handoff_texts.window_unknown_text())
     waiting = waiting_on(row)

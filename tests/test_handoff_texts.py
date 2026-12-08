@@ -39,11 +39,10 @@ def _all_texts() -> list[str]:
     for level in (1, 2, 3):
         out.append(t.nudge_text(level))
     for profile in PROFILES:
-        for hive in (True, False):
-            for level in (1, 2, 3):
-                out.append(t.checklist(profile, level, hive=hive))
-            for forms in t.level_texts(profile, hive).values():
-                out.extend(forms.values())
+        for level in (1, 2, 3):
+            out.append(t.checklist(profile, level))
+        for forms in t.level_texts(profile).values():
+            out.extend(forms.values())
     return out
 
 
@@ -59,7 +58,7 @@ def test_all_texts_plain_ascii():
 
 
 def test_chat_checklist_mentions_open_requests_and_never_room_reply():
-    text = t.checklist("chat", 2, hive=True)
+    text = t.checklist("chat", 2)
     assert "every open member request" in text
     assert "open request" in text and "who asked" in text
     assert "never send the handoff as a room reply" in text
@@ -67,26 +66,25 @@ def test_chat_checklist_mentions_open_requests_and_never_room_reply():
 
 
 def test_work_checklist_mentions_commit_push_task_todo():
-    text = t.checklist("work", 2, hive=False)
+    text = t.checklist("work", 2)
     for word in ("commit and push every worktree", "task and todo", "background task", "subagent"):
         assert word in text
 
 
 def test_l2_texts_name_the_submit_tool():
     for profile in PROFILES:
-        for hive in (True, False):
-            texts = t.level_texts(profile, hive)
-            assert set(texts) == {"l1", "l2", "l3"}
-            for key in ("l2", "l3"):
-                for form in ("full", "short"):
-                    assert "orchestrator_handoff_submit" in texts[key][form], (key, form)
-            assert "orchestrator_handoff_submit" in t.nudge_text(2)
+        texts = t.level_texts(profile)
+        assert set(texts) == {"l1", "l2", "l3"}
+        for key in ("l2", "l3"):
+            for form in ("full", "short"):
+                assert "orchestrator_handoff_submit" in texts[key][form], (key, form)
+        assert "orchestrator_handoff_submit" in t.nudge_text(2)
     for level in (2, 3):
-        assert "orchestrator_handoff_submit" in t.checklist("work", level, hive=True)
+        assert "orchestrator_handoff_submit" in t.checklist("work", level)
 
 
 def test_level_texts_carry_the_line_with_the_level_name():
-    texts = t.level_texts("work", True)
+    texts = t.level_texts("work")
     assert "Level: plan." in texts["l1"]["full"]
     assert "Level: hand off." in texts["l2"]["short"]
     assert "Level: critical." in texts["l3"]["full"]
@@ -104,8 +102,8 @@ def test_nudge_text_opens_with_safe_point():
 
 def test_texts_tell_agent_to_persist_scratch():
     for text in (
-        t.checklist("work", 2, hive=False),
-        t.checklist("chat", 3, hive=True),
+        t.checklist("work", 2),
+        t.checklist("chat", 3),
         t.waiting_on_text(),
         t.SHUTDOWN_NOTICE,
         t.SHUTDOWN_REQUEST,
@@ -115,7 +113,7 @@ def test_texts_tell_agent_to_persist_scratch():
 
 def test_checklist_rejects_unknown_level():
     with pytest.raises(ValueError):
-        t.checklist("work", 4, hive=True)
+        t.checklist("work", 4)
 
 
 def test_resume_text_is_an_instruction_list():
@@ -162,10 +160,10 @@ RETRO = "record what you learned (room notes, mind map, skills; volume_save for 
             ),
             "orchestrator_self_close",
         ),
-        (lambda: t.checklist("work", 1, hive=False), t.SUBMIT_TOOL),
-        (lambda: t.checklist("work", 2, hive=False), t.SUBMIT_TOOL),
-        (lambda: t.checklist("chat", 1, hive=False), t.SUBMIT_TOOL),
-        (lambda: t.checklist("chat", 2, hive=False), t.SUBMIT_TOOL),
+        (lambda: t.checklist("work", 1), t.SUBMIT_TOOL),
+        (lambda: t.checklist("work", 2), t.SUBMIT_TOOL),
+        (lambda: t.checklist("chat", 1), t.SUBMIT_TOOL),
+        (lambda: t.checklist("chat", 2), t.SUBMIT_TOOL),
     ],
     ids=["close", "autoclose", "work1", "work2", "chat1", "chat2"],
 )

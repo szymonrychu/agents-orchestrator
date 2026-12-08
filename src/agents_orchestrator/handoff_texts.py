@@ -73,8 +73,8 @@ def _steps(profile: Profile) -> tuple[str, ...]:
     return _CHAT_STEPS if profile == "chat" else _WORK_STEPS
 
 
-def checklist(profile: Profile, level: int, *, hive: bool) -> str:
-    """The checklist of one level (1..3) for a profile; `hive` adds the leadership sentence."""
+def checklist(profile: Profile, level: int) -> str:
+    """The checklist of one level (1..3) for a profile."""
     if level not in (1, 2, 3):
         raise ValueError(f"level must be 1, 2 or 3, got {level}")
     steps = _steps(profile)
@@ -92,12 +92,10 @@ def checklist(profile: Profile, level: int, *, hive: bool) -> str:
             + f"; {len(steps) + 1}. call {SUBMIT_TOOL} with every field filled in. "
             "Auto-compaction is the last resort and loses detail."
         )
-    if hive and level >= 2:
-        text += " Leadership moves to a successor once your handoff is accepted."
-    elif level >= 2:
-        text += " Your context is cleared once your handoff is accepted and nothing is in flight."
     if level >= 2:
-        text += " " + SCRATCH_SENTENCE
+        text += (
+            " Leadership moves to a successor once your handoff is accepted. " + SCRATCH_SENTENCE
+        )
     return text
 
 
@@ -108,13 +106,13 @@ def _short(level: int) -> str:
     return f"Context pressure ({name}): finish the checklist and call {SUBMIT_TOOL}."
 
 
-def level_texts(profile: Profile, hive: bool) -> dict[str, dict[str, str]]:
+def level_texts(profile: Profile) -> dict[str, dict[str, str]]:
     """The wrapper's per-level texts: `full` = pressure line plus checklist, `short` a one-liner."""
     out: dict[str, dict[str, str]] = {}
     for level in (1, 2, 3):
         line = PRESSURE_LINE.replace("{level}", LEVEL_NAMES[level])
         out[f"l{level}"] = {
-            "full": line + " " + checklist(profile, level, hive=hive),
+            "full": line + " " + checklist(profile, level),
             "short": line + " " + _short(level),
         }
     return out
@@ -354,23 +352,28 @@ def compact_instructions(
     profile: Profile,
     *,
     todo: Sequence[str] = (),
-    solo: bool = False,
+    single: bool = False,
 ) -> str:
     """The summary instructions of an auto-compaction while a pressure cycle is open (`row` is
-    the open row; None outside a cycle gives "", unless `solo`: one live agent, whose compaction
-    is its only context release), capped at what the wrapper accepts."""
-    if row is None and not solo:
+    the open row; None outside a cycle gives "", unless `single`: one live agent, whose
+    compaction is its only context release), capped at what the wrapper accepts."""
+    if row is None and not single:
         return ""
     return _cap("\n".join([PRESERVE_SENTENCE, *_state_lines(row, task_ids, todo)]))
 
 
 def reinject_text(
-    row: Any, task_ids: Sequence[str], todo: Sequence[str], profile: Profile, *, solo: bool = False
+    row: Any,
+    task_ids: Sequence[str],
+    todo: Sequence[str],
+    profile: Profile,
+    *,
+    single: bool = False,
 ) -> str:
     """What is shown again after a compaction: task ids, todo, in-flight items and the handoff
-    of the row, accepted or not yet applied. `row` None gives "" (`solo`: the ids and todo only,
+    of the row, accepted or not yet applied. `row` None gives "" (`single`: the ids and todo only,
     "" when both are empty)."""
-    if row is None and not solo:
+    if row is None and not single:
         return ""
     lines = _state_lines(row, task_ids, todo)
     if not lines:

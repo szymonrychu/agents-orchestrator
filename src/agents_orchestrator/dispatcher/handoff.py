@@ -34,7 +34,7 @@ The pressure itself is the policy the push loop puts to the wrapper (`hive._push
      with an eligible successor with headroom (`pressure_levels.successor_has_room`: at most
      its L2 point minus ORCH_HANDOVER_SUCCESSOR_MARGIN_TOKENS) gets a `handover` request with
      reason `limit` (to the submit's `to` when that agent is eligible and has headroom),
-     `moving`; a solo agent, or a hive leader with no such peer, gets a `clear` once it is idle
+     `moving`; a hive leader with no such peer gets a `clear` once it is idle
      (no current turn, no background subagent, no running background task in the inventory),
      `clearing`. A `limit` move only goes to a peer with headroom; with none the leader clears
      itself.

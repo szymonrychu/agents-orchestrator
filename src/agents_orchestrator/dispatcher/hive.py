@@ -622,7 +622,8 @@ async def pressure_subject(
 # gauge and session, to build their policy.
 _ROW_AGENTS = f"""
 SELECT c.id AS session_id, c.spec, a.id AS agent_id, a.url, a.wrapper_session_id,
-    s.context_used_tokens, s.context_window_tokens, {GAUGE_STALE} AS gauge_stale
+    s.context_used_tokens, s.context_window_tokens, {GAUGE_STALE} AS gauge_stale,
+    {leadership.MULTI} AS multi
 FROM agents a JOIN sessions c ON c.id = a.session_id
 LEFT JOIN agent_status s ON s.agent_id = a.id
 WHERE a.id = ANY(%(agents)s) AND a.gone_at IS NULL AND c.desired = 'active'
@@ -640,7 +641,7 @@ class _PressureTarget:
     reminder_row: int | None = None  # the row whose handoff this policy reminds of
 
 
-async def _pressure_targets(  # noqa: C901, PLR0915
+async def _pressure_targets(
     conn: psycopg.AsyncConnection, settings: Settings, state: HiveState
 ) -> list[_PressureTarget]:
     """Every limit subject at L1 or above, with an open row, or pushed before; every other agent
@@ -673,18 +674,20 @@ async def _pressure_targets(  # noqa: C901, PLR0915
         row: handoffs.Handoff | None,
         session_id: uuid.UUID,
         reminder: handoffs.Handoff | None,
-        solo_profile: handoff_texts.Profile | None = None,
+        single_profile: handoff_texts.Profile | None = None,
     ) -> pressure_policy.PolicyExtras:
         resubmit = bool(row is not None and (row.inflight or {}).get("resubmit"))
         cached = state.steering.get(session_id)
         task_ids, todo = (cached.task_ids, cached.todo) if cached else ((), ())
         steer = row if row is not None else reminder
         profile: handoff_texts.Profile = (
-            "chat" if steer is not None and steer.profile == "chat" else solo_profile or "work"
+            "chat" if steer is not None and steer.profile == "chat" else single_profile or "work"
         )
-        solo = solo_profile is not None
-        compact = handoff_texts.compact_instructions(row, task_ids, profile, todo=todo, solo=solo)
-        reinject = handoff_texts.reinject_text(steer, task_ids, todo, profile, solo=solo)
+        single = single_profile is not None
+        compact = handoff_texts.compact_instructions(
+            row, task_ids, profile, todo=todo, single=single
+        )
+        reinject = handoff_texts.reinject_text(steer, task_ids, todo, profile, single=single)
         if row is None or row.phase != "returning" or row.handoff is None:
             return pressure_policy.PolicyExtras(
                 resubmit=resubmit, compact_instructions=compact, reinject_text=reinject
@@ -745,39 +748,31 @@ async def _pressure_targets(  # noqa: C901, PLR0915
             body,
             reminder.id if reminder is not None and body["reinject_text"] else None,
         )
-    others = [a for a in rows if a not in seen]
-    if others:
-        async with conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(_ROW_AGENTS, {"agents": others})
-            for got in await cur.fetchall():
-                row = rows[got["agent_id"]]
-                window = None if got["gauge_stale"] else got["context_window_tokens"]
-                body = pressure_policy.build(
-                    levels(got["spec"], None, settings),
-                    window,
-                    False,
-                    "chat" if row.profile == "chat" else "work",
-                    row,
-                    version=0,
-                    extras=extras(row, got["session_id"], None),
-                )
-                add(got["agent_id"], got["session_id"], got["url"], got["wrapper_session_id"], body)
-    async with conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(_SINGLE_AGENTS)
-        singles = [got for got in await cur.fetchall() if got["agent_id"] not in rows]
-    for got in singles:
-        session = {"id": got["session_id"], "spec": got["spec"]}
+    for got in await _row_agents(conn, [a for a in rows if a not in seen]):
+        row = rows[got["agent_id"]]
+        window = None if got["gauge_stale"] else got["context_window_tokens"]
+        body = pressure_policy.build(
+            levels(got["spec"], None, settings),
+            window,
+            False,
+            "chat" if row.profile == "chat" else "work",
+            row,
+            compaction_only=not got["multi"],  # one live agent: compaction only
+            version=0,
+            extras=extras(row, got["session_id"], None),
+        )
+        add(got["agent_id"], got["session_id"], got["url"], got["wrapper_session_id"], body)
+    for got, single_profile in await _single_agents(conn, rows):
         reminder = reminders.get(got["agent_id"])
-        solo_profile = await handoff_profile.detect(conn, session, got["agent_id"], None)
         body = pressure_policy.build(
             levels(got["spec"], None, settings),
             None if got["gauge_stale"] else got["context_window_tokens"],
             False,
-            solo_profile,
+            single_profile,
             None,
             compaction_only=True,
             version=0,
-            extras=extras(None, got["session_id"], reminder, solo_profile),
+            extras=extras(None, got["session_id"], reminder, single_profile),
         )
         add(
             got["agent_id"],
@@ -788,6 +783,32 @@ async def _pressure_targets(  # noqa: C901, PLR0915
             reminder.id if reminder is not None and body["reinject_text"] else None,
         )
     return out
+
+
+async def _row_agents(conn: psycopg.AsyncConnection, agents: list[uuid.UUID]) -> list[dict]:
+    """The live agents of active sessions among `agents` (ids with an open handoff row)."""
+    if not agents:
+        return []
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(_ROW_AGENTS, {"agents": agents})
+        return await cur.fetchall()
+
+
+async def _single_agents(
+    conn: psycopg.AsyncConnection, rows: dict[uuid.UUID, handoffs.Handoff]
+) -> list[tuple[dict[str, Any], handoff_texts.Profile]]:
+    """The one live agent of every session that has one and no open row, with its profile."""
+    from agents_orchestrator import handoff_profile  # cycle: it imports hive
+
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(_SINGLE_AGENTS)
+        singles = [got for got in await cur.fetchall() if got["agent_id"] not in rows]
+    return [
+        (got, await handoff_profile.detect(
+            conn, {"id": got["session_id"], "spec": got["spec"]}, got["agent_id"], None
+        ))
+        for got in singles
+    ]  # fmt: skip
 
 
 async def _since(conn: psycopg.AsyncConnection, seconds: float) -> Any:

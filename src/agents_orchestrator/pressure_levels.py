@@ -26,7 +26,7 @@ def compact_pct(auto_compact_pct: int | None, settings: Settings) -> int:
 
 @dataclass(frozen=True)
 class Levels:
-    """The handover levels of one leader or solo agent."""
+    """The handover levels of one leader."""
 
     strong_pct: float  # compact - handover_strong_margin_pct (the percent fallback)
     strong_headroom_tokens: int

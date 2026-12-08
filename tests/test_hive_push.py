@@ -22,7 +22,7 @@ from fakes.fake_wrapper import FakeWrapper
 from psycopg.rows import dict_row
 
 from agents_orchestrator import pressure_levels as pl
-from agents_orchestrator.db import leadership, queue
+from agents_orchestrator.db import handoffs, leadership, queue
 from agents_orchestrator.db.queue import _CLAIM_LOCK_NAMESPACE
 from agents_orchestrator.dispatcher import Dispatcher, hive
 from agents_orchestrator.handover_transcript import REREAD_RULE
@@ -526,6 +526,19 @@ async def test_one_live_agent_only_compacts_until_a_second_joins(env, spec):
     assert [x.level for x in (await _subjects(env)).values()] == ["l3"]
     assert "orchestrator_handoff_submit" in env.policy(a0)["texts"]["l3"]["full"]
     assert "Hand off with orchestrator_handoff_submit" in env.notes(a0)[-1]
+
+
+async def test_one_live_agent_with_an_open_row_still_only_compacts(env):
+    c = await insert_session(env.pool, spec={})
+    a0 = await env.agent(c["id"], 0)
+    await set_agent_status(
+        env.pool, a0["id"], state="idle", context_window_tokens=1000000, context_used_tokens=900000
+    )
+    async with env.pool.connection() as conn:
+        await handoffs.open_pressure(conn, c["id"], a0["id"], 2, "work")
+    await env.push()
+    policy = env.policy(a0)
+    assert policy["texts"] == {} and policy["compact_instructions"]
 
 
 async def test_member_never_gets_pressure(env):
