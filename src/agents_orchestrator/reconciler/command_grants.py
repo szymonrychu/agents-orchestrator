@@ -7,11 +7,10 @@ row (`pending`); `push` takes one cutoff, PUTs `compose_overlay(preset overlay, 
 cutoff)` to every ready pod of the session and, only when every pod took it, marks the pushed
 grants and marks the expired rows revoked (kept, never deleted; `db.command_grants.settle`, bounded
 by the cutoff and by the ids of the grants the push carried). On any failure nothing changes, so
-the next pass retries; the
-state is durable in the table, nothing is lost across a restart. A grant that expires after the
-cutoff was pushed as live: it stays unrevoked and the next pass revokes it. An expired grant can
-therefore stay on a pod up to `reconcile_poll_seconds` (plus failed retries): the revocation is
-eventual.
+the next pass retries; the state is durable in the table, nothing is lost across a restart. A
+grant that expires after the cutoff was pushed as live: it stays unrevoked and the next pass
+revokes it. An expired grant can therefore stay on a pod up to `reconcile_poll_seconds` (plus
+failed retries): the revocation is eventual.
 
 A session with zero ready pods counts as pushed: there is nothing to PUT to, and the bootstrap of a
 pod that starts later composes the live grants itself, so the grants are marked pushed.

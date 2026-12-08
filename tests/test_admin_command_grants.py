@@ -154,6 +154,7 @@ async def test_expired_grant_is_not_listed(rig):
         ({"answer": {"choice": False}}, 422, "approval_not_go"),
         ({"answered_via": "chat"}, 422, "approval_not_owner"),
         ({"answered_via": None}, 422, "approval_not_owner"),
+        ({"answered_via": "delegate:x"}, 422, "approval_not_owner"),
         ({"subject": "echo )("}, 422, "command_invalid"),
         ({"subject": "echo (a"}, 422, "command_invalid"),
         ({"kind": "question"}, 422, "command_invalid"),
