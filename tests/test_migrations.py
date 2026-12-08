@@ -1812,6 +1812,7 @@ def test_session_close_columns_apply_after_a_database_already_at_0027(empty_dsn,
         "0079_",
         "0080_",
         "0081_",
+        "0082_",
     )
     for path in MIGRATIONS_DIR.glob("*.sql"):
         if not path.name.startswith(skipped):
@@ -2652,7 +2653,7 @@ def test_0041_applies_after_a_database_that_already_holds_0042(empty_dsn, tmp_pa
         if not f.name.startswith("0041_"):
             shutil.copy(f, tmp_path / f.name)
     assert run_migrations(empty_dsn, tmp_path)[-20:] == [
-        "0062", "0063", "0064", "0065", "0066", "0067", "0068", "0069", "0070",
+        "0063", "0064", "0065", "0066", "0067", "0068", "0069", "0070",
         "0071",
         "0072",
         "0073",
