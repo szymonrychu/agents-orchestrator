@@ -168,7 +168,8 @@ def render_on_start(spec: SessionSpec, settings: Settings, slug: str | None = No
     The package install recreates the venv on every attempt. After the last failed attempt the
     script prints `on-start: <step> failed after 3 attempts (exit N)` and exits 2, which the
     wrapper treats as a deny whatever on_error says, so the container restarts and retries (no
-    `.ref` was written). The `--help` check runs last and fails the script under `set -e`.
+    `.ref` was written). A failing `--help` check (last) removes `.ref`, prints
+    `on-start: any-mcp --help failed (exit N)` and exits 2 the same way.
     """
     body = json.dumps(any_mcp_config(spec, settings, slug), indent=2, sort_keys=True)
     if DELIMITER in body.splitlines():
@@ -207,5 +208,10 @@ cat > {CONFIG_PATH} <<'{DELIMITER}'
 {body}
 {DELIMITER}
 retry 'any-mcp plugins install' {ROOT}/bin/any-mcp plugins install --config {CONFIG_PATH}
-{ROOT}/bin/any-mcp --help >/dev/null
+{ROOT}/bin/any-mcp --help >/dev/null || {{
+  rc=$?
+  rm -f {ROOT}/.ref
+  echo "on-start: any-mcp --help failed (exit $rc)" >&2
+  exit 2
+}}
 """

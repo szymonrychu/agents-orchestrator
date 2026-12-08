@@ -378,6 +378,7 @@ if [ "$1 $2" = "plugins install" ]; then
   [ "$n" -le "${{FAILS:-99}}" ] || exit 0
   exit "${{PLUGINS_EXIT:-0}}"
 fi
+exit "${{HELP_EXIT:-0}}"
 """
     )
     pip = tmp_path / "pip.stub"
@@ -456,6 +457,16 @@ def test_install_failing_three_times_exits_two(tmp_path, failing, step, ref):
     ]
     assert "any-mcp --help" not in log.read_text()
     assert (root / ".ref").exists() is ref
+
+
+def test_failing_help_check_exits_two_and_drops_ref(tmp_path):
+    """A broken venv with a matching .ref must not look ready: exit 2 and reinstall next start."""
+    log, root = _fake_tools(tmp_path)
+    done = _run_script(tmp_path, HELP_EXIT=127)
+    assert done.returncode == 2
+    assert done.stderr.splitlines()[-1] == "on-start: any-mcp --help failed (exit 127)"
+    assert log.read_text().splitlines()[-1] == "any-mcp --help"
+    assert not (root / ".ref").exists()
 
 
 def test_config_write_failure_still_fails(tmp_path):

@@ -85,7 +85,8 @@
       fi\nmkdir -p /opt/any-mcp/etc\ncat > /opt/any-mcp/etc/any-mcp.yaml <<'ANY_MCP_CONFIG_EOF'\n\
       {}\nANY_MCP_CONFIG_EOF\nretry 'any-mcp plugins install' /opt/any-mcp/bin/any-mcp\
       \ plugins install --config /opt/any-mcp/etc/any-mcp.yaml\n/opt/any-mcp/bin/any-mcp\
-      \ --help >/dev/null\n"
+      \ --help >/dev/null || {\n  rc=$?\n  rm -f /opt/any-mcp/.ref\n  echo \"on-start:\
+      \ any-mcp --help failed (exit $rc)\" >&2\n  exit 2\n}\n"
 - apiVersion: v1
   kind: Service
   metadata:
@@ -128,7 +129,7 @@
           agents.szymonrichert.pl/session: solo
           app.kubernetes.io/managed-by: agents-orchestrator
         annotations:
-          agents.szymonrichert.pl/config-hash: 4be81511e8cd40f5edfb100a762ebedefeffb4bff3f7a6bef20c53a3bd0c65cd
+          agents.szymonrichert.pl/config-hash: f0207476c79caf7061e0774fef2b267c12493d01eed6db11824497b468b6b521
       spec:
         imagePullSecrets:
         - name: regcred
