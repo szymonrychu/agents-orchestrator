@@ -607,12 +607,11 @@ async def claim(
     proceeds without a restore (S-301): a save only reads the tree, live saves under running
     claimants already exist, and a writer mounting during the save marks the volume dirty after
     `save_started`, so `finish_save` keeps it dirty and its writes are saved again later.
-    A wanted restore (`backup_restore`, a new or
-    re-opened claim, a `current_version` that differs from `content_version`, volume `ready`)
-    starts only when no other session holds an unreleased claim (sessions in deleting count
-    until released);
-    otherwise `restore_skipped_mounted` is recorded and the session proceeds. `current_version`
-    is `backups.current(volume-<name>)`: a value, or a reader run under the row lock (a save
+    A wanted restore (`backup_restore`, a new or re-opened claim, a `current_version` that
+    differs from `content_version`, volume `ready`) starts only when no other session holds an
+    unreleased claim (sessions in deleting count until released); otherwise
+    `restore_skipped_mounted` is recorded and the session proceeds. `current_version` is
+    `backups.current(volume-<name>)`: a value, or a reader run under the row lock (a save
     finishing before the lock cannot make an older version restore over newer content).
 
     Locks one volume row: a caller claiming more than one volume must use `claim_all` (ascending
@@ -954,6 +953,9 @@ async def _begin_save(
     actor: str,
     actor_kind: str,
 ) -> Volume:
+    """Move the volume to `saving` and record the save start. `live` is fixed here: since S-301 a
+    new claimant may mount during a release save, so a save recorded with live false can still
+    have run under a mounted writer; `live` reflects claims at save start only."""
     volume_id = vol.id
     live = bool(await unreleased_claims(conn, volume_id))
     await conn.execute(
