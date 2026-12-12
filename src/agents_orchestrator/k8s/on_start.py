@@ -169,7 +169,9 @@ def render_on_start(spec: SessionSpec, settings: Settings, slug: str | None = No
     script prints `on-start: <step> failed after 3 attempts (exit N)` and exits 2, which the
     wrapper treats as a deny whatever on_error says, so the container restarts and retries (no
     `.ref` was written). A failing `--help` check (last) removes `.ref`, prints
-    `on-start: any-mcp --help failed (exit N)` and exits 2 the same way.
+    `on-start: any-mcp --help failed (exit N)` and exits 2 the same way. Any other non-zero exit
+    is mapped to 2 by an EXIT trap (`on-start: aborted (exit N)`), and a final `-x` guard exits 2
+    with `on-start: any-mcp binary missing at ...`.
     """
     body = json.dumps(any_mcp_config(spec, settings, slug), indent=2, sort_keys=True)
     if DELIMITER in body.splitlines():
@@ -178,6 +180,8 @@ def render_on_start(spec: SessionSpec, settings: Settings, slug: str | None = No
     requirement = shlex.quote(f"any-mcp @ git+{settings.any_mcp_repo}@{settings.any_mcp_ref}")
     return f"""#!/bin/sh
 set -eu
+trap 'rc=$?; trap - EXIT
+[ "$rc" -eq 0 ] || {{ [ "$rc" -eq 2 ] || echo "on-start: aborted (exit $rc)" >&2; exit 2; }}' EXIT
 REF={ref}
 retry() {{
   step=$1
@@ -212,6 +216,11 @@ retry 'any-mcp plugins install' {ROOT}/bin/any-mcp plugins install --config {CON
   rc=$?
   rm -f {ROOT}/.ref
   echo "on-start: any-mcp --help failed (exit $rc)" >&2
+  exit 2
+}}
+[ -x {ROOT}/bin/any-mcp ] || {{
+  rm -f {ROOT}/.ref
+  echo "on-start: any-mcp binary missing at {ROOT}/bin/any-mcp" >&2
   exit 2
 }}
 """

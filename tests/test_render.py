@@ -295,7 +295,7 @@ def test_on_start_hook_and_startup_probe():
             "type": "command",
             "run": "sh /etc/ccw/on-start.sh",
             "blocking": True,
-            "on_error": "allow",
+            "on_error": "deny",
             "timeout_seconds": 600,
         }
     ]

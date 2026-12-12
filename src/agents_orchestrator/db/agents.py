@@ -170,6 +170,23 @@ async def set_start_failure(
         return True
 
 
+async def clear_start_failure(
+    conn: psycopg.AsyncConnection, agent_id: uuid.UUID, step: str
+) -> bool:
+    """Drop the recorded start failure when it is of `step`; another step's record stays."""
+    async with conn.transaction():
+        row = await _one(
+            conn,
+            "UPDATE agents SET start_failure = NULL WHERE id = %s"
+            " AND start_failure->>'step' = %s RETURNING session_id",
+            (agent_id, step),
+        )
+        if row is None:
+            return False
+        await _status(conn, row["session_id"])
+        return True
+
+
 async def clear_wrapper_session(conn: psycopg.AsyncConnection, agent_id: uuid.UUID) -> bool:
     async with conn.transaction():
         row = await _one(

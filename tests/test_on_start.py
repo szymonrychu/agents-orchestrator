@@ -363,7 +363,8 @@ def _fake_tools(tmp_path: Path) -> tuple[Path, Path]:
     `VENV_EXIT`, `PIP_EXIT` and `PLUGINS_EXIT` make the venv, the package install or
     `any-mcp plugins install` exit with that code (only the first `FAILS` runs of pip and
     plugins install, default all); `sleep` only logs; any-mcp exists only after a pip install
-    succeeded, as with a real venv.
+    succeeded, as with a real venv. `HELP_RM` makes any-mcp delete itself when run, so a test can
+    make the binary vanish after a success-looking install and `--help`.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -378,6 +379,7 @@ if [ "$1 $2" = "plugins install" ]; then
   [ "$n" -le "${{FAILS:-99}}" ] || exit 0
   exit "${{PLUGINS_EXIT:-0}}"
 fi
+[ -z "${{HELP_RM:-}}" ] || rm -f "$0"
 exit "${{HELP_EXIT:-0}}"
 """
     )
@@ -500,3 +502,33 @@ async def test_read_only_tools_map_to_read_routes():
     methods = await _plugin_methods()
     for tool in sorted(on_start.READ_ONLY_TOOLS):
         assert methods.get(tool) == {"GET"}, (tool, methods.get(tool))
+
+
+def test_happy_path_exits_zero_with_binary(tmp_path):
+    log, root = _fake_tools(tmp_path)
+    done = _run_script(tmp_path)
+    assert done.returncode == 0
+    assert done.stderr == ""
+    assert (root / "bin" / "any-mcp").exists()
+    assert (root / ".ref").read_text().strip() == "v1.0.0"
+
+
+def test_binary_missing_after_install_exits_two_and_drops_ref(tmp_path):
+    """Exit 0 without the binary must never reach the agent: exit 2 restarts the container."""
+    log, root = _fake_tools(tmp_path)
+    done = _run_script(tmp_path, HELP_RM=1)
+    assert done.returncode == 2
+    assert done.stderr.splitlines()[-1] == f"on-start: any-mcp binary missing at {root}/bin/any-mcp"
+    assert not (root / ".ref").exists()
+
+
+def test_set_e_crash_exits_two(tmp_path):
+    """A set -eu abort (here mkdir on a file) is a deny too, not on_error allow."""
+    _fake_tools(tmp_path)
+    root = tmp_path / "any-mcp"
+    root.mkdir()
+    (root / ".ref").write_text("v1.0.0\n")
+    (root / "etc").write_text("not a directory")
+    done = _run_script(tmp_path)
+    assert done.returncode == 2
+    assert done.stderr.splitlines()[-1] == "on-start: aborted (exit 1)"
