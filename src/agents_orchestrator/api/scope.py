@@ -143,8 +143,9 @@ AGENT_SCOPE: dict[tuple[str, str], ScopeClass] = {
     ("PATCH", f"{_ADMIN}/sessions/{{slug}}"): "own",
     ("POST", f"{_ADMIN}/sessions/{{slug}}/leadership/withdraw"): "own",
     # proposals (`proposal_routes`): a superleader's GETs read every proposal (T-120 slice 2); a
-    # leader reads its own plus those on presets of its projects and files on its own session or
-    # those presets (decision 941); the class stays "own": the caller's own session decides
+    # leader reads its own plus those on presets of its projects (decision 941) and files on its
+    # own session or a preset of any project (S-302); the class stays "own": the caller's own
+    # session decides
     ("POST", f"{_ADMIN}/proposals"): "own",
     ("GET", f"{_ADMIN}/proposals"): "own",
     ("GET", f"{_ADMIN}/proposals/{{proposal_id}}"): "own",

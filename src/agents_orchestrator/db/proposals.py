@@ -76,6 +76,7 @@ class Proposal:
     proposer_session: uuid.UUID
     proposer_slug: str
     proposer_superleader: bool
+    proposer_project: str | None  # the proposer session's home project at filing (S-302)
     client_key: str | None
     status: str
     revision: int
@@ -139,6 +140,7 @@ async def insert(
     proposer_session: uuid.UUID,
     proposer_slug: str,
     proposer_superleader: bool,
+    proposer_project: str,
     client_key: str | None,
     reason: str,
     base: dict[str, Any],
@@ -152,8 +154,8 @@ async def insert(
             row = await _one(
                 conn,
                 "INSERT INTO change_proposals (kind, target_id, target_name, proposer_session,"
-                " proposer_slug, proposer_superleader, client_key, expires_at)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, now() + make_interval(secs => %s))"
+                " proposer_slug, proposer_superleader, proposer_project, client_key, expires_at)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now() + make_interval(secs => %s))"
                 " RETURNING id",
                 (
                     kind,
@@ -162,6 +164,7 @@ async def insert(
                     proposer_session,
                     proposer_slug,
                     proposer_superleader,
+                    proposer_project,
                     client_key,
                     ttl_seconds,
                 ),
@@ -361,19 +364,15 @@ _PRESET_PROJECTS = "(ARRAY[pr.project] || pr.extra_projects)"
 # The one visibility rule: a proposal is hidden from its proposer when its target exists and the
 # proposer may no longer manage it: a preset that is not superleader-manageable, or another
 # session whose preset is not (or that has none), as `admin._target` decides. A preset proposal
-# a regular leader filed (decision 941) is hidden instead while the proposer session lives and
-# the preset is outside its projects (home or extra, read live). A project grant
-# (T-120) follows the rule of its target. A `preset_manageable` proposal (S-66) is never hidden:
-# it targets an unmanageable preset by design. A deleted target
-# stays visible as target_gone; the proposer's own session is never hidden.
+# a regular leader filed is never hidden (S-302: it may target a preset of any project; its
+# views withhold the stored values instead). A project grant (T-120) follows the rule of its
+# target. A `preset_manageable` proposal (S-66) is never hidden: it targets an unmanageable
+# preset by design. A deleted target stays visible as target_gone; the proposer's own session is
+# never hidden.
 VISIBLE_SQL = (
-    "NOT (kind = 'preset_projects' AND EXISTS (SELECT 1 FROM presets pr"
+    "NOT ((kind = 'preset_projects' OR (kind = 'preset' AND proposer_superleader))"
+    " AND EXISTS (SELECT 1 FROM presets pr"
     " WHERE pr.id::text = change_proposals.target_id AND NOT pr.superleader_manageable))"
-    " AND NOT (kind = 'preset' AND EXISTS (SELECT 1 FROM presets pr"
-    " WHERE pr.id::text = change_proposals.target_id AND CASE WHEN proposer_superleader"
-    " THEN NOT pr.superleader_manageable ELSE EXISTS (SELECT 1 FROM sessions ps"
-    " WHERE ps.id = change_proposals.proposer_session"
-    f" AND NOT ((ARRAY[ps.project] || ps.extra_projects) && {_PRESET_PROJECTS})) END))"
     " AND NOT (kind IN ('session', 'session_projects')"
     " AND change_proposals.target_id <> proposer_session::text"
     " AND EXISTS (SELECT 1 FROM sessions s LEFT JOIN presets pr ON pr.id = s.preset_id"

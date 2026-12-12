@@ -71,6 +71,7 @@ def test_migration_0062_withdraws_active_proposals_left_empty(empty_dsn, tmp_pat
         "0080",
         "0081",
         "0082",
+        "0083",
     ]
     with psycopg.connect(empty_dsn, autocommit=True) as c:
         rows = {

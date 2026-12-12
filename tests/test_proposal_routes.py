@@ -7,6 +7,7 @@ refused body never reaches a response, a table row, an `events` row or the log."
 
 from __future__ import annotations
 
+import json
 import logging
 import secrets as stdlib_secrets
 import uuid
@@ -20,7 +21,7 @@ from test_api_agent import client_for, headers, make_settings
 from test_api_presets_vault import GONE, OTHER, FakeVault
 from test_api_sessions import assert_error
 from test_api_sessions import client_for as main_client
-from test_proposals_service import MCP_PATCH, TABLES, _rows, move_preset, vault  # noqa: F401
+from test_proposals_service import GRAFANA, MCP_PATCH, TABLES, _rows, move_preset, vault  # noqa: F401
 
 from agents_orchestrator.api import proposal_routes, proposals
 from agents_orchestrator.api.admin import ADMIN_PREFIX
@@ -705,9 +706,9 @@ async def test_regular_leader_reads_revises_and_withdraws_only_its_own(
     assert w.status_code == 200 and w.json()["status"] == "withdrawn"
 
 
-async def test_demoted_superleader_may_not_revise_its_preset_proposal(app, pool, kube, preset):
-    """Revise follows create: a non-superleader revises only a proposal on its own session or a
-    preset of its projects; its other proposals stay readable and withdrawable."""
+async def test_demoted_superleader_revises_its_preset_proposal_as_a_leader(app, pool, kube, preset):
+    """Revise follows create: a demoted superleader revises its preset proposal like a regular
+    leader, on a preset of any project (S-302)."""
     lead = await alone(pool, "pr-demoted", superleader=True)
     view = await filed(app, lead)
     await move_preset(pool, preset.id)
@@ -716,13 +717,8 @@ async def test_demoted_superleader_may_not_revise_its_preset_proposal(app, pool,
             "UPDATE sessions SET spec = spec - 'session_messaging' WHERE id = %s", (lead.id,)
         )
     r = await agent(app, lead, "POST", f"{P}/{view['id']}/revise", json={"patch": PLAIN_PATCH})
-    assert_error(r, 403, "project_forbidden")
-    async with client_for(app, lead.leader_ip) as http:
-        other = await http.post(P, json=body(), headers=headers(lead.id))
-    assert r.json() == other.json()
-    assert (await agent(app, lead, "GET", f"{P}/{view['id']}")).json()["revision"] == 1
-    w = await agent(app, lead, "POST", f"{P}/{view['id']}/withdraw")
-    assert w.status_code == 200 and w.json()["status"] == "withdrawn"
+    assert r.status_code == 200, r.text
+    assert r.json()["version"] == 2
 
 
 async def test_new_leader_after_a_handover_sees_the_session_proposals(app, pool, kube, preset):
@@ -743,13 +739,10 @@ async def test_new_leader_after_a_handover_sees_the_session_proposals(app, pool,
     assert_error(old, 403, "not_leader")
 
 
-@pytest.mark.parametrize(
-    ("where", "status"), [("home", 201), ("granted", 201), ("outside", 403), ("unknown", 403)]
-)
-async def test_leader_preset_proposal_scoped(app, pool, kube, preset, where, status):
-    """Decision 941: a regular leader files a preset proposal on a preset of its projects (home
-    or granted extra), whatever its manageable flag; a preset outside them and an unknown one
-    answer the same 403 project_forbidden and nothing is stored."""
+@pytest.mark.parametrize("where", ["home", "granted", "outside"])
+async def test_leader_preset_proposal_on_any_project(app, pool, kube, preset, where):
+    """S-302: a regular leader files a preset proposal on a preset of any project, whatever its
+    manageable flag; the proposer's home project is recorded for the human review."""
     await hide(pool, preset.id)
     lead = await hive(pool, "pr-scoped")
     if where != "home":
@@ -759,15 +752,78 @@ async def test_leader_preset_proposal_scoped(app, pool, kube, preset, where, sta
             await conn.execute(
                 "UPDATE sessions SET extra_projects = '{elsewhere}' WHERE id = %s", (lead.id,)
             )
-    target = "no-such-preset" if where == "unknown" else "infra"
-    r = await agent(app, lead, "POST", P, json=body(target=target, patch=PLAIN_PATCH))
-    if status == 201:
-        assert r.status_code == 201, r.text
-        full = (await human(app, "GET", f"{M}/{r.json()['id']}")).json()
-        assert (full["target_name"], full["proposer_superleader"]) == ("infra", False)
-    else:
-        assert_error(r, 403, "project_forbidden")
-        assert await _rows(pool, "SELECT id FROM change_proposals") == []
+    r = await agent(app, lead, "POST", P, json=body(patch=PLAIN_PATCH))
+    assert r.status_code == 201, r.text
+    full = (await human(app, "GET", f"{M}/{r.json()['id']}")).json()
+    assert (full["target_name"], full["proposer_superleader"]) == ("infra", False)
+    assert full["proposer_project"] == "default"
+
+
+async def test_leader_preset_proposal_on_an_unknown_preset_is_404(app, pool, preset):
+    lead = await hive(pool, "pr-scoped")
+    r = await agent(app, lead, "POST", P, json=body(target="no-such-preset", patch=PLAIN_PATCH))
+    assert_error(r, 404, "not_found")
+    assert await _rows(pool, "SELECT id FROM change_proposals") == []
+
+
+STORED_SERVER = {"type": "stdio", "command": "stored-only-command"}
+
+
+async def test_cross_project_proposal_withholds_stored_values_from_the_proposer(app, pool, preset):
+    """S-302: the proposer of a preset outside its projects never sees a stored value: `before`
+    is withheld and `after` carries only what the revision changes, on get, list and after a
+    revise; the human sees everything. A direct read of the preset stays 403."""
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE presets SET spec = spec || %s::jsonb WHERE id = %s",
+            (json.dumps({"wrapper": {"mcp_servers": {"stored": STORED_SERVER}}}), preset.id),
+        )
+    await move_preset(pool, preset.id)
+    lead = await hive(pool, "pr-cross")
+    r = await agent(app, lead, "POST", P, json=body(patch={**PLAIN_PATCH, **MCP_PATCH}))
+    assert r.status_code == 201, r.text
+    pid = r.json()["id"]
+    after = {"env.PLAIN": {"value": "changed"}, "wrapper.mcp_servers": {"grafana": GRAFANA}}
+    for step in ("create", "revise"):
+        got = await agent(app, lead, "GET", f"{P}/{pid}")
+        listed = await agent(app, lead, "GET", P)
+        assert [v["id"] for v in listed.json()] == [pid], step
+        for view in (got.json(), listed.json()[0]):
+            assert view["values_withheld"] is True
+            items = view["revisions"][-1]["items"]
+            assert {i["path"]: (i["before"], i["after"]) for i in items} == {
+                path: (None, value) for path, value in after.items()
+            }
+        for text in (got.text, listed.text):
+            assert "stored-only-command" not in text and '"plain"' not in text
+        rev = await agent(app, lead, "POST", f"{P}/{pid}/revise", json={"patch": PLAIN_PATCH})
+        assert rev.status_code == 200, rev.text
+        after.pop("wrapper.mcp_servers", None)
+    full = (await human(app, "GET", f"{M}/{pid}")).json()
+    assert full["values_withheld"] is False and full["proposer_project"] == "default"
+    [item] = full["revisions"][-1]["items"]
+    assert (item["before"], item["after"]) == ({"value": "plain"}, {"value": "changed"})
+    assert_error(
+        await agent(app, lead, "GET", f"{ADMIN_PREFIX}/presets/infra"), 403, "project_forbidden"
+    )
+
+
+@pytest.mark.parametrize("where", ["home", "outside"])
+async def test_leader_validation_error_withholds_stored_values_outside(app, pool, preset, where):
+    """S-302: a patch that leaves the stored spec invalid answers 422; outside the proposer's
+    projects the message names no stored key or value."""
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE presets SET spec = jsonb_set(spec, '{env,bad-STOREDKEY}', '{\"value\": \"x\"}')"
+            " WHERE id = %s",
+            (preset.id,),
+        )
+    if where == "outside":
+        await move_preset(pool, preset.id)
+    lead = await hive(pool, "pr-invalid")
+    r = await agent(app, lead, "POST", P, json=body(patch={"replicas": 2}))
+    assert_error(r, 422, "invalid_request")
+    assert ("STOREDKEY" in r.text) is (where == "home")
 
 
 async def test_leader_reads_preset_proposals_of_its_projects(app, pool, boss, preset):

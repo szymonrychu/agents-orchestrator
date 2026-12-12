@@ -3,7 +3,8 @@
 `proposal_router` (agent port, `/agent/v1/admin/proposals`, audited by `AdminRoute`) lets the
 proposer file, list, read, revise and withdraw proposals. A superleader READS every proposal
 (any proposer, any target, decision 388); a regular leader reads its own on a target it may
-still see, plus every preset proposal on a preset of its projects (decision 941). Revise and
+still see (a preset of any project, S-302: its stored values withheld outside the leader's
+projects), plus every preset proposal on a preset of its projects (decision 941). Revise and
 withdraw stay own-only for everyone: another session's proposal, or one
 whose target the caller may no longer see, answers 404 exactly like an unknown id.
 
@@ -36,7 +37,7 @@ async def require_proposer(request: Request, agent: Caller, pool: Pool) -> sessi
     """The caller's session, admitted for the audit like `require_superleader`: the leader of
     any session, a superleader's included (decision 919: its member pods are refused like any
     other member, 403 not_leader). The create and revise handlers keep a regular leader on its
-    own session (plan 3.3) and the presets of its projects (decision 941)."""
+    own session (plan 3.3) and presets (S-302: of any project)."""
     async with pool.connection() as conn:
         session = await sessions_repo.get(conn, agent.session_id)
         assert session is not None
@@ -103,6 +104,7 @@ async def list_own_proposals(
             limit=limit,
             visible_only=not superleader,
             projects=None if superleader else caller.projects,
+            scope=None if superleader else caller.projects,
         )
 
 
@@ -123,6 +125,7 @@ async def get_own_proposal(
             proposer=caller.id,
             visible_only=True,
             projects=caller.projects,
+            scope=caller.projects,
         )
 
 
