@@ -31,8 +31,8 @@ _UNSET_AS = {"questions": "tasks"}
 _OWN_VALUE = ("start_prompt", "start_prompt_append", "mcp_servers")
 
 # user: free; service: a calling service's manual overrides, it cannot vouch that a human wrote
-# them, so tighten-only; agent: tighten-only and no other start prompt or MCP servers on a
-# privileged preset.
+# them, so tighten-only; agent: tighten-only and no other start prompt on a privileged preset.
+# Only a user level adds MCP servers (S-366 D3, D-1596).
 Writer = Literal["user", "service", "agent"]
 
 
@@ -128,22 +128,34 @@ def _check_tighter(
 
 
 def _check_privileged(raw: dict[str, Any], fields: dict[str, Any]) -> None:
-    """An agent may not give a privileged preset another start prompt or other MCP servers
-    (403 `privileged_target`); an empty prompt and none are the same."""
+    """An agent may not give a privileged preset another start prompt (403
+    `privileged_target`); an empty prompt and none are the same."""
     if not preset_policy.privileged(raw):
         return
-    changed = [
+    prompts = [
         f
-        for f in ("start_prompt", "start_prompt_append", "mcp_servers")
+        for f in ("start_prompt", "start_prompt_append")
         if f in fields and _changes(raw, f, fields[f])
     ]
-    if changed:
+    if prompts:
         raise ApiError(
             403,
             "privileged_target",
             "only a human can start a preset with kube_cluster_access, kube_namespace_access"
-            " or docker on with another start prompt or other MCP servers",
-            extra={"fields": changed},
+            " or docker on with another start prompt",
+            extra={"fields": prompts},
+        )
+
+
+def _check_human_only(fields: dict[str, Any]) -> None:
+    """Only a human adds MCP servers (S-366 D3, D-1596): an agent or service level may not set
+    mcp_servers at all (403 `override_field_not_allowed`); an empty one inherits."""
+    if "mcp_servers" in fields:
+        raise ApiError(
+            403,
+            "override_field_not_allowed",
+            "only a human can add MCP servers to a session: mcp_servers",
+            extra={"fields": ["mcp_servers"]},
         )
 
 
@@ -183,8 +195,8 @@ def merge(
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """The raw preset spec (`replicas` set) with the `levels` (lowest first: entrypoint, then
     manual) applied, and for each field that differs from the preset the `value` the session
-    runs with (for start_prompt and start_prompt_append the winning override's) and the
-    `origin` of the winning override (a field not in the map is the preset's).
+    runs with (for start_prompt, start_prompt_append and mcp_servers the winning override's own
+    value) and the `origin` of the winning override (a field not in the map is the preset's).
 
     `start_prompt` replaces (empty: none); `start_prompt_append` is joined after the resulting
     prompt with a blank line, or is the prompt alone. `usage_quota` replaces the preset's object
@@ -197,17 +209,20 @@ def merge(
     `resources` sets the overridden cpu and memory entries and keeps the rest. `mcp_servers`
     adds its entries to the preset's wrapper.mcp_servers by name (a name the preset has is
     replaced), entries of every level kept, the higher level winning a name. Each non-user
-    level is checked against the preset, not the level below (`_check_tighter`, and
-    `_check_privileged` for an agent). See `_fields` for the normalisation and `_applied` for
-    replicas."""
+    level is checked against the preset, not the level below (`_check_tighter`,
+    `_check_human_only`, and `_check_privileged` for an agent). See `_fields` for the
+    normalisation and `_applied` for replicas."""
     values: dict[str, Any] = {}
     origins: dict[str, str] = {}
     ranks: dict[str, int] = {}
+    own: dict[str, Any] = {}  # each `_OWN_VALUE` field as its winning level set it
     base = drop_overtaken_soft(raw, default_quota)
     for rank, level in enumerate(levels, 1):
         fields = _fields(raw, level)
         if level.writer == "agent":
             _check_privileged(raw, fields)
+        if level.writer != "user":
+            _check_human_only(fields)
         if level.writer != "user" and any(f in fields for f in _TIGHTEN):
             _check_tighter(
                 base,
@@ -218,6 +233,7 @@ def merge(
             )
         if "resources" in fields:
             fields["resources"] = _merged_resources(values.get("resources"), fields["resources"])
+        own.update((f, fields[f]) for f in _OWN_VALUE if f in fields)
         if "mcp_servers" in fields:
             fields["mcp_servers"] = {**values.get("mcp_servers", {}), **fields["mcp_servers"]}
         values.update(fields)
@@ -225,7 +241,7 @@ def merge(
         ranks.update(dict.fromkeys(fields, rank))
     applied = _applied(raw, values, ranks)
     out = drop_overtaken_soft(applied, default_quota)
-    ran = {f: values[f] if f in _OWN_VALUE else out[f] for f in origins}
+    ran = {f: own[f] if f in _OWN_VALUE else out[f] for f in origins}
     changed = {
         f: {"value": ran[f], "origin": origin}
         for f, origin in origins.items()

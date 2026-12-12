@@ -95,7 +95,7 @@ class SessionOverrides(ScheduleOverrides):
     it gives and keeps the rest; a request above a limit it lowers is clamped down to that limit.
     `mcp_servers` adds entries to the preset's wrapper.mcp_servers by name (a name the preset has
     is replaced; reserved names refused, at most 8; `${NAME}` refs resolve against the preset's
-    env; an agent may not set it on a privileged preset).
+    env; only a human sets it: an agent or service level is 403 `override_field_not_allowed`).
     `questions` sets where the session asks the user (S-181, a chat room binding sets "chat")."""
 
     questions: Literal["tasks", "chat", "links"] | None = None

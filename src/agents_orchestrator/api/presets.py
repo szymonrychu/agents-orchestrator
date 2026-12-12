@@ -767,6 +767,8 @@ async def get_preset(preset_id: uuid.UUID, pool: Pool) -> schemas.PresetView:
             "description": sessions_api.OVERRIDE_NOT_TIGHTER.format(writer="an agent writer's")
             + "; "
             + sessions_api.PRIVILEGED_TARGET.format(writer="an agent writer's")
+            + "; "
+            + sessions_api.MCP_HUMAN_ONLY.format(writer="an agent writer's")
         },
         404: sessions_api.CREATE_404,
         409: {"description": sessions_api.PRESET_MIGRATION_PENDING},

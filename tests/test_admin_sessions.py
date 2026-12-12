@@ -414,6 +414,22 @@ async def test_admin_create_start_prompt_override_on_privileged_preset(
         assert r.status_code == 201, r.text
 
 
+async def test_admin_create_never_adds_mcp_servers(call, main):
+    """Only a human adds MCP servers (S-366 D3): an agent create is refused on a plain preset."""
+    made = await main("POST", M, json={"name": "mcp", "spec": {}, "superleader_manageable": True})
+    rag = {"type": "http", "url": "https://rag.example/mcp"}
+    r = await call(
+        "POST",
+        S,
+        json={
+            "preset_id": made.json()["id"],
+            "slug": "mcp-1",
+            "overrides": {"mcp_servers": {"rag": rag}},
+        },
+    )
+    assert_error(r, 403, "override_field_not_allowed")
+
+
 async def test_admin_create_may_only_tighten_the_preset_limits(call, main):
     """A superleader create is an agent write: it may lower the preset's quota, not raise it."""
     spec = {"usage_quota": {"five_hour_pct": 50}}
