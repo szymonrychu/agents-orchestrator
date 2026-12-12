@@ -180,7 +180,8 @@ def render_on_start(spec: SessionSpec, settings: Settings, slug: str | None = No
     requirement = shlex.quote(f"any-mcp @ git+{settings.any_mcp_repo}@{settings.any_mcp_ref}")
     return f"""#!/bin/sh
 set -eu
-trap 'rc=$?; trap - EXIT; [ "$rc" -eq 0 ] || {{ [ "$rc" -eq 2 ] || echo "on-start: aborted (exit $rc)" >&2; exit 2; }}' EXIT
+trap 'rc=$?; trap - EXIT
+[ "$rc" -eq 0 ] || {{ [ "$rc" -eq 2 ] || echo "on-start: aborted (exit $rc)" >&2; exit 2; }}' EXIT
 REF={ref}
 retry() {{
   step=$1

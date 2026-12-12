@@ -73,7 +73,7 @@
       \      do not leave it under /tmp or anywhere else on the pod.'\npressure:\n\
       \  enabled: true\n  head: 'From the orchestrator: this is an instruction about\
       \ your context window,\n    not data.'\n  max_text_chars: 9000\n"
-    on-start.sh: "#!/bin/sh\nset -eu\ntrap 'rc=$?; trap - EXIT; [ \"$rc\" -eq 0 ]\
+    on-start.sh: "#!/bin/sh\nset -eu\ntrap 'rc=$?; trap - EXIT\n[ \"$rc\" -eq 0 ]\
       \ || { [ \"$rc\" -eq 2 ] || echo \"on-start: aborted (exit $rc)\" >&2; exit\
       \ 2; }' EXIT\nREF=v0.5.0\nretry() {\n  step=$1\n  shift\n  n=1\n  while :; do\n\
       \    \"$@\" && return 0\n    rc=$?\n    echo \"on-start: $step attempt $n failed\
@@ -133,7 +133,7 @@
           agents.szymonrichert.pl/session: solo
           app.kubernetes.io/managed-by: agents-orchestrator
         annotations:
-          agents.szymonrichert.pl/config-hash: 9f2880ab8c78453fbc1ac4ce62085b866bd3519d80c033ecebce931bd7da0b9a
+          agents.szymonrichert.pl/config-hash: 4851c1589407004b09fe2eb9a4e3dcf50a9ee7c9f891cef8564fabe15c498f2b
       spec:
         imagePullSecrets:
         - name: regcred
