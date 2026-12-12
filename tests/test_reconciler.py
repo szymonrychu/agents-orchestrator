@@ -343,6 +343,76 @@ async def test_observe_updates_pod_ip(env):
     assert (await env.agents(c.id))[0].pod_ip == "10.9.9.9"
 
 
+def _crashloop(env, name: str, restarts: int, exit_code: int = 1) -> None:
+    pod = env.kube.objects[("Pod", env.kube.namespace, name)]
+    pod["status"]["containerStatuses"] = [
+        {
+            "name": "ccw",
+            "ready": False,
+            "restartCount": restarts,
+            "lastState": {"terminated": {"exitCode": exit_code}},
+            "state": {"waiting": {"reason": "CrashLoopBackOff"}},
+        }
+    ]
+
+
+async def _crashing_agent(env, restarts: int, exit_code: int = 1):
+    c = await env.session("alpha", replicas=1)
+    await env.rec.reconcile_once()
+    env.kube.set_pod("agent-alpha-0", ready=False, phase="Running")
+    env.kube.controller_paused = True
+    _crashloop(env, "agent-alpha-0", restarts, exit_code)
+    await env.rec.reconcile_once()
+    return c
+
+
+async def test_observe_marks_any_mcp_failure_after_two_restarts(env):
+    c = await _crashing_agent(env, 1)
+    assert (await env.agents(c.id))[0].start_failure is None  # below the threshold
+    _crashloop(env, "agent-alpha-0", 2)
+    await env.rec.reconcile_once()
+    failure = (await env.agents(c.id))[0].start_failure
+    assert failure["step"] == "any-mcp" and failure["log_tail"] is None
+    assert "after 2 restarts" in failure["message"]
+    assert "kubectl logs --previous agent-alpha-0 -c ccw" in failure["message"]
+
+
+async def test_observe_marks_any_mcp_failure_once(env):
+    c = await _crashing_agent(env, 2)
+    _crashloop(env, "agent-alpha-0", 3)
+    await env.rec.reconcile_once()
+    failure = (await env.agents(c.id))[0].start_failure
+    assert "after 2 restarts" in failure["message"]  # not rewritten
+
+
+async def test_observe_ignores_other_exit_codes(env):
+    c = await _crashing_agent(env, 5, exit_code=137)
+    assert (await env.agents(c.id))[0].start_failure is None
+
+
+async def test_observe_keeps_other_step_failure(env):
+    c = await env.session("alpha", replicas=1)
+    await env.rec.reconcile_once()
+    agent = (await env.agents(c.id))[0]
+    async with env.pool.connection() as conn:
+        await agents_repo.set_start_failure(
+            conn, agent.id, {"step": "create", "message": "boom", "log_tail": None}
+        )
+    env.kube.set_pod("agent-alpha-0", ready=False, phase="Running")
+    env.kube.controller_paused = True
+    _crashloop(env, "agent-alpha-0", 2)
+    await env.rec.reconcile_once()
+    assert (await env.agents(c.id))[0].start_failure["step"] == "create"
+
+
+async def test_observe_clears_any_mcp_failure_when_ready(env):
+    c = await _crashing_agent(env, 2)
+    assert (await env.agents(c.id))[0].start_failure["step"] == "any-mcp"
+    env.kube.set_pod("agent-alpha-0", ready=True, phase="Running")
+    await env.rec.reconcile_once()
+    assert (await env.agents(c.id))[0].start_failure is None
+
+
 async def test_gone_agent_clears_pod_ip(env):
     c = await env.session("alpha", replicas=2)
     await env.rec.reconcile_once()

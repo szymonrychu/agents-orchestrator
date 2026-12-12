@@ -175,6 +175,37 @@ def _never_bootstrapped(agent: agents_repo.Agent) -> str | None:
     )
 
 
+ON_START_RESTARTS = 2
+"""Restarts of the `ccw` container (onStart denied) after which the agent is marked failed."""
+ANY_MCP_STEP = "any-mcp"
+
+
+def _any_mcp_failure(pod: Obj) -> dict[str, Any] | None:
+    """The start failure of a pod whose `ccw` container keeps exiting 1 before it is ready.
+
+    An onStart deny makes the wrapper exit 1 and the container restart; the kubelet's restart
+    count is the only counter. None below `ON_START_RESTARTS` or for any other exit code (OOM
+    kill 137, liveness kill).
+    """
+    for status in (pod.get("status") or {}).get("containerStatuses") or []:
+        if status.get("name") != "ccw":
+            continue
+        restarts = int(status.get("restartCount") or 0)
+        terminated = (status.get("lastState") or {}).get("terminated") or {}
+        if restarts < ON_START_RESTARTS or terminated.get("exitCode") != 1:
+            return None
+        return {
+            "step": ANY_MCP_STEP,
+            "message": (
+                f"ccw exited 1 before ready after {restarts} restarts (onStart denied: any-mcp"
+                " install or binary check failed, or ccw crashed); see kubectl logs --previous"
+                f" {pod['metadata']['name']} -c ccw"
+            ),
+            "log_tail": None,
+        }
+    return None
+
+
 ObjKey = tuple[str, str, str]
 """(kind, namespace, name) of an object; the namespace is "" for a cluster-scoped one."""
 
@@ -894,7 +925,9 @@ class Reconciler:
     async def _observe(self, session: Session) -> int:
         """Pods into agents rows; returns the number of ready pods within replicas.
 
-        A terminating pod is never ready: its agent is not picked while its grace period runs.
+        A terminating pod is never ready: its agent is not picked while its grace period runs. A
+        not-ready pod whose `ccw` container restarted twice after exiting 1 records a
+        `start_failure` of step any-mcp once; it is cleared when the pod is ready again.
         """
         slug, replicas = session.slug, session.spec.replicas
         pods = await self.kube.list_pods(self.settings.namespace, session_labels(slug))
@@ -905,7 +938,7 @@ class Reconciler:
                 name = pod["metadata"]["name"]
                 is_ready = pod_ready(pod) and not terminating(pod) and ordinal < replicas
                 ready += is_ready
-                await agents_repo.upsert_agent(
+                agent = await agents_repo.upsert_agent(
                     conn,
                     session.id,
                     ordinal,
@@ -915,6 +948,14 @@ class Reconciler:
                     is_ready,
                     (pod.get("status") or {}).get("podIP"),
                 )
+                marked = (agent.start_failure or {}).get("step") == ANY_MCP_STEP
+                if is_ready and marked:
+                    await agents_repo.clear_start_failure(conn, agent.id, ANY_MCP_STEP)
+                elif not is_ready and not marked and (failure := _any_mcp_failure(pod)):
+                    await agents_repo.set_start_failure(
+                        conn, agent.id, failure, keep_other_step=True
+                    )
+                    log.warning("session %s: agent %s: %s", slug, name, failure["message"])
             for agent in await agents_repo.list_agents(conn, session.id):
                 if agent.ordinal in seen or agent.gone_at is not None:
                     continue
