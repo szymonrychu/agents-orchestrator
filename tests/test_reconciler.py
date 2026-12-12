@@ -1419,3 +1419,29 @@ async def test_spec_patch_is_applied_once_by_reconcile(env):
     await env.rec.reconcile_once()
     assert env.kube.applied() == []
     assert env.kube.deletes == []
+
+
+def _any_mcp_warnings(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "ccw" in r.getMessage()]
+
+
+async def test_observe_warns_once_for_any_mcp_failure(env, caplog):
+    await _crashing_agent(env, 2)
+    await env.rec.reconcile_once()
+    assert len(_any_mcp_warnings(caplog)) == 1
+
+
+async def test_observe_other_step_failure_is_silent_and_untouched(env, caplog):
+    c = await env.session("alpha", replicas=1)
+    await env.rec.reconcile_once()
+    agent = (await env.agents(c.id))[0]
+    other = {"step": "create", "message": "boom", "log_tail": None}
+    async with env.pool.connection() as conn:
+        await agents_repo.set_start_failure(conn, agent.id, other)
+    env.kube.set_pod("agent-alpha-0", ready=False, phase="Running")
+    env.kube.controller_paused = True
+    _crashloop(env, "agent-alpha-0", 2)
+    await env.rec.reconcile_once()
+    await env.rec.reconcile_once()
+    assert _any_mcp_warnings(caplog) == []
+    assert (await env.agents(c.id))[0].start_failure == other

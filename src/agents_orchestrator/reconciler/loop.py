@@ -951,10 +951,14 @@ class Reconciler:
                 marked = (agent.start_failure or {}).get("step") == ANY_MCP_STEP
                 if is_ready and marked:
                     await agents_repo.clear_start_failure(conn, agent.id, ANY_MCP_STEP)
-                elif not is_ready and not marked and (failure := _any_mcp_failure(pod)):
-                    await agents_repo.set_start_failure(
+                elif (
+                    not is_ready
+                    and agent.start_failure is None
+                    and (failure := _any_mcp_failure(pod))
+                    and await agents_repo.set_start_failure(
                         conn, agent.id, failure, keep_other_step=True
                     )
+                ):
                     log.warning("session %s: agent %s: %s", slug, name, failure["message"])
             for agent in await agents_repo.list_agents(conn, session.id):
                 if agent.ordinal in seen or agent.gone_at is not None:
