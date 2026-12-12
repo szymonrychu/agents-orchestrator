@@ -23,7 +23,7 @@ from test_api_sessions import assert_error
 from test_api_sessions import client_for as main_client
 from test_proposals_service import GRAFANA, MCP_PATCH, TABLES, _rows, move_preset, vault  # noqa: F401
 
-from agents_orchestrator.api import proposal_routes, proposals
+from agents_orchestrator.api import proposal_routes, proposal_sweep, proposals
 from agents_orchestrator.api.admin import ADMIN_PREFIX
 from agents_orchestrator.api.app import create_app
 from agents_orchestrator.db import presets as presets_repo
@@ -806,6 +806,44 @@ async def test_cross_project_proposal_withholds_stored_values_from_the_proposer(
     assert_error(
         await agent(app, lead, "GET", f"{ADMIN_PREFIX}/presets/infra"), 403, "project_forbidden"
     )
+
+
+@pytest.mark.parametrize("outcome", ["reviewed", "stale", "target_gone"])
+async def test_cross_project_proposer_notice_carries_no_stored_value(app, pool, preset, outcome):
+    """S-302: the notice to a proposer of a preset outside its projects names the proposal and
+    the paths it changed, never a stored value of the preset."""
+    stored = "stored-value-placeholder"
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE presets SET spec = jsonb_set(spec, '{env,STOREDKEY}', %s::jsonb) WHERE id = %s",
+            (json.dumps({"value": stored}), preset.id),
+        )
+    await move_preset(pool, preset.id)
+    lead = await hive(pool, "pr-notice")
+    r = await agent(app, lead, "POST", P, json=body(patch=PLAIN_PATCH))
+    assert r.status_code == 201, r.text
+    pid = r.json()["id"]
+    if outcome == "reviewed":
+        review = {"revision": 1, "items": [{"path": "env.PLAIN", "decision": "approve"}]}
+        r = await human(app, "POST", f"{M}/{pid}/review", json=review)
+        assert r.status_code == 200, r.text
+    else:
+        async with pool.connection() as conn:
+            if outcome == "stale":
+                await conn.execute(
+                    "UPDATE presets SET spec = jsonb_set(spec, '{env,TOKEN}', '{\"value\": \"x\"}'),"
+                    " updated_at = now() + interval '1 second'"
+                    " WHERE id = %s",
+                    (preset.id,),
+                )
+            else:
+                await conn.execute("DELETE FROM presets WHERE id = %s", (preset.id,))
+        await proposal_sweep.sweep_once(pool)
+    notices = await _rows(
+        pool, "SELECT text FROM messages WHERE session_id = %s AND notice = 'proposal'", (lead.id,)
+    )
+    assert len(notices) == 1
+    assert stored not in notices[0][0] and "STOREDKEY" not in notices[0][0]
 
 
 @pytest.mark.parametrize("where", ["home", "outside"])
