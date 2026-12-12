@@ -296,14 +296,20 @@ async def move_preset(pool, preset_id, project: str = "elsewhere") -> None:
         await conn.execute("UPDATE presets SET project = %s WHERE id = %s", (project, preset_id))
 
 
-async def test_a_non_superleader_create_outside_its_projects_is_403(
+async def test_a_non_superleader_create_outside_its_projects_withholds_before(
     pool, kube, settings, boss, preset
 ):
+    """S-302: the create and its replay answer the proposer without stored values."""
     await move_preset(pool, preset.id)
-    with pytest.raises(ApiError) as exc:
-        await _create(pool, kube, settings, boss, superleader=False, patch={"replicas": 2})
-    _error(exc, 403, "project_forbidden")
-    assert await _rows(pool, "SELECT id FROM change_proposals") == []
+    views = [
+        (await _create(pool, kube, settings, boss, superleader=False, patch=p, client_key="k"))[0]
+        for p in ({"replicas": 2}, {"replicas": 2})
+    ]
+    for view in views:
+        assert view.values_withheld is True
+        assert view.proposer_project == boss.project
+        assert [i.before for i in view.revisions[-1].items] == [None]
+    assert len(await _rows(pool, "SELECT id FROM change_proposals")) == 1
 
 
 async def test_proposal_secrets_field_refused(canary):

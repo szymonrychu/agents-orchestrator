@@ -6320,6 +6320,17 @@
             "title": "Kind",
             "type": "string"
           },
+          "proposer_project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposer Project"
+          },
           "proposer_slug": {
             "title": "Proposer Slug",
             "type": "string"
@@ -6369,6 +6380,11 @@
             "format": "date-time",
             "title": "Updated At",
             "type": "string"
+          },
+          "values_withheld": {
+            "default": false,
+            "title": "Values Withheld",
+            "type": "boolean"
           }
         },
         "required": [
@@ -6378,6 +6394,7 @@
           "target_name",
           "proposer_slug",
           "proposer_superleader",
+          "proposer_project",
           "status",
           "revision",
           "created_at",

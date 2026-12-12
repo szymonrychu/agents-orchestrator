@@ -433,6 +433,7 @@ class ProposalView(BaseModel):
     target_name: str
     proposer_slug: str
     proposer_superleader: bool
+    proposer_project: str | None  # the proposer session's home project at filing (S-302)
     status: Literal[
         "open", "rework", "stale", "applied", "denied", "withdrawn", "expired", "target_gone"
     ]
@@ -442,6 +443,9 @@ class ProposalView(BaseModel):
     expires_at: datetime
     closed_at: datetime | None
     stale: bool  # the live target differs from the current revision's base (read-only check)
+    # S-302: a regular leader reading a proposal on a preset outside its projects gets no stored
+    # value: every `before` is null and `after` carries only what the revision changes
+    values_withheld: bool = False
     revisions: list[ProposalRevisionView]
 
 

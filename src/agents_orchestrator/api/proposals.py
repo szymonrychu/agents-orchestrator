@@ -7,11 +7,13 @@ project grants `kind: "session_projects"` and `kind: "preset_projects"` (T-120: 
 manageable request `kind: "preset_manageable"` (S-66: one item `superleader_manageable` false to
 true on a preset the superleader may only read, filed by `project_grant_routes`, never revised); the
 routes and gates live in `proposal_routes`. A regular leader files `kind: "session"` on its own
-session and `kind: "preset"` on a preset of its projects (decision 941: the preset's home or
-extra projects overlap the caller session's, read live; else 403 `project_forbidden`), where a
-superleader files on presets it may manage. A proposal never runs the agent guards (human-only,
-privileged): it may carry any path, security, grant or not, for a human to decide; only `review`
-(a human) writes the target.
+session and `kind: "preset"` on a preset of any project (S-302, superseding decision 941's
+project scope: the human reviews every proposal, so filing is safe), where a superleader files on
+presets it may manage. Reading stays scoped: a regular leader's views of a preset outside its
+projects withhold every stored value (`before`, and `after` cut to what the revision changes),
+and so do the validation errors of its create and revise. A proposal never runs the agent guards
+(human-only, privileged): it may carry any path, security, grant or not, for a human to decide;
+only `review` (a human) writes the target.
 
 A schedule lives in agents-schedule, so there is no shared transaction: its fingerprint is the
 upstream `updated_at` exactly as the schedule view spells it, and the review applies with `PUT`
@@ -36,6 +38,7 @@ Every write runs in a real transaction (the connection is idle when it starts, `
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import json
 import logging
@@ -208,48 +211,22 @@ def in_projects(preset: presets_repo.Preset, projects: Sequence[str]) -> bool:
     return not {preset.project, *preset.extra_projects}.isdisjoint(projects)
 
 
-def _project_forbidden(ref: str) -> ApiError:
-    return ApiError(
-        403, "project_forbidden", f"preset {ref} is not in the projects of the caller's session"
-    )
-
-
-async def in_proposer_scope(conn, proposer: uuid.UUID, preset: presets_repo.Preset) -> bool:
-    """A regular leader's preset proposal stays in scope while the preset is in the proposer
-    session's projects, or once that session is gone (the human still reviews it)."""
-    session = await sessions_repo.get(conn, proposer)
-    return session is None or in_projects(preset, session.projects)
-
-
-async def _scoped_preset(conn, ref: str, projects: Sequence[str]) -> presets_repo.Preset:
-    """A preset by id or name in `projects`; unknown answers like outside (403, no existence
-    leak)."""
-    try:
-        preset = await admin.readable_preset(conn, ref)
-    except ApiError:
-        raise _project_forbidden(ref) from None
-    if not in_projects(preset, projects):
-        raise _project_forbidden(ref)
-    return preset
-
-
 async def _locked(
-    conn,
-    preset_id: uuid.UUID,
-    *,
-    hidden_as: str = "preset",
-    projects: Sequence[str] | None = None,
+    conn, preset_id: uuid.UUID, *, hidden_as: str = "preset", manageable: bool = True
 ) -> presets_repo.Preset:
-    """The target preset under a share lock (it cannot change until the commit); one deleted or
-    one the superleader may not manage is as missing as an unknown (`hidden_as` names what the
-    404 says is missing). With `projects` (a regular leader), the preset must be in them instead
-    of manageable (403 `project_forbidden`)."""
+    """The target preset under a share lock (it cannot change until the commit); one deleted, or
+    (with `manageable`, a superleader) one the superleader may not manage, is as missing as an
+    unknown (`hidden_as` names what the 404 says is missing)."""
     preset = await presets_repo.get_for_share(conn, preset_id)
-    if preset is None or (projects is None and not preset.superleader_manageable):
+    if preset is None or (manageable and not preset.superleader_manageable):
         raise not_found(hidden_as)
-    if projects is not None and not in_projects(preset, projects):
-        raise _project_forbidden(preset.name)
     return preset
+
+
+_WITHHELD = (
+    "the patched spec is invalid; details are withheld because the preset is outside the"
+    " projects of the caller's session"
+)
 
 
 async def _plan(
@@ -258,13 +235,25 @@ async def _plan(
     settings: Settings,
     preset: presets_repo.Preset,
     patch: dict[str, Any],
+    *,
+    withhold: bool = False,
 ) -> _Plan:
     """Merge, check and diff the patch against the locked preset, as the PATCH does, without the
     agent guards; the vault checks the references. Items carry the stored and the merged spec
-    only."""
-    spec = _merged(preset.spec, patch)
-    new = await presets_api.validated_spec(spec, settings, preset.spec, preset.id)
-    await presets_api.check_vault(request, spec, preset.labels, preset.project)
+    only. With `withhold` (a preset outside the proposer's projects), a refusal answers a fixed
+    text and no `extra`: the merged spec's errors could name stored keys or values."""
+    try:
+        spec = _merged(preset.spec, patch)
+        new = await presets_api.validated_spec(spec, settings, preset.spec, preset.id)
+        await presets_api.check_vault(request, spec, preset.labels, preset.project)
+    except RequestValidationError:
+        if not withhold:
+            raise
+        raise ApiError(422, "invalid_request", _WITHHELD) from None
+    except ApiError as exc:
+        if not withhold or exc.status != 422:
+            raise
+        raise ApiError(422, exc.code, _WITHHELD) from None
     base, items = _items(preset.spec, new)
     return _Plan(base, fingerprint_preset(preset), items)
 
@@ -357,11 +346,12 @@ async def _based(
 ) -> tuple[str, _Plan]:
     """A preset (under its row lock) or session (a plain read) target read now and the
     revision planned against it: the target's display name and the plan. A regular leader's
-    preset must be in its projects, read now."""
+    preset may be of any project; outside its projects (read now) the plan withholds."""
     if kind == "preset":
-        projects = None if superleader else caller.projects
-        preset = await _locked(conn, target_id, hidden_as=hidden_as, projects=projects)
-        return preset.name, await _plan(request, conn, settings, preset, body.patch)
+        preset = await _locked(conn, target_id, hidden_as=hidden_as, manageable=superleader)
+        withhold = not superleader and not in_projects(preset, caller.projects)
+        plan = await _plan(request, conn, settings, preset, body.patch, withhold=withhold)
+        return preset.name, plan
     session, stored = await _visible_session(conn, target_id, caller, hidden_as=hidden_as)
     return session.slug, await _session_plan(settings, session, stored, body.patch)
 
@@ -399,6 +389,7 @@ async def _insert(
         proposer_session=caller.id,
         proposer_slug=caller.slug,
         proposer_superleader=superleader,
+        proposer_project=caller.project,
         client_key=body.client_key,
         reason=body.reason,
         base=plan.base,
@@ -409,14 +400,14 @@ async def _insert(
 
 
 def _leader_kinds(superleader: bool, kind: str, own: bool) -> None:
-    """A regular leader proposes for its own session (plan 3.3) or a preset of its projects
-    (decision 941): any other session or kind, unknown and hidden ones included, answers this
+    """A regular leader proposes for its own session (plan 3.3) or a preset of any project
+    (S-302): any other session or kind, unknown and hidden ones included, answers this
     one body before any lookup (no existence leak)."""
     if not superleader and kind != "preset" and not (kind == "session" and own):
         raise ApiError(
             403,
             "not_superleader",
-            "a regular session's leader proposes for its own session or a preset of its projects",
+            "a regular session's leader proposes for its own session or a preset",
         )
 
 
@@ -429,15 +420,17 @@ async def create(
     caller: Session,
     superleader: bool,
 ) -> tuple[schemas.ProposalView, bool]:
-    """File a proposal; the bool is False on a `client_key` replay."""
+    """File a proposal; the bool is False on a `client_key` replay. A regular leader's view
+    withholds the stored values of a preset outside its projects."""
     _idle(conn)
     _leader_kinds(superleader, body.kind, body.target == caller.slug)
+    scope = None if superleader else caller.projects
     if body.client_key is not None:
         async with conn.transaction():
             first = await repo.by_client_key(conn, caller.id, body.client_key)
         if first is not None:
             return await get_view(
-                conn, settings, first, proposer=caller.id, visible_only=True
+                conn, settings, first, proposer=caller.id, visible_only=True, scope=scope
             ), False
     if body.kind == "schedule":
         return await _create_schedule(request, conn, settings, body, caller, superleader)
@@ -447,7 +440,7 @@ async def create(
         elif superleader:
             target_id = (await admin.writable_preset(conn, body.target)).id
         else:
-            target_id = (await _scoped_preset(conn, body.target, caller.projects)).id
+            target_id = (await admin.readable_preset(conn, body.target)).id
     try:
         async with conn.transaction():
             name, plan = await _based(
@@ -466,11 +459,11 @@ async def create(
             )
     except repo.ProposalExists as exc:  # a concurrent replay won the insert
         view = await get_view(
-            conn, settings, exc.proposal_id, proposer=caller.id, visible_only=True
+            conn, settings, exc.proposal_id, proposer=caller.id, visible_only=True, scope=scope
         )
         return view, False
     note_fields(request, [i.path for i in plan.items])
-    return await get_view(conn, settings, proposal_id, proposer=caller.id), True
+    return await get_view(conn, settings, proposal_id, proposer=caller.id, scope=scope), True
 
 
 async def _grant_target(
@@ -711,7 +704,8 @@ async def revise(
             ttl_seconds=settings.proposal_ttl_seconds,
         )
     note_fields(request, [i.path for i in plan.items])
-    return await get_view(conn, settings, proposal_id, proposer=caller.id)
+    scope = None if superleader else caller.projects
+    return await get_view(conn, settings, proposal_id, proposer=caller.id, scope=scope)
 
 
 async def withdraw(
@@ -757,20 +751,55 @@ async def _stale(conn, proposal: repo.Proposal) -> bool:  # noqa: PLR0911
     return fingerprint_preset(preset) != current.fingerprint
 
 
-async def _view(conn, proposal: repo.Proposal) -> schemas.ProposalView:
-    """The view: no client_key, no base or fingerprint (a spec holds no secret value)."""
+def _changes(before: Any, after: Any) -> Any:
+    """What a merge patch from `before` to `after` carries (RFC 7396): of two objects, the
+    changed keys only (recursively, a removed one as None); anything else is `after` whole."""
+    if not (isinstance(before, dict) and isinstance(after, dict)):
+        return after
+    return {
+        key: _changes(before.get(key), after.get(key))
+        for key in sorted(before.keys() | after.keys())
+        if before.get(key) != after.get(key)
+    }
+
+
+def _withheld_revision(r: repo.Revision) -> repo.Revision:
+    """The revision without a stored value: no `before`, `after` cut to what it changes."""
+    items = [
+        dataclasses.replace(i, before=None, after=_changes(i.before, i.after)) for i in r.items
+    ]
+    return dataclasses.replace(r, base={}, items=items)
+
+
+async def _withholds(conn, proposal: repo.Proposal, scope: Sequence[str] | None) -> bool:
+    """A regular leader (`scope`: its projects) reads no stored value of a preset outside them
+    (S-302); a deleted preset withholds too."""
+    if scope is None or proposal.kind != "preset":
+        return False
+    preset = await presets_repo.get(conn, uuid.UUID(proposal.target_id))
+    return preset is None or not in_projects(preset, scope)
+
+
+async def _view(
+    conn, proposal: repo.Proposal, scope: Sequence[str] | None = None
+) -> schemas.ProposalView:
+    """The view: no client_key, no base or fingerprint (a spec holds no secret value); with
+    `scope`, stored values withheld as `_withholds` decides."""
     data = {
         name: getattr(proposal, name)
         for name in schemas.ProposalView.model_fields
-        if name not in ("stale", "revisions")
+        if name not in ("stale", "revisions", "values_withheld")
     }
+    withheld = await _withholds(conn, proposal, scope)
+    revisions = [_withheld_revision(r) if withheld else r for r in proposal.revisions]
     return schemas.ProposalView.model_validate(
         {
             **data,
             "stale": await _stale(conn, proposal),
+            "values_withheld": withheld,
             "revisions": [
                 schemas.ProposalRevisionView.model_validate(r, from_attributes=True)
-                for r in proposal.revisions
+                for r in revisions
             ],
         }
     )
@@ -784,16 +813,18 @@ async def get_view(
     proposer: uuid.UUID | None,
     visible_only: bool = False,
     projects: Sequence[str] | None = None,
+    scope: Sequence[str] | None = None,
 ) -> schemas.ProposalView:
     """One proposal with every revision; with `proposer`, only that session's, and with
     `visible_only`, only on a target the proposer may still see (else 404); with `projects`,
-    also any preset proposal on a preset of those projects."""
+    also any preset proposal on a preset of those projects; with `scope` (a regular leader's
+    projects), the stored values of a preset outside it withheld."""
     found = await repo.get(
         conn, proposal_id, proposer, visible_only=visible_only, projects=projects
     )
     if found is None:
         raise not_found("proposal")
-    return await _view(conn, found)
+    return await _view(conn, found, scope)
 
 
 async def list_views(
@@ -805,9 +836,11 @@ async def list_views(
     limit: int,
     visible_only: bool = False,
     projects: Sequence[str] | None = None,
+    scope: Sequence[str] | None = None,
 ) -> list[schemas.ProposalView]:
     """Newest first, the current revision only; `status` is active, open, closed or all. With
-    `projects`, also every preset proposal on a preset of those projects."""
+    `projects`, also every preset proposal on a preset of those projects; `scope` as
+    `get_view`."""
     statuses = STATUSES.get(status)
     if statuses is None:
         raise ApiError(422, "invalid_request", f"status must be one of: {', '.join(STATUSES)}")
@@ -819,7 +852,7 @@ async def list_views(
         visible_only=visible_only,
         projects=projects,
     )
-    return [await _view(conn, p) for p in found]
+    return [await _view(conn, p, scope) for p in found]
 
 
 # ---------------------------------------------------------------- schedules (stage B)
