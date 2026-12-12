@@ -51,11 +51,6 @@ MATRIX = {
     "L": {*MEMBER, *LEADER_ONLY},
     "S": {*MEMBER, *LEADER_ONLY, *SUPERLEADER_ONLY},
 }
-MINDMAP = [
-    "mindmap_map", "mindmap_node", "mindmap_edge", "mindmap_direction", "mindmap_search",
-    "mindmap_traverse", "mindmap_link", "mindmap_task_nodes", "mindmap_note_put",
-    "mindmap_growth_area_update",
-]  # fmt: skip
 # Listed before the pinned plugin ships them; add a name when the role lists lead the plugin pin
 # and remove it when the pin offers the tool. Empty at a release that ships every listed tool.
 PLUGIN_PENDING: set[str] = set()
@@ -120,18 +115,12 @@ def test_role_lists_match_matrix(role, fields, leader):
     [{"replicas": 1}, {"replicas": 2}, {"replicas": 2, "static": True}, SUPERLEADER],
     ids=["solo", "hive", "static-hive", "superleader"],
 )
-@pytest.mark.parametrize("mindmap", [False, True])
-def test_allow_is_union_and_config_carries_lists(fields, mindmap):
+def test_allow_is_union_and_config_carries_lists(fields):
     """The any-mcp allow is the union of both rendered lists, and the config carries both keys
-    (a role with no key would list every tool); mindmap tools join every list only when the
-    mindmap upstream is configured. The config validates against the pinned plugin."""
-    over = {"mindmap_url": "http://mm:8082", "mindmap_token": "t"} if mindmap else {}
-    entry = entries(SessionSpec(**fields), make_settings(**over))["orchestrator"]
+    (a role with no key would list every tool). The config validates against the pinned plugin."""
+    entry = entries(SessionSpec(**fields), make_settings())["orchestrator"]
     member, leader = entry["config"]["member_tools"], entry["config"]["leader_tools"]
     assert entry["allow"] == list(dict.fromkeys([*member, *leader]))
-    for listed in (member, leader):
-        assert (set(MINDMAP) <= set(listed)) is mindmap
-        assert bool(set(MINDMAP) & set(listed)) is mindmap
     OrchestratorPlugin.Config.model_validate(entry["config"])
 
 
@@ -346,7 +335,7 @@ async def test_released_plugin_offers_every_listed_tool():
     from agents_orchestrator.reconciler.init import render_init_sh
 
     assert not PLUGIN_PENDING
-    settings = make_settings(mindmap_url="http://mm:8082", mindmap_token="t")
+    settings = make_settings()
     listed: set[str] = set()
     for fields in ({"replicas": 1}, {"replicas": 2}, SUPERLEADER):
         entry = entries(SessionSpec(**fields), settings)["orchestrator"]

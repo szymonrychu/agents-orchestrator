@@ -1,5 +1,5 @@
 """S-83 step 10 (decision 926): agent-port writes answer a short `WriteAck`, the web routes keep
-the full views. Relays are checked on the taskboard/mindmap rig (no Docker), the rest over HTTP."""
+the full views. Relays are checked on the taskboard rig (no Docker), the rest over HTTP."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from test_agent_session_messaging import alone
 from test_agent_tasks import make_rig
 from test_api_agent import client_for, headers, make_settings
 from test_api_sessions import client_for as main_client
-from test_mindmap_relay import rig_for
 
 from agents_orchestrator.api.admin import ADMIN_PREFIX
 from agents_orchestrator.api.app import create_app
@@ -24,21 +23,17 @@ RELAY_CASES = [
     ("specs", "PATCH", "/agent/v1/specs/S-2", 200, {"key": "S-2", "version": 4, "status": "draft"}),
     ("specs", "POST", "/agent/v1/specs/S-2/comments", 201, {"id": 7, "status": "open"}),
     ("specs", "PUT", "/agent/v1/specs/S-2/plan", 200, {"goal": "g", "version": 5}),
-    ("mindmap", "POST", "/agent/v1/mindmap/maps", 201, {"key": "M-1", "title": "t", "version": 1}),
-    ("mindmap", "PATCH", "/agent/v1/mindmap/nodes/N-2", 200, {"key": "N-2", "status": "open"}),
 ]  # fmt: skip
 RELAY_EXPECT = {
     "PATCH /agent/v1/specs/S-2": {"id": "S-2", "version": 4, "status": "draft"},
     "POST /agent/v1/specs/S-2/comments": {"id": 7, "version": None, "status": "open"},
     "PUT /agent/v1/specs/S-2/plan": {"id": "/specs/S-2/plan", "version": 5, "status": None},
-    "POST /agent/v1/mindmap/maps": {"id": "M-1", "version": 1, "status": None},
-    "PATCH /agent/v1/mindmap/nodes/N-2": {"id": "N-2", "version": None, "status": "open"},
 }
 
 
 @pytest.mark.parametrize(("relay", "method", "path", "status", "upstream"), RELAY_CASES)
 async def test_agent_write_routes_return_ack(monkeypatch, relay, method, path, status, upstream):
-    rig = rig_for(monkeypatch) if relay == "mindmap" else make_rig(monkeypatch)
+    rig = make_rig(monkeypatch)
     rig.upstream.reply = httpx.Response(status, json=upstream)
     r = await rig.call(method, path, json={"title": "x"})
     assert r.status_code == status, r.text

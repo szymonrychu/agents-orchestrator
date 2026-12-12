@@ -379,7 +379,6 @@ async def meta(settings: Cfg) -> schemas.Meta:
             warn_days=settings.credential_warn_days,
             refuse_hours=settings.credential_refuse_hours,
         ),
-        mindmap=settings.mindmap_available,
     )
 
 

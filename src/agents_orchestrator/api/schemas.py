@@ -917,7 +917,6 @@ class Meta(BaseModel):
     permission_modes: list[MetaPermissionMode]
     usage: MetaUsage
     inactivity: MetaInactivity
-    mindmap: bool
     credential: MetaCredential
 
 

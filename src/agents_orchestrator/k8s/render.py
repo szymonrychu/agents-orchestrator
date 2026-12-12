@@ -643,7 +643,7 @@ def subagent_allowed_tools(spec: SessionSpec, settings: Settings) -> list[str]:
     key (wrapper 0.20.0)."""
     if not settings.agent_api_url or not runs_default_image(spec, settings):
         return []
-    allowed = set(orchestrator_allow(spec, mindmap=settings.mindmap_available))
+    allowed = set(orchestrator_allow(spec))
     return [ORCHESTRATOR_TOOL_PREFIX + t for t in sorted(READ_ONLY_TOOLS & allowed)]
 
 
@@ -653,7 +653,7 @@ def subagent_allowed_tool_args(spec: SessionSpec, settings: Settings) -> dict[st
     run another image or without the orchestrator plugin."""
     if not subagent_allowed_tools(spec, settings):
         return {}
-    allowed = set(orchestrator_allow(spec, mindmap=settings.mindmap_available))
+    allowed = set(orchestrator_allow(spec))
     return {ORCHESTRATOR_TOOL_PREFIX + t: args for t, args in READ_OPS.items() if t in allowed}
 
 

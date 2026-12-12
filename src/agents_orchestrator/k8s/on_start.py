@@ -22,13 +22,6 @@ SCALE_TOOL = "scale"
 # Per-pod role tool lists (S-83, decision 885, spec section 4 matrix). The any-mcp `allow` is the
 # union of the member and the leader list; the plugin lists the subset of the pod's current role
 # (read from GET /agent/v1/me). The lists are UX: every route still checks role and project scope.
-# Mindmap tools (research-mindmaps) join every list only when the orchestrator has a mindmap
-# upstream (`settings.mindmap_available`).
-MINDMAP_TOOLS = [
-    "mindmap_map", "mindmap_node", "mindmap_edge", "mindmap_direction", "mindmap_search",
-    "mindmap_traverse", "mindmap_link", "mindmap_task_nodes", "mindmap_note_put",
-    "mindmap_growth_area_update",
-]  # fmt: skip
 # M: reads of own + granted projects (P), the taskboard, specs and plans, own locks, labels and
 # volumes. init_scripts and chat_notes carry writes the gates refuse a member.
 MEMBER_TOOLS = [
@@ -63,7 +56,7 @@ SUPERLEADER_TOOLS = [
 ]  # fmt: skip
 # Tools a subagent may call although every orchestrator tool is main-agent only (user decision
 # m1223): every route behind them is a GET. A merged tool with a write op (lock, project,
-# spec_queue, chat_notes, init_scripts, mindmap_map, ...) is not read-only, so its reads go through
+# spec_queue, chat_notes, init_scripts, ...) is not read-only, so its reads go through
 # READ_OPS instead. Rendered as `claude.subagent_allowed_tools`, intersected with the pod's role
 # list at pod start (k8s/render.py). spec_pull and plan_export write files only in the working
 # copy and call GET routes only.
@@ -73,8 +66,7 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "sessions_admin_list", "chat_rooms", "chat_history", "project_chat_read", "task_list",
         "task_get", "approval_list", "spec_list", "spec_get", "spec_comments", "spec_pull",
         "plan_get", "plan_export", "proposal_get", "preset_get", "usage", "history_search",
-        "history_get", "handoffs", "volumes", "backups", "mindmap_search", "mindmap_traverse",
-        "mindmap_task_nodes",
+        "history_get", "handoffs", "volumes", "backups",
     }
 )  # fmt: skip
 # Read ops of merged tools a subagent may call (T-721): tool name to {argument: allowed values},
@@ -82,35 +74,25 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
 READ_OPS: dict[str, dict[str, list[str]]] = {
     "chat_notes": {"op": ["get"]},
     "schedule": {"action": ["list", "get", "runs", "runs_all", "run_get"]},
-    "mindmap_node": {"op": ["get", "history"]},
-    "mindmap_map": {"op": ["list", "get"]},
-    "mindmap_direction": {"op": ["list"]},
 }
 
 
-def _with_mindmap(tools: list[str], mindmap: bool) -> list[str]:
-    return [*tools, *MINDMAP_TOOLS] if mindmap else list(tools)
-
-
-def member_tools(*, mindmap: bool = False) -> list[str]:
+def member_tools() -> list[str]:
     """The tools of a member pod: MEMBER_TOOLS for every session, a superleader's included."""
-    return _with_mindmap(MEMBER_TOOLS, mindmap)
+    return list(MEMBER_TOOLS)
 
 
-def leader_tools(spec: SessionSpec, *, mindmap: bool = False) -> list[str]:
+def leader_tools(spec: SessionSpec) -> list[str]:
     """The tools of the leader pod: SUPERLEADER_TOOLS with `session_messaging`, else LEADER_TOOLS
     (a solo session is a leader), without `scale` when the session cannot scale."""
     if spec.session_messaging:
-        return _with_mindmap(SUPERLEADER_TOOLS, mindmap)
-    tools = [t for t in LEADER_TOOLS if spec.scalable or t != SCALE_TOOL]
-    return _with_mindmap(tools, mindmap)
+        return list(SUPERLEADER_TOOLS)
+    return [t for t in LEADER_TOOLS if spec.scalable or t != SCALE_TOOL]
 
 
-def orchestrator_allow(spec: SessionSpec, *, mindmap: bool = False) -> list[str]:
+def orchestrator_allow(spec: SessionSpec) -> list[str]:
     """The any-mcp allow list of the session: the union of its member and leader lists."""
-    return list(
-        dict.fromkeys([*member_tools(mindmap=mindmap), *leader_tools(spec, mindmap=mindmap)])
-    )
+    return list(dict.fromkeys([*member_tools(), *leader_tools(spec)]))
 
 
 def _orchestrator_entry(
@@ -118,7 +100,6 @@ def _orchestrator_entry(
 ) -> dict[str, Any] | None:
     if not settings.agent_api_url or not slug:
         return None
-    mindmap = settings.mindmap_available
     return {
         "name": PLUGIN_NAME,
         "source": (
@@ -126,7 +107,7 @@ def _orchestrator_entry(
             f"?ref={settings.any_mcp_plugins_ref}"
         ),
         "namespace": PLUGIN_NAME,
-        "allow": orchestrator_allow(spec, mindmap=mindmap),
+        "allow": orchestrator_allow(spec),
         "config": {
             "base_url": "${ORCH_AGENT_URL}",
             "token": "${ORCH_AGENT_TOKEN}",
@@ -137,8 +118,8 @@ def _orchestrator_entry(
             "static": spec.static,
             "hive": spec.hive,
             "auto_compact_pct": compact_pct(spec.auto_compact_pct, settings),
-            "member_tools": member_tools(mindmap=mindmap),
-            "leader_tools": leader_tools(spec, mindmap=mindmap),
+            "member_tools": member_tools(),
+            "leader_tools": leader_tools(spec),
         },
     }
 

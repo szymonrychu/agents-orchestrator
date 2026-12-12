@@ -1373,26 +1373,6 @@ def test_subagent_tool_args_render_read_ops_of_allowed_tools_only():
     assert "subagent_allowed_tool_args" not in other["claude"]
 
 
-def test_subagent_tool_args_render_mindmap_reads_only_with_mindmap():
-    """S-169: mindmap_node/map/direction read ops are rendered only when mindmap is available."""
-    prefix = "mcp__any-mcp__orchestrator_"
-    reads = {
-        prefix + "mindmap_node": {"op": ["get", "history"]},
-        prefix + "mindmap_map": {"op": ["list", "get"]},
-        prefix + "mindmap_direction": {"op": ["list"]},
-    }
-    on = make_settings(agent_api_url=AGENT_URL, mindmap_url="http://mm:8082", mindmap_token="t")
-    off = make_settings(agent_api_url=AGENT_URL)
-    args_on = config_of(render.render_session(make_session(), on, TOKENS))["claude"][
-        "subagent_allowed_tool_args"
-    ]
-    args_off = config_of(render.render_session(make_session(), off, TOKENS))["claude"][
-        "subagent_allowed_tool_args"
-    ]
-    assert reads.items() <= args_on.items()
-    assert not set(reads) & set(args_off)
-
-
 def test_chat_prompt_room_is_an_id_and_status_updates_send_the_delta():
     prompt = render.CHAT_ENVELOPE_PROMPT
     assert 'room="..." names a room' not in prompt

@@ -58,7 +58,7 @@ _ALLOWED = re.compile(
 )
 # The relayed writes answered with a `WriteAck` (decision 926): the single-object writes whose
 # upstream answer is the written object's view (taskboard SpecDetail, SpecComment, Plan,
-# StepsVersion; every mindmap write). Every other write keeps the full upstream body (fail
+# StepsVersion). Every other write keeps the full upstream body (fail
 # closed): the task writes, the spec create and document PUT, the steps push and the claimed
 # step are shaped by the plugin itself (plan ruling on 925/926), and a collection answer such as
 # the queue move must not be cut down to an ack.
