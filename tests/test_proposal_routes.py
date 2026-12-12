@@ -831,7 +831,7 @@ async def test_cross_project_proposer_notice_carries_no_stored_value(app, pool, 
         async with pool.connection() as conn:
             if outcome == "stale":
                 await conn.execute(
-                    "UPDATE presets SET spec = jsonb_set(spec, '{env,TOKEN}', '{\"value\": \"x\"}'),"
+                    "UPDATE presets SET spec = jsonb_set(spec, '{env,TOKEN}', '{\"value\": 1}'),"
                     " updated_at = now() + interval '1 second'"
                     " WHERE id = %s",
                     (preset.id,),
