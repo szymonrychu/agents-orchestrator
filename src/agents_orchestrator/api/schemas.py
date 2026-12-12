@@ -23,7 +23,14 @@ from agents_orchestrator.settings import (
     SWEEP_KEEP_NEWEST_MAX,
     SWEEP_RETENTION_DAYS_MAX,
 )
-from agents_orchestrator.spec import SessionSpec, UsageQuota, UsageState, _quantity
+from agents_orchestrator.spec import (
+    McpServer,
+    SessionSpec,
+    UsageQuota,
+    UsageState,
+    _quantity,
+    check_mcp_names,
+)
 
 
 class ResourceListOverride(BaseModel):
@@ -48,6 +55,9 @@ class ResourcesOverride(BaseModel):
     limits: ResourceListOverride = ResourceListOverride()
 
 
+MCP_SERVERS_MAX = 8
+
+
 class ScheduleOverrides(BaseModel):
     """agents-schedule's `SessionOverrides`: the overrides a schedule stores and its `ScheduleIn`
     accepts (any other key is refused there), so `SessionOverrides` without `questions`."""
@@ -62,6 +72,17 @@ class ScheduleOverrides(BaseModel):
     effort: str | None = Field(default=None, min_length=1, max_length=50)
     usage_quota: UsageQuota | None = None
     resources: ResourcesOverride | None = None
+    # S-366 D3: added to the preset's wrapper.mcp_servers by name (a preset name is replaced).
+    # Left out of a dump when null, so a schedule PUT without it suits an agents-schedule that
+    # predates the field.
+    mcp_servers: dict[str, McpServer] | None = Field(
+        default=None, max_length=MCP_SERVERS_MAX, exclude_if=lambda v: v is None
+    )
+
+    @field_validator("mcp_servers")
+    @classmethod
+    def _mcp_names(cls, v: dict[str, Any] | None) -> dict[str, Any] | None:
+        return check_mcp_names(v, "mcp_servers")
 
 
 class SessionOverrides(ScheduleOverrides):
@@ -72,6 +93,9 @@ class SessionOverrides(ScheduleOverrides):
     (an empty one inherits; a final `seven_day_soft_pct` the default hard limit has overtaken is
     dropped). `resources` sets per key only the cpu and memory entries
     it gives and keeps the rest; a request above a limit it lowers is clamped down to that limit.
+    `mcp_servers` adds entries to the preset's wrapper.mcp_servers by name (a name the preset has
+    is replaced; reserved names refused, at most 8; `${NAME}` refs resolve against the preset's
+    env; only a human sets it: an agent or service level is 403 `override_field_not_allowed`).
     `questions` sets where the session asks the user (S-181, a chat room binding sets "chat")."""
 
     questions: Literal["tasks", "chat", "links"] | None = None

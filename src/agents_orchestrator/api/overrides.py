@@ -6,7 +6,7 @@ null at a level inheriting from the level below. It never mutates its inputs.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple
 
@@ -27,9 +27,12 @@ _SECTIONS = ("requests", "limits")
 _TIGHTEN = ("usage_quota", "resources", "max_replicas")
 # the value an unset preset field runs with, where it is not None
 _UNSET_AS = {"questions": "tasks"}
+# fields whose origin shows the override's own value, not the session's whole one
+_OWN_VALUE = ("start_prompt", "start_prompt_append", "mcp_servers")
 
 # user: free; service: a calling service's manual overrides, it cannot vouch that a human wrote
 # them, so tighten-only; agent: tighten-only and no other start prompt on a privileged preset.
+# Only a user level adds MCP servers (S-366 D3, D-1596).
 Writer = Literal["user", "service", "agent"]
 
 
@@ -125,15 +128,14 @@ def _check_tighter(
 
 
 def _check_privileged(raw: dict[str, Any], fields: dict[str, Any]) -> None:
-    """An agent may not give a privileged preset another start prompt (403 `privileged_target`);
-    an empty prompt and none are the same."""
+    """An agent may not give a privileged preset another start prompt (403
+    `privileged_target`); an empty prompt and none are the same."""
     if not preset_policy.privileged(raw):
         return
     prompts = [
         f
         for f in ("start_prompt", "start_prompt_append")
-        if f in fields
-        and (fields[f] or None) != ((raw.get(f) or None) if f == "start_prompt" else None)
+        if f in fields and _changes(raw, f, fields[f])
     ]
     if prompts:
         raise ApiError(
@@ -145,14 +147,27 @@ def _check_privileged(raw: dict[str, Any], fields: dict[str, Any]) -> None:
         )
 
 
+def _check_human_only(fields: dict[str, Any]) -> None:
+    """Only a human adds MCP servers (S-366 D3, D-1596): an agent or service level may not set
+    mcp_servers at all (403 `override_field_not_allowed`); an empty one inherits."""
+    if "mcp_servers" in fields:
+        raise ApiError(
+            403,
+            "override_field_not_allowed",
+            "only a human can add MCP servers to a session: mcp_servers",
+            extra={"fields": ["mcp_servers"]},
+        )
+
+
 def _fields(raw: dict[str, Any], level: Level) -> dict[str, Any]:
     """The fields `level` sets, normalised: a usage_quota left empty (explicit {} or all-null
     keys) inherits like an absent one, empty resources sections are left out (nothing left: the
     resources inherit), and on a static preset replicas and max_replicas move together (one
-    given sets both)."""
+    given sets both). An empty mcp_servers inherits too."""
     fields = level.overrides.model_dump(mode="json", exclude_none=True)
-    if fields.get("usage_quota") == {}:
-        del fields["usage_quota"]
+    for empty in ("usage_quota", "mcp_servers"):
+        if fields.get(empty) == {}:
+            del fields[empty]
     if "resources" in fields:
         fields["resources"] = {s: v for s, v in fields["resources"].items() if v}
         if not fields["resources"]:
@@ -180,8 +195,8 @@ def merge(
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """The raw preset spec (`replicas` set) with the `levels` (lowest first: entrypoint, then
     manual) applied, and for each field that differs from the preset the `value` the session
-    runs with (for start_prompt and start_prompt_append the winning override's) and the
-    `origin` of the winning override (a field not in the map is the preset's).
+    runs with (for start_prompt, start_prompt_append and mcp_servers the winning override's own
+    value) and the `origin` of the winning override (a field not in the map is the preset's).
 
     `start_prompt` replaces (empty: none); `start_prompt_append` is joined after the resulting
     prompt with a blank line, or is the prompt alone. `usage_quota` replaces the preset's object
@@ -191,18 +206,23 @@ def merge(
     recorded in `soft_drop.limit` as (origin, soft limit), the origin `preset` for the preset's
     own. The tighten check of each non-user level and the origins map both compare against the
     preset without its overtaken soft limit.
-    `resources` sets the overridden cpu and memory entries and keeps the rest. Each non-user
-    level is checked against the preset, not the level below (`_check_tighter`, and
-    `_check_privileged` for an agent). See `_fields` for the normalisation and `_applied` for
-    replicas."""
+    `resources` sets the overridden cpu and memory entries and keeps the rest. `mcp_servers`
+    adds its entries to the preset's wrapper.mcp_servers by name (a name the preset has is
+    replaced), entries of every level kept, the higher level winning a name. Each non-user
+    level is checked against the preset, not the level below (`_check_tighter`,
+    `_check_human_only`, and `_check_privileged` for an agent). See `_fields` for the
+    normalisation and `_applied` for replicas."""
     values: dict[str, Any] = {}
     origins: dict[str, str] = {}
     ranks: dict[str, int] = {}
+    own: dict[str, Any] = {}  # each `_OWN_VALUE` field as its winning level set it
     base = drop_overtaken_soft(raw, default_quota)
     for rank, level in enumerate(levels, 1):
         fields = _fields(raw, level)
         if level.writer == "agent":
             _check_privileged(raw, fields)
+        if level.writer != "user":
+            _check_human_only(fields)
         if level.writer != "user" and any(f in fields for f in _TIGHTEN):
             _check_tighter(
                 base,
@@ -213,12 +233,15 @@ def merge(
             )
         if "resources" in fields:
             fields["resources"] = _merged_resources(values.get("resources"), fields["resources"])
+        own.update((f, fields[f]) for f in _OWN_VALUE if f in fields)
+        if "mcp_servers" in fields:
+            fields["mcp_servers"] = {**values.get("mcp_servers", {}), **fields["mcp_servers"]}
         values.update(fields)
         origins.update(dict.fromkeys(fields, level.origin))
         ranks.update(dict.fromkeys(fields, rank))
     applied = _applied(raw, values, ranks)
     out = drop_overtaken_soft(applied, default_quota)
-    ran = {f: values[f] if f.startswith("start_prompt") else out[f] for f in origins}
+    ran = {f: own[f] if f in _OWN_VALUE else out[f] for f in origins}
     changed = {
         f: {"value": ran[f], "origin": origin}
         for f, origin in origins.items()
@@ -245,21 +268,30 @@ def _quantities(resources: Mapping[str, Any] | None) -> dict[tuple[str, str], An
     }
 
 
+_CHANGES: dict[str, Callable[[dict[str, Any], Any], bool]] = {
+    "start_prompt_append": lambda raw, value: bool(value),
+    "start_prompt": lambda raw, value: (value or None) != (raw.get("start_prompt") or None),
+    "usage_quota": lambda raw, value: _set_keys(value) != _set_keys(raw.get("usage_quota")),
+    "resources": lambda raw, value: _quantities(value) != _quantities(raw.get("resources")),
+    "max_replicas": lambda raw, value: value != preset_ceiling(raw),
+    "mcp_servers": lambda raw, value: any(
+        _mcp_servers(raw).get(name) != entry for name, entry in value.items()
+    ),
+}
+
+
 def _changes(raw: dict[str, Any], field: str, value: Any) -> bool:
     """Whether the session's `field` at `value` differs from the preset's spec `raw`: null keys
-    and empty sections count as unset, quantities are compared parsed ('2' is '2000m')."""
-    if field == "start_prompt_append":
-        return bool(value)
-    if field == "start_prompt":
-        return (value or None) != (raw.get("start_prompt") or None)
-    if field == "usage_quota":
-        return _set_keys(value) != _set_keys(raw.get(field))
-    if field == "resources":
-        return _quantities(value) != _quantities(raw.get(field))
-    if field == "max_replicas":
-        return value != preset_ceiling(raw)
+    and empty sections count as unset, quantities are compared parsed ('2' is '2000m'), and
+    mcp_servers differs when an entry is new or not the preset's entry of that name."""
+    if compare := _CHANGES.get(field):
+        return compare(raw, value)
     stored = raw.get(field)
     return (_UNSET_AS.get(field) if stored is None else stored) != value
+
+
+def _mcp_servers(raw: dict[str, Any]) -> dict[str, Any]:
+    return (raw.get("wrapper") or {}).get("mcp_servers") or {}
 
 
 def _applied(raw: dict[str, Any], values: dict[str, Any], ranks: dict[str, int]) -> dict[str, Any]:
@@ -276,6 +308,9 @@ def _applied(raw: dict[str, Any], values: dict[str, Any], ranks: dict[str, int])
     }
     if "resources" in values:
         out["resources"] = _merged_resources(raw.get("resources"), values["resources"])
+    if "mcp_servers" in values:
+        servers = {**_mcp_servers(raw), **values["mcp_servers"]}
+        out["wrapper"] = {**(raw.get("wrapper") or {}), "mcp_servers": servers}
     if "replicas" in values or "max_replicas" in values:
         ceiling = values.get("max_replicas") or preset_ceiling(raw)
         replicas = values.get("replicas", raw["replicas"])

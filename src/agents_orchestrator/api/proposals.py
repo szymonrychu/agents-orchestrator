@@ -879,6 +879,12 @@ def _upstream_message(payload: Any, status: int) -> str:
     return f"the schedule upstream answered {status}"
 
 
+# agents-schedule stamps the session_overrides of a write carrying this header as user-written
+# (S-366 D3, D-1596: an owner-approved proposal counts as human). The relay never forwards an
+# inbound header, so only the review's PUT sends it.
+WRITTEN_BY_HEADER = "X-Orch-Written-By"
+
+
 async def _schedule_call(
     request: Request,
     settings: Settings,
@@ -890,7 +896,8 @@ async def _schedule_call(
     if_match: str | None = None,
 ) -> tuple[int, Any]:
     """One call to `/schedules/{id}` of the schedule upstream, as the proposer (a session, or the
-    proposal's proposer for a review): 503 `upstream_unconfigured` or `upstream_unavailable`."""
+    proposal's proposer for a review): 503 `upstream_unconfigured` or `upstream_unavailable`. A
+    call with `if_match` is a review's approved write, sent as human-written."""
     session, slug = (
         (by.id, by.slug) if isinstance(by, Session) else (by.proposer_session, by.proposer_slug)
     )
@@ -904,7 +911,9 @@ async def _schedule_call(
         str(session),
         slug,
         query="",
-        extra_headers=None if if_match is None else {"If-Match": f'"{if_match}"'},
+        extra_headers=None
+        if if_match is None
+        else {"If-Match": f'"{if_match}"', WRITTEN_BY_HEADER: "user"},
     )
     return status, json.loads(content)
 

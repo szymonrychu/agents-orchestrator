@@ -605,14 +605,17 @@ class WrapperSettings(_Strict):
     @field_validator("mcp_servers")
     @classmethod
     def _mcp_names(cls, v: dict[str, McpServer] | None):
-        for name in v or {}:
-            if name in RESERVED_MCP_SERVERS:
-                raise ValueError(f"wrapper.mcp_servers.{name}: the name is reserved")
-            if not _MCP_NAME_RE.fullmatch(name):
-                raise ValueError(
-                    f"wrapper.mcp_servers.{name!r}: name must match [A-Za-z0-9_-]{{1,64}}"
-                )
-        return v
+        return check_mcp_names(v, "wrapper.mcp_servers")
+
+
+def check_mcp_names(v: dict[str, Any] | None, at: str) -> dict[str, Any] | None:
+    """MCP server names: not reserved and `[A-Za-z0-9_-]{1,64}`; ValueError naming `at`."""
+    for name in v or {}:
+        if name in RESERVED_MCP_SERVERS:
+            raise ValueError(f"{at}.{name}: the name is reserved")
+        if not _MCP_NAME_RE.fullmatch(name):
+            raise ValueError(f"{at}.{name!r}: name must match [A-Za-z0-9_-]{{1,64}}")
+    return v
 
 
 def check_exclude(v: list[str]) -> list[str]:

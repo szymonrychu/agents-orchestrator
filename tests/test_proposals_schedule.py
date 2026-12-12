@@ -216,6 +216,20 @@ async def test_schedule_proposal_accepts_session_overrides(pool, rig):
     assert (item.path, item.after, item.security) == ("session_overrides", full, True)
 
 
+@pytest.mark.parametrize("overrides", [{}, {"mcp_servers": None}])
+def test_a_null_mcp_servers_stays_out_of_the_schedule_in_dump(overrides):
+    # an agents-schedule that predates the field refuses the key, even as null (extra=forbid)
+    body = {
+        "name": "nightly",
+        "cron": "0 3 * * *",
+        "preset_id": str(uuid.uuid4()),
+        "prompt": "go",
+        "session_overrides": overrides,
+    }
+    dump = proposals._schedule_with(body, {})
+    assert "mcp_servers" not in dump["session_overrides"]
+
+
 async def test_a_questions_override_is_not_a_schedule_override(pool, rig):
     # agents-schedule refuses any key outside its whitelist; questions is chat-binding only
     with pytest.raises(RequestValidationError) as exc:
@@ -271,6 +285,9 @@ async def test_approve_puts_the_full_object_with_if_match_and_records_applied(po
     done = await _review(pool, rig, view)
     [put] = rig.sched.puts()
     assert put.headers["if-match"] == f'"{stamp}"'
+    # an owner-approved write is a human write: its overrides may add MCP servers (S-366 D3)
+    assert put.headers["x-orch-written-by"] == "user"
+    assert all("x-orch-written-by" not in c.headers for c in rig.fake.calls if c.method == "GET")
     assert put.json() == {
         "name": "nightly",
         "cron": "0 4 * * *",

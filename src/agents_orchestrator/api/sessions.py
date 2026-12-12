@@ -626,6 +626,10 @@ OVERRIDE_NOT_TIGHTER = (
 PRIVILEGED_TARGET = (
     "privileged_target: {writer} overrides give a privileged preset another start prompt"
 )
+MCP_HUMAN_ONLY = (
+    "override_field_not_allowed: {writer} overrides add MCP servers (mcp_servers), which only a "
+    "human may"
+)
 PRESET_MIGRATION_PENDING = (
     "preset_migration_pending: the preset still carries the removed `backup` entries and the "
     "volume migration has not moved them yet"
@@ -634,6 +638,8 @@ CREATE_403: dict[str, str] = {
     "description": OVERRIDE_NOT_TIGHTER.format(writer="an agent or service writer's")
     + "; "
     + PRIVILEGED_TARGET.format(writer="an agent writer's")
+    + "; "
+    + MCP_HUMAN_ONLY.format(writer="an agent or service writer's")
 }
 CREATE_404: dict[str, str] = {"description": "not_found: no preset has that id"}
 CREATE_409: dict[str, str] = {
@@ -840,7 +846,12 @@ async def preset_spec(
     try:
         spec = await run_in_threadpool(check_spec, SessionSpec.model_validate(raw), settings)
     except ValidationError as exc:
-        raise ApiError(422, "invalid_request", f"preset '{preset.name}': {exc}") from None
+        # loc and message only: the pydantic text echoes the input (the spec and its env)
+        found = "; ".join(
+            f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}".removeprefix(": ")
+            for e in exc.errors()
+        )
+        raise ApiError(422, "invalid_request", f"preset '{preset.name}': {found}") from None
     except ApiError as exc:
         raise ApiError(422, "invalid_request", f"preset '{preset.name}': {exc.message}") from None
     return spec, origins
