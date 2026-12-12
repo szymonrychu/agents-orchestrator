@@ -302,6 +302,37 @@ async def test_a_save_cleans_only_the_backup_writes_made_before_it_started(
         assert (await volumes.get(conn, v.id)).backup_dirty is dirty
 
 
+@pytest.mark.parametrize(
+    ("mode", "backup_restore", "dirty"), [("rw", True, True), ("ro", True, False)]
+)
+async def test_a_claim_made_during_a_release_save_keeps_its_writes_for_the_next_save(
+    pool, mode, backup_restore, dirty
+):
+    """A new session mounts while the last holder's release save runs (S-301): the save ends
+    `ready` with the new claim live, a writer's mount keeps the volume dirty, and its own release
+    asks for the next save."""
+    async with pool.connection() as conn:
+        v = await _create(conn)
+        await volumes.set_state(conn, v.id, "ready")
+        first, second = uuid.uuid4(), uuid.uuid4()
+        await _claim_as(conn, v.id, first)
+        async with conn.transaction():
+            released = await volumes.release_claims(conn, first, actor_kind="system", actor="t")
+            await volumes.request_release_saves(conn, released, session_slug="first")
+        assert (await volumes.get(conn, v.id)).state == "saving"
+        got = await _claim_as(conn, v.id, second, mode=mode, backup_restore=backup_restore)
+        assert (got.decision, got.claim.session_id) == ("proceed", second)
+        await volumes.finish_save(conn, v.id, kind="saved", version=uuid.uuid4())
+        after = await volumes.get(conn, v.id)
+        assert (after.state, after.backup_dirty) == ("ready", dirty)
+        assert [c.session_id for c in await volumes.unreleased_claims(conn, v.id)] == [second]
+        async with conn.transaction():
+            released = await volumes.release_claims(conn, second, actor_kind="system", actor="t")
+            await volumes.request_release_saves(conn, released, session_slug="second")
+        assert (await volumes.get(conn, v.id)).state == "saving"
+        assert (await _kinds(conn, v.id)).count("save_started") == 2
+
+
 @pytest.mark.parametrize(("pending_kind", "dirty"), [("saved", False), ("save_failed", True)])
 async def test_the_pending_save_after_a_writer_released_mid_save_decides_the_dirty_flag(
     pool, pending_kind, dirty

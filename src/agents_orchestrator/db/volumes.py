@@ -603,8 +603,11 @@ async def claim(
 ) -> ClaimDecision:
     """The HARD RULE guard (spec 8.3): claim the volume for a session and decide whether it is
     restored first. Under the volume row lock: `deleting` and an exhausted owner failure refuse,
-    any state but `ready` and `failed` (provisioning, resizing, restoring, saving) waits (no
-    claim); else the claim is inserted, and a wanted restore (`backup_restore`, a new or
+    provisioning, resizing and restoring wait (no claim); else the claim is inserted. `saving`
+    proceeds without a restore (S-301): a save only reads the tree, live saves under running
+    claimants already exist, and a writer mounting during the save marks the volume dirty after
+    `save_started`, so `finish_save` keeps it dirty and its writes are saved again later.
+    A wanted restore (`backup_restore`, a new or
     re-opened claim, a `current_version` that differs from `content_version`, volume `ready`)
     starts only when no other session holds an unreleased claim (sessions in deleting count
     until released);
@@ -618,7 +621,7 @@ async def claim(
         vol = await _lock(conn, volume_id)
         if vol.state == "deleting" or vol.owner_exhausted:
             return ClaimDecision("refuse", vol, None)
-        if vol.state not in ("ready", "failed") or (
+        if vol.state not in ("ready", "failed", "saving") or (
             vol.state == "failed" and vol.state_reason in UNMOUNTABLE_REASONS
         ):
             return ClaimDecision("wait", vol, None)

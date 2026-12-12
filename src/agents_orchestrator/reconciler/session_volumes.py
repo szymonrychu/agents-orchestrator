@@ -3,9 +3,10 @@
 Before any pod of a session starts, `claim_step` claims every attached volume through
 `db.volumes.claim_all` (the HARD RULE guard) and returns a gate. The StatefulSet and the init
 Job wait while the gate holds: a volume not settled for a first mount (provisioning, resizing,
-restoring, saving), a restore this claim started, or a deleting, missing or owner-exhausted volume
-(degraded). A session that already holds a claim is never held back again except by a restore,
-so a resize or an on-demand save never scales running pods away. `release` runs in the discard,
+restoring), a restore this claim started, or a deleting, missing or owner-exhausted volume
+(degraded). A volume in `saving` does not hold a new session: the claim proceeds (S-301). A
+session that already holds a claim is never held back again except by a restore, so a resize
+never scales running pods away. `release` runs in the discard,
 after every pod of the session is gone, and asks for the last-release save.
 """
 
@@ -91,7 +92,7 @@ async def claim_step(
             waiting.append(vol.name)
             restored.append(vol.name)
         elif vol.id in mine:
-            continue  # running claimant: a resize, a live save or a refused delete
+            continue  # running claimant: a resize or a refused delete (a save proceeds)
         elif d.decision == "refuse" and vol.state == "deleting":
             refused.append(f"volume {vol.name} is being deleted")
         elif d.decision == "refuse":
