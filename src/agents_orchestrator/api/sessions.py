@@ -840,7 +840,12 @@ async def preset_spec(
     try:
         spec = await run_in_threadpool(check_spec, SessionSpec.model_validate(raw), settings)
     except ValidationError as exc:
-        raise ApiError(422, "invalid_request", f"preset '{preset.name}': {exc}") from None
+        # loc and message only: the pydantic text echoes the input (the spec and its env)
+        found = "; ".join(
+            f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}".removeprefix(": ")
+            for e in exc.errors()
+        )
+        raise ApiError(422, "invalid_request", f"preset '{preset.name}': {found}") from None
     except ApiError as exc:
         raise ApiError(422, "invalid_request", f"preset '{preset.name}': {exc.message}") from None
     return spec, origins
