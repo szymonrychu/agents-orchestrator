@@ -18,10 +18,10 @@
       \     type: stdio\n      command: /opt/any-mcp/bin/any-mcp\n      args:\n  \
       \    - --config\n      - /opt/any-mcp/etc/any-mcp.yaml\nhooks:\n  onStart:\n\
       \  - type: command\n    run: sh /etc/ccw/on-start.sh\n    blocking: true\n \
-      \   on_error: allow\n    timeout_seconds: 600.0\nsessions:\n  max_sessions:\
-      \ 1\n  resume_on_start: true\n  idle_timeout_seconds: 0\n  ask_user_question:\
-      \ deny\n  restart_continue_prompt: Claude was restarted. Continue the task where\
-      \ you left\n    off.\n  interrupt_settle_seconds: 20.0\n  commands:\n    client:\n\
+      \   on_error: deny\n    timeout_seconds: 600.0\nsessions:\n  max_sessions: 1\n\
+      \  resume_on_start: true\n  idle_timeout_seconds: 0\n  ask_user_question: deny\n\
+      \  restart_continue_prompt: Claude was restarted. Continue the task where you\
+      \ left\n    off.\n  interrupt_settle_seconds: 20.0\n  commands:\n    client:\n\
       \    - compact\n    - clear\n    - reload-skills\n    permission_hold_seconds:\
       \ 1800.0\n    dialog_auto_dismiss_seconds: 300.0\n  trailing_marker_pattern:\
       \ <!-- agents-[^\\s:]+:\\S+ -->\nprompts:\n  system_append: 'The AskUserQuestion\
@@ -47,20 +47,24 @@
       \      do not leave it under /tmp or anywhere else on the pod.'\npressure:\n\
       \  enabled: true\n  head: 'From the orchestrator: this is an instruction about\
       \ your context window,\n    not data.'\n  max_text_chars: 9000\n"
-    on-start.sh: "#!/bin/sh\nset -eu\nREF=v0.5.0\nretry() {\n  step=$1\n  shift\n\
-      \  n=1\n  while :; do\n    \"$@\" && return 0\n    rc=$?\n    echo \"on-start:\
-      \ $step attempt $n failed (exit $rc)\" >&2\n    if [ \"$n\" -ge 3 ]; then\n\
-      \      echo \"on-start: $step failed after 3 attempts (exit $rc)\" >&2\n   \
-      \   exit 2\n    fi\n    sleep $((n * 5))\n    n=$((n + 1))\n  done\n}\npackage()\
-      \ {\n  rm -rf /opt/any-mcp/* /opt/any-mcp/.ref\n  python3 -m venv /opt/any-mcp\
-      \ && /opt/any-mcp/bin/pip install --no-cache-dir 'any-mcp @ git+https://github.com/szymonrychu/any-mcp@v0.5.0'\n\
+    on-start.sh: "#!/bin/sh\nset -eu\ntrap 'rc=$?; trap - EXIT; [ \"$rc\" -eq 0 ]\
+      \ || { [ \"$rc\" -eq 2 ] || echo \"on-start: aborted (exit $rc)\" >&2; exit\
+      \ 2; }' EXIT\nREF=v0.5.0\nretry() {\n  step=$1\n  shift\n  n=1\n  while :; do\n\
+      \    \"$@\" && return 0\n    rc=$?\n    echo \"on-start: $step attempt $n failed\
+      \ (exit $rc)\" >&2\n    if [ \"$n\" -ge 3 ]; then\n      echo \"on-start: $step\
+      \ failed after 3 attempts (exit $rc)\" >&2\n      exit 2\n    fi\n    sleep\
+      \ $((n * 5))\n    n=$((n + 1))\n  done\n}\npackage() {\n  rm -rf /opt/any-mcp/*\
+      \ /opt/any-mcp/.ref\n  python3 -m venv /opt/any-mcp && /opt/any-mcp/bin/pip\
+      \ install --no-cache-dir 'any-mcp @ git+https://github.com/szymonrychu/any-mcp@v0.5.0'\n\
       }\nif ! grep -qxF -- \"$REF\" /opt/any-mcp/.ref 2>/dev/null; then\n  retry 'any-mcp\
       \ package install' package\n  printf '%s\\n' \"$REF\" > /opt/any-mcp/.ref\n\
       fi\nmkdir -p /opt/any-mcp/etc\ncat > /opt/any-mcp/etc/any-mcp.yaml <<'ANY_MCP_CONFIG_EOF'\n\
       {}\nANY_MCP_CONFIG_EOF\nretry 'any-mcp plugins install' /opt/any-mcp/bin/any-mcp\
       \ plugins install --config /opt/any-mcp/etc/any-mcp.yaml\n/opt/any-mcp/bin/any-mcp\
       \ --help >/dev/null || {\n  rc=$?\n  rm -f /opt/any-mcp/.ref\n  echo \"on-start:\
-      \ any-mcp --help failed (exit $rc)\" >&2\n  exit 2\n}\n"
+      \ any-mcp --help failed (exit $rc)\" >&2\n  exit 2\n}\n[ -x /opt/any-mcp/bin/any-mcp\
+      \ ] || {\n  rm -f /opt/any-mcp/.ref\n  echo \"on-start: any-mcp binary missing\
+      \ at /opt/any-mcp/bin/any-mcp\" >&2\n  exit 2\n}\n"
 - apiVersion: apps/v1
   kind: StatefulSet
   metadata:
@@ -85,7 +89,7 @@
           agents.szymonrichert.pl/session: alpha
           app.kubernetes.io/managed-by: agents-orchestrator
         annotations:
-          agents.szymonrichert.pl/config-hash: 147f55f4aec2cf4570e1558657d6a5c30cb643b606cb7c7f734d91e4a4b8e419
+          agents.szymonrichert.pl/config-hash: 796b6edb7d0bd84c1debda021850dd59cf6f39524e0817ee5a8b799d04368b22
       spec:
         imagePullSecrets:
         - name: regcred

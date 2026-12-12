@@ -712,7 +712,7 @@ def _ccw_config(session: Session, settings: Settings) -> dict[str, Any]:  # noqa
                     "type": "command",
                     "run": "sh /etc/ccw/on-start.sh",
                     "blocking": True,
-                    "on_error": "allow",
+                    "on_error": "deny",
                     "timeout_seconds": settings.on_start_timeout_seconds,
                 }
             ]
