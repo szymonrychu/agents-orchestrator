@@ -184,15 +184,18 @@ def _any_mcp_failure(pod: Obj) -> dict[str, Any] | None:
     """The start failure of a pod whose `ccw` container keeps exiting 1 before it is ready.
 
     An onStart deny makes the wrapper exit 1 and the container restart; the kubelet's restart
-    count is the only counter. None below `ON_START_RESTARTS` or for any other exit code (OOM
-    kill 137, liveness kill).
+    count is the only counter. None below `ON_START_RESTARTS`, for any other exit code (OOM
+    kill 137, liveness kill), or while ccw is running now: restartCount and lastState are pod
+    history, so only a current `waiting`/`terminated` state is a start failure.
     """
     for status in (pod.get("status") or {}).get("containerStatuses") or []:
         if status.get("name") != "ccw":
             continue
         restarts = int(status.get("restartCount") or 0)
         terminated = (status.get("lastState") or {}).get("terminated") or {}
-        if restarts < ON_START_RESTARTS or terminated.get("exitCode") != 1:
+        state = status.get("state") or {}
+        crashed_now = "running" not in state and ("waiting" in state or "terminated" in state)
+        if restarts < ON_START_RESTARTS or terminated.get("exitCode") != 1 or not crashed_now:
             return None
         return {
             "step": ANY_MCP_STEP,

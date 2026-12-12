@@ -385,6 +385,20 @@ async def test_observe_marks_any_mcp_failure_once(env):
     assert "after 2 restarts" in failure["message"]  # not rewritten
 
 
+async def test_observe_ignores_past_exits_while_ccw_running(env):
+    c = await env.session("alpha", replicas=1)
+    await env.rec.reconcile_once()
+    env.kube.set_pod("agent-alpha-0", ready=False, phase="Running")
+    env.kube.controller_paused = True
+    _crashloop(env, "agent-alpha-0", 2)
+    pod = env.kube.objects[("Pod", env.kube.namespace, "agent-alpha-0")]
+    pod["status"]["containerStatuses"][0]["state"] = {
+        "running": {"startedAt": "2026-12-01T00:00:00Z"}
+    }
+    await env.rec.reconcile_once()
+    assert (await env.agents(c.id))[0].start_failure is None
+
+
 async def test_observe_ignores_other_exit_codes(env):
     c = await _crashing_agent(env, 5, exit_code=137)
     assert (await env.agents(c.id))[0].start_failure is None
