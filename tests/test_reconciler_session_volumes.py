@@ -224,6 +224,25 @@ async def test_running_session_keeps_its_pods_while_its_volume_resizes(pool, kub
     assert _pods(kube, "alpha") == ["agent-alpha-0"]
 
 
+@pytest.mark.parametrize("backup_restore", [True, False])
+async def test_new_session_starts_its_pods_while_its_volume_saves(
+    pool, kube, rec, vrec, backup_restore
+):
+    """A release save of the previous holder does not hold a new session at zero pods (S-301)."""
+    vol = await _volume(pool, kube, vrec)
+    await _version(pool, vol)
+    async with pool.connection() as conn:
+        await volumes.request_save(conn, vol.id, trigger="user", session_slug=None, actor="alice")
+    s = await _session(pool, "alpha", vol, backup_restore=backup_restore, init_scripts=["echo hi"])
+    await rec.reconcile_once()
+    assert "agent-alpha-0" in _pods(kube, "alpha")
+    assert await _claimants(pool, vol.id) == {s.id}
+    async with pool.connection() as conn:
+        got = await sessions.get(conn, s.id)
+        assert (await volumes.get(conn, vol.id)).state == "saving"
+    assert "waiting for volume" not in (got.status.get("message") or "")
+
+
 async def test_two_sessions_starting_at_once_restore_the_volume_once(pool, kube, dsn, vrec):
     vol = await _volume(pool, kube, vrec)
     await _version(pool, vol)
