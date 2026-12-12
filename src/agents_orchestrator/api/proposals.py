@@ -723,7 +723,8 @@ async def withdraw(
             )
         except repo.NotInState:
             raise _not_open() from None
-    return await get_view(conn, settings, proposal_id, proposer=caller.id)
+    scope = None if caller.spec.session_messaging else caller.projects
+    return await get_view(conn, settings, proposal_id, proposer=caller.id, scope=scope)
 
 
 async def _stale(conn, proposal: repo.Proposal) -> bool:  # noqa: PLR0911
