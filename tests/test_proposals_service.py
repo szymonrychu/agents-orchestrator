@@ -312,6 +312,22 @@ async def test_a_non_superleader_create_outside_its_projects_withholds_before(
     assert len(await _rows(pool, "SELECT id FROM change_proposals")) == 1
 
 
+async def test_a_non_superleader_withdraw_outside_its_projects_withholds_before(
+    pool, kube, settings, preset
+):
+    """S-302: the withdraw view answers the proposer without stored values too."""
+    await move_preset(pool, preset.id)
+    sess = await alone(pool, "prop-lead")
+    async with pool.connection() as conn:
+        lead = await sessions_repo.get(conn, sess.id)
+    assert lead is not None
+    view, _, _ = await _create(pool, kube, settings, lead, superleader=False, patch={"replicas": 2})
+    done = await _withdraw(pool, kube, settings, lead, view.id)
+    assert done.status == "withdrawn"
+    assert done.values_withheld is True
+    assert [i.before for i in done.revisions[-1].items] == [None]
+
+
 async def test_proposal_secrets_field_refused(canary):
     """Values are gone from proposals: `secrets` is an unknown field of the body (422 at the
     route), on create and on revise."""
