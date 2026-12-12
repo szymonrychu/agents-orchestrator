@@ -603,13 +603,15 @@ async def claim(
 ) -> ClaimDecision:
     """The HARD RULE guard (spec 8.3): claim the volume for a session and decide whether it is
     restored first. Under the volume row lock: `deleting` and an exhausted owner failure refuse,
-    any state but `ready` and `failed` (provisioning, resizing, restoring, saving) waits (no
-    claim); else the claim is inserted, and a wanted restore (`backup_restore`, a new or
-    re-opened claim, a `current_version` that differs from `content_version`, volume `ready`)
-    starts only when no other session holds an unreleased claim (sessions in deleting count
-    until released);
-    otherwise `restore_skipped_mounted` is recorded and the session proceeds. `current_version`
-    is `backups.current(volume-<name>)`: a value, or a reader run under the row lock (a save
+    provisioning, resizing and restoring wait (no claim); else the claim is inserted. `saving`
+    proceeds without a restore (S-301): a save only reads the tree, live saves under running
+    claimants already exist, and a writer mounting during the save marks the volume dirty after
+    `save_started`, so `finish_save` keeps it dirty and its writes are saved again later.
+    A wanted restore (`backup_restore`, a new or re-opened claim, a `current_version` that
+    differs from `content_version`, volume `ready`) starts only when no other session holds an
+    unreleased claim (sessions in deleting count until released); otherwise
+    `restore_skipped_mounted` is recorded and the session proceeds. `current_version` is
+    `backups.current(volume-<name>)`: a value, or a reader run under the row lock (a save
     finishing before the lock cannot make an older version restore over newer content).
 
     Locks one volume row: a caller claiming more than one volume must use `claim_all` (ascending
@@ -618,7 +620,7 @@ async def claim(
         vol = await _lock(conn, volume_id)
         if vol.state == "deleting" or vol.owner_exhausted:
             return ClaimDecision("refuse", vol, None)
-        if vol.state not in ("ready", "failed") or (
+        if vol.state not in ("ready", "failed", "saving") or (
             vol.state == "failed" and vol.state_reason in UNMOUNTABLE_REASONS
         ):
             return ClaimDecision("wait", vol, None)
@@ -951,6 +953,9 @@ async def _begin_save(
     actor: str,
     actor_kind: str,
 ) -> Volume:
+    """Move the volume to `saving` and record the save start. `live` is fixed here: since S-301 a
+    new claimant may mount during a release save, so a save recorded with live false can still
+    have run under a mounted writer; `live` reflects claims at save start only."""
     volume_id = vol.id
     live = bool(await unreleased_claims(conn, volume_id))
     await conn.execute(

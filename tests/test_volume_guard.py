@@ -146,7 +146,6 @@ async def test_restore_condition(pool, content, current, backup_restore, decisio
     ("state", "decision"),
     [
         ("restoring", "wait"),
-        ("saving", "wait"),
         ("provisioning", "wait"),
         ("resizing", "wait"),
         ("deleting", "refuse"),
@@ -158,6 +157,21 @@ async def test_busy_or_deleting_volume_inserts_no_claim(pool, state, decision):
         got = await _claim(conn, v.id, uuid.uuid4())
         assert (got.decision, got.claim) == (decision, None)
         assert await volumes.unreleased_claims(conn, v.id) == []
+
+
+@pytest.mark.parametrize("backup_restore", [True, False])
+async def test_saving_volume_lets_a_new_claimant_proceed_without_a_restore(pool, backup_restore):
+    """A save only reads the volume: a new session mounts at once (S-301), and no restore may
+    start under the running save even when a newer version exists."""
+    v = await _volume(pool, state="saving")
+    me = uuid.uuid4()
+    async with pool.connection() as conn:
+        got = await _claim(conn, v.id, me, current=NEWER, backup_restore=backup_restore)
+        assert (got.decision, got.volume.state) == ("proceed", "saving")
+        assert [c.session_id for c in await volumes.unreleased_claims(conn, v.id)] == [me]
+    kinds = await _kinds(pool, v.id)
+    assert kinds[-1] == "mounted"
+    assert "restore_started" not in kinds
 
 
 async def test_claim_all_locks_in_id_order_so_it_does_not_deadlock_with_release(pool):
