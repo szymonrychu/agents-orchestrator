@@ -2,9 +2,10 @@
 
 One call to an upstream carries only the service bearer, `X-Orch-Session` and `X-Orch-Slug` of the
 caller, for a body `Content-Type: application/json`, and the headers the orchestrator itself sets
-(`extra_headers`: the caller's `X-Orch-Projects` scope, a proposal's `If-Match`); never an inbound
-header and never the agent token, so an agent cannot forge its project scope. The upstream status
-and body come back unchanged. A connection error, a timeout or a non-JSON answer is a 503 with the
+(`extra_headers`: the caller's `X-Orch-Projects` scope, a proposal's `If-Match`, the writer in
+`X-Orch-Written-By`); never an inbound header and never the agent token, so an agent cannot forge
+its project scope. The upstream status and body come back unchanged. A connection error, a
+timeout or a non-JSON answer is a 503 with the
 caller's `unavailable` code. Log lines carry the label, method, path and status only, never a token
 or a body.
 """
