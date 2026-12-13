@@ -154,5 +154,5 @@ async def test_default_branches_on_trigger(trigger, wording, absent):
     if trigger != "approved":
         assert "orchestrator_spec_update status approved" in text
     if trigger != "created":
-        assert "claim the gate task if it is not yet claimed" in text
+        assert "if either has another live assignee, stop and self-close without claiming" in text
         assert "T-9" in text
