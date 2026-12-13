@@ -11,7 +11,8 @@ the Stop once
 with a numbered reason so the agent resends only the corrected ones. Every later Stop of the
 turn is allowed. When the retry did not repair a `<chat-send>` failure of the leader and nothing
 was delivered to the target room, one `notice` row queues the fixed apology the user sees
-(`chat_protocol_failed`; a member posts none). The endpoint never fails on a body it cannot use:
+(`chat_protocol_failed`; a member posts none); the relay drops it when a later send reaches the
+room within its grace. The endpoint never fails on a body it cannot use:
 the hook answers allow on any error (`on_error: allow`).
 """
 

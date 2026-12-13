@@ -133,12 +133,43 @@ async def test_order_and_accepted_with_relay_accounting(pool, dsn):
         assert (await cur.fetchone())[0] is not None
 
 
-async def test_notice_posts_fixed_text(pool, dsn):
+async def _age_notices(pool):
+    async with pool.connection() as conn:
+        await conn.execute(
+            "UPDATE envelope_outbox SET created_at = now() - interval '1 minute'"
+            " WHERE kind = 'notice'"
+        )
+
+
+async def test_notice_posts_fixed_text_after_the_grace(pool, dsn):
     s, a = await _seed(pool)
     await _insert(pool, _row(s, a, 1, kind="notice", body=None, room="!r:x"))
     up = Upstream()
-    await _worker(pool, dsn, up).drain()
+    w = _worker(pool, dsn, up)
+    assert not await w.drain()
+    assert up.calls == []
+    await _age_notices(pool)
+    await w.drain()
     assert up.bodies() == [{"text": NOTICE, "room": "!r:x"}]
+
+
+async def test_notice_is_dropped_when_a_later_send_reaches_the_room(pool, dsn):
+    s, a = await _seed(pool)
+    await _insert(
+        pool,
+        _row(s, a, 1, kind="notice", body=None, room="!r:x"),
+        _row(s, a, 2, room="!r:x", body="retry"),
+    )
+    up = Upstream()
+    w = _worker(pool, dsn, up)
+    await w.drain()
+    await _age_notices(pool)
+    await w.drain()
+    assert up.bodies() == [{"text": "retry", "room": "!r:x"}]
+    assert await _rows(pool) == [
+        (1, "failed", "superseded", None, 1),
+        (2, "accepted", None, "send-1", 1),
+    ]
 
 
 async def test_4xx_is_refused_with_code_and_the_next_row_goes_on(pool, dsn):
