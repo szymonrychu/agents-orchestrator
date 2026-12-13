@@ -1066,3 +1066,6 @@ in the namespace, so an attached vault value is exposed to it. Decision: attach 
 
 - 2026-12-12 `_any_mcp_failure` also requires the ccw container's current `state` to be `waiting` or `terminated` (no `running`): restartCount and lastState are history for the pod's life, so a long-lived pod with two old exit-1s that goes not-ready later was wrongly marked bootstrap_failed.
 - 2026-12-13 mcp_servers session view lists every merged entry that differs from the preset (null keys dropped on both sides), origin the highest level contributing one; before, only the top level's own entries showed, so lower-level entries vanished and a restating top level hid the field (S-366 review).
+
+## 2026-12-13 chat_protocol_failed notice grace (T-1573, personal S-383)
+- The relay holds a `notice` row `NOTICE_GRACE_SECONDS` (10 s, skipped by `claim_next`) and marks it `failed` `superseded` when a later `send` of the session into the same room is queued, sending or accepted. Why: the second Stop often runs before the repaired retry `<chat-send>` is in its payload (and the retry row is ingested with no turn_id 0.1 s later), so the Stop could not see it; the owner DM got the apology 0.3 s before the real reply 7 times (2026-12-09 to 12).

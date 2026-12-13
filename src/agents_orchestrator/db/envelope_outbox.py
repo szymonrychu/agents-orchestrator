@@ -99,9 +99,12 @@ async def insert_rows(conn: psycopg.AsyncConnection, rows: Sequence[Row]) -> lis
     return inserted
 
 
-async def claim_next(conn: psycopg.AsyncConnection, session_id: uuid.UUID) -> dict[str, Any] | None:
+async def claim_next(
+    conn: psycopg.AsyncConnection, session_id: uuid.UUID, notice_grace_s: float = 0.0
+) -> dict[str, Any] | None:
     """Move the oldest queued row of the session to `sending`, unless one is already sending
-    (one row at a time keeps the message order). Returns the claimed row.
+    (one row at a time keeps the message order). Returns the claimed row. A `notice` row younger
+    than `notice_grace_s` is skipped, so a retried send queued just after it goes first.
 
     Assumes a single relay worker claims per session: the READ COMMITTED NOT EXISTS check is
     not race-free across concurrent claimers."""
@@ -110,13 +113,26 @@ async def claim_next(conn: psycopg.AsyncConnection, session_id: uuid.UUID) -> di
             "UPDATE envelope_outbox SET status = 'sending', attempts = attempts + 1,"
             " updated_at = now() WHERE id = ("
             " SELECT id FROM envelope_outbox WHERE session_id = %s AND status = 'queued'"
+            " AND NOT (kind = 'notice' AND created_at > now() - make_interval(secs => %s))"
             " AND NOT EXISTS (SELECT 1 FROM envelope_outbox WHERE session_id = %s"
             " AND status = 'sending')"
             " ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)"
             " AND status = 'queued' RETURNING " + _COLUMNS,
-            (session_id, session_id),
+            (session_id, notice_grace_s, session_id),
         )
         return await cur.fetchone()
+
+
+async def superseded(conn: psycopg.AsyncConnection, notice: dict[str, Any]) -> bool:
+    """A later chat send of the notice's session into the same room is queued or delivered:
+    the retry repaired the failure, so the apology is not posted."""
+    cur = await conn.execute(
+        "SELECT 1 FROM envelope_outbox WHERE session_id = %s AND id > %s AND kind = 'send'"
+        " AND room IS NOT DISTINCT FROM %s AND status IN ('queued', 'sending', 'accepted')"
+        " LIMIT 1",
+        (notice["session_id"], notice["id"], notice["room"]),
+    )
+    return await cur.fetchone() is not None
 
 
 async def mark(

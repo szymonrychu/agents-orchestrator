@@ -20,6 +20,10 @@ settled by the answer:
   (the session waits, so the order holds), `failed` `upstream_unavailable` after 5 attempts;
 - any other 4xx or a refusal of the relay (`files_not_relayable`, ...): `refused` with the code.
 
+A `notice` row (the `chat_protocol_failed` apology) waits `NOTICE_GRACE_SECONDS` and is dropped
+(`failed` `superseded`) when a later send of the session into the same room is queued or
+delivered: the Stop can run before the repaired retry is ingested.
+
 Delivery is at most once: on start, `sending` rows older than 60 s become `failed`
 `unknown_outcome`, and an unexpected error after the claim does the same. A refusal (or a stale
 `unknown_outcome`) of a row whose turn is already over (its Stop was allowed) is told to the
@@ -66,6 +70,8 @@ log = logging.getLogger(__name__)
 
 # the connector's NOTICE (agents-matrix-connector tracker.py): the user sees one apology
 NOTICE = "Sorry, the agent could not answer that message."
+# a notice waits this long so a retried send ingested just after the Stop can supersede it
+NOTICE_GRACE_SECONDS = 10.0
 MAX_ATTEMPTS = 5
 POLL_SECONDS = 5.0
 MAX_ERROR_CHARS = 500
@@ -129,8 +135,10 @@ class EnvelopeRelay:
         *,
         poll_seconds: float = POLL_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        notice_grace_seconds: float = NOTICE_GRACE_SECONDS,
     ) -> None:
         self.pool = pool
+        self.notice_grace_seconds = notice_grace_seconds
         self.settings = settings
         self._http = http
         self.poll_seconds = poll_seconds
@@ -208,7 +216,7 @@ class EnvelopeRelay:
     async def step(self, session_id: uuid.UUID) -> bool:
         """Claim and settle the session's oldest queued row; False when there is none."""
         async with self.pool.connection() as conn:
-            row = await outbox.claim_next(conn, session_id)
+            row = await outbox.claim_next(conn, session_id, self.notice_grace_seconds)
         if row is None:
             return False
         try:
@@ -229,6 +237,9 @@ class EnvelopeRelay:
             if agent_id is None and own is not None:
                 leader = await leadership.current_leader(conn, own.id)
                 agent_id = leader.agent_id if leader else None
+            if row["kind"] == "notice" and await outbox.superseded(conn, row):
+                await outbox.mark(conn, rid, "sending", "failed", error_code="superseded")
+                return
         if row["kind"] in HIVE_KINDS:
             await self._settle_hive(row, own)
             return
