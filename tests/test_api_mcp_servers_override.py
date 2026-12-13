@@ -71,7 +71,7 @@ def test_levels_merge_by_name_higher_wins_and_origin_holds_its_own_entries():
         "rag": RAG,
         "extra": RAG,
     }
-    assert changed == {"mcp_servers": {"value": high, "origin": "manual"}}
+    assert changed == {"mcp_servers": {"value": {**low, **high}, "origin": "manual"}}
 
 
 @pytest.mark.parametrize("overrides", [{}, {"mcp_servers": None}, {"mcp_servers": {}}])
@@ -126,3 +126,26 @@ async def test_the_check_route_refuses_agent_written_servers(app, written_by, st
         assert_error(r, 403, "override_field_not_allowed")
     else:
         assert r.status_code == 204, r.text
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "shown", "origin"),
+    [
+        # a lower level's entry stays visible when the top level adds another
+        ({"rag": RAG}, {"extra": RAG}, {"rag": RAG, "extra": RAG}, "manual"),
+        # the top level only restates the preset: the lower level's entry is still listed
+        ({"rag": RAG}, {"kept": HTTP}, {"rag": RAG}, "entrypoint:cron:s-1"),
+        # a restatement with explicit null keys is not a change
+        ({"kept": {**HTTP, "headers": None}}, {"swapped": OLD}, None, None),
+    ],
+)
+def test_the_view_lists_every_entry_differing_from_the_preset(low, high, shown, origin):
+    levels = [
+        overrides_api.Level(o, schemas.SessionOverrides.model_validate({"mcp_servers": ov}), "user")
+        for o, ov in (("entrypoint:cron:s-1", low), ("manual", high))
+    ]
+    preset_spec = {"replicas": 1, **PRESET}
+    preset_spec["wrapper"] = {"mcp_servers": {"kept": {**HTTP, "env": None}, "swapped": OLD}}
+    _, changed = overrides_api.merge(preset_spec, levels, default_quota=100, default_resources={})
+    expected = {} if shown is None else {"mcp_servers": {"value": shown, "origin": origin}}
+    assert changed == expected

@@ -28,7 +28,7 @@ _TIGHTEN = ("usage_quota", "resources", "max_replicas")
 # the value an unset preset field runs with, where it is not None
 _UNSET_AS = {"questions": "tasks"}
 # fields whose origin shows the override's own value, not the session's whole one
-_OWN_VALUE = ("start_prompt", "start_prompt_append", "mcp_servers")
+_OWN_VALUE = ("start_prompt", "start_prompt_append")
 
 # user: free; service: a calling service's manual overrides, it cannot vouch that a human wrote
 # them, so tighten-only; agent: tighten-only and no other start prompt on a privileged preset.
@@ -196,7 +196,9 @@ def merge(
     """The raw preset spec (`replicas` set) with the `levels` (lowest first: entrypoint, then
     manual) applied, and for each field that differs from the preset the `value` the session
     runs with (for start_prompt, start_prompt_append and mcp_servers the winning override's own
-    value) and the `origin` of the winning override (a field not in the map is the preset's).
+    value; for mcp_servers every merged entry that differs from the preset's, null keys ignored,
+    its origin the highest level contributing one) and the `origin` of the winning override (a
+    field not in the map is the preset's).
 
     `start_prompt` replaces (empty: none); `start_prompt_append` is joined after the resulting
     prompt with a blank line, or is the prompt alone. `usage_quota` replaces the preset's object
@@ -215,6 +217,7 @@ def merge(
     values: dict[str, Any] = {}
     origins: dict[str, str] = {}
     ranks: dict[str, int] = {}
+    mcp_by_name: dict[str, tuple[int, str]] = {}  # mcp_servers name -> (rank, origin) that set it
     own: dict[str, Any] = {}  # each `_OWN_VALUE` field as its winning level set it
     base = drop_overtaken_soft(raw, default_quota)
     for rank, level in enumerate(levels, 1):
@@ -235,13 +238,24 @@ def merge(
             fields["resources"] = _merged_resources(values.get("resources"), fields["resources"])
         own.update((f, fields[f]) for f in _OWN_VALUE if f in fields)
         if "mcp_servers" in fields:
+            mcp_by_name.update(dict.fromkeys(fields["mcp_servers"], (rank, level.origin)))
             fields["mcp_servers"] = {**values.get("mcp_servers", {}), **fields["mcp_servers"]}
         values.update(fields)
         origins.update(dict.fromkeys(fields, level.origin))
         ranks.update(dict.fromkeys(fields, rank))
     applied = _applied(raw, values, ranks)
     out = drop_overtaken_soft(applied, default_quota)
-    ran = {f: own[f] if f in _OWN_VALUE else out[f] for f in origins}
+    ran = {f: own[f] if f in _OWN_VALUE else out[f] for f in origins if f != "mcp_servers"}
+    if "mcp_servers" in values:
+        shown = {
+            n: e
+            for n, e in values["mcp_servers"].items()
+            if _set_deep(e) != _set_deep(_mcp_servers(base).get(n))
+        }
+        origins.pop("mcp_servers")
+        if shown:
+            ran["mcp_servers"] = shown
+            origins["mcp_servers"] = max(mcp_by_name[n] for n in shown)[1]
     changed = {
         f: {"value": ran[f], "origin": origin}
         for f, origin in origins.items()
@@ -256,6 +270,15 @@ def merge(
 
 def _set_keys(quota: Mapping[str, Any] | None) -> dict[str, Any]:
     return {k: v for k, v in (quota or {}).items() if v is not None}
+
+
+def _set_deep(value: Any) -> Any:
+    """`value` without its null keys at any depth (an unset key is a null one)."""
+    if isinstance(value, dict):
+        return {k: _set_deep(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [_set_deep(v) for v in value]
+    return value
 
 
 def _quantities(resources: Mapping[str, Any] | None) -> dict[tuple[str, str], Any]:
@@ -274,16 +297,14 @@ _CHANGES: dict[str, Callable[[dict[str, Any], Any], bool]] = {
     "usage_quota": lambda raw, value: _set_keys(value) != _set_keys(raw.get("usage_quota")),
     "resources": lambda raw, value: _quantities(value) != _quantities(raw.get("resources")),
     "max_replicas": lambda raw, value: value != preset_ceiling(raw),
-    "mcp_servers": lambda raw, value: any(
-        _mcp_servers(raw).get(name) != entry for name, entry in value.items()
-    ),
+    "mcp_servers": lambda raw, value: bool(value),
 }
 
 
 def _changes(raw: dict[str, Any], field: str, value: Any) -> bool:
     """Whether the session's `field` at `value` differs from the preset's spec `raw`: null keys
     and empty sections count as unset, quantities are compared parsed ('2' is '2000m'), and
-    mcp_servers differs when an entry is new or not the preset's entry of that name."""
+    mcp_servers differs when it lists any entry (`merge` lists only those differing)."""
     if compare := _CHANGES.get(field):
         return compare(raw, value)
     stored = raw.get(field)
