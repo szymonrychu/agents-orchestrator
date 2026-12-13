@@ -132,7 +132,7 @@ def test_return_text_resumes_with_next_first_and_renders_fields():
     assert "context was kept" in kept and "Resume now" not in kept
 
 
-RETRO = "record what you learned (room notes, mind map, skills; volume_save for changed skills)"
+RETRO = "record what you learned (room notes, any-rag, skills; volume_save for changed skills)"
 
 
 @pytest.mark.parametrize(

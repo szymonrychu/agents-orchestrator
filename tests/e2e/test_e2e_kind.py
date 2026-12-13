@@ -330,7 +330,7 @@ def on_start_any_mcp(configmap: dict[str, Any]) -> dict[str, Any]:
 HIVE_ONLY_TOOLS = {"leadership_withdraw", "scale"}
 
 
-# The member list then the leader-only tools of an alone session (S-83 section 4, mindmap off).
+# The member list then the leader-only tools of an alone session (S-83 section 4).
 ALONE_SESSION_TOOLS = [
     "me", "activity", "lock", "init_scripts", "sessions_list", "session_labels",
     "session_events", "sessions_admin_list", "chat_history", "chat_notes",

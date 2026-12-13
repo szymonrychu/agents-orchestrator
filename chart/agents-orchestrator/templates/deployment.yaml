@@ -32,9 +32,6 @@ spec:
         {{- if and (eq $component "api") $.Values.taskboard.token (not $.Values.taskboard.existingSecret) }}
         checksum/taskboard-secret: {{ $.Values.taskboard.token | sha256sum }}
         {{- end }}
-        {{- if and (eq $component "api") $.Values.mindmap.token (not $.Values.mindmap.existingSecret) }}
-        checksum/mindmap-secret: {{ $.Values.mindmap.token | sha256sum }}
-        {{- end }}
         {{- if and (eq $component "api") $.Values.usage.token (not $.Values.usage.existingSecret) }}
         checksum/usage-secret: {{ $.Values.usage.token | sha256sum }}
         {{- end }}
@@ -122,9 +119,6 @@ spec:
           {{- with include "agents-orchestrator.discardHookEnv" $ }}
           {{- . | nindent 12 }}
           {{- end }}
-          {{- with include "agents-orchestrator.mindmapEnv" $ }}
-          {{- . | nindent 12 }}
-          {{- end }}
           {{- end }}
           {{- if and (eq $component "api") $cache.bucket $cacheApi.existingSecret }}
             - name: ORCH_CACHE_S3_API_ACCESS_KEY_ID
@@ -147,9 +141,6 @@ spec:
             - name: ORCH_HTTP_PORT
               value: "8000"
             {{- with include "agents-orchestrator.taskboardEnv" $ }}
-            {{- . | nindent 12 }}
-            {{- end }}
-            {{- with include "agents-orchestrator.mindmapEnv" $ }}
             {{- . | nindent 12 }}
             {{- end }}
             {{- with include "agents-orchestrator.usageEnv" $ }}

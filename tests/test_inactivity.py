@@ -157,7 +157,7 @@ def test_close_text_example():
         " work for 4 h, so the orchestrator asks you to close it. If your work is finished: post a"
         " final status (a <chat-send> envelope or a task comment) and since this session saves its"
         " workspace, write handoff notes into the workdir and record what you learned (room"
-        " notes, mind map, skills; volume_save for changed skills), then call"
+        " notes, any-rag, skills; volume_save for changed skills), then call"
         " orchestrator_self_close. If you are still working, post a progress update now to keep"
         " the session. It is never closed while you work; if it is idle after 14:05Z"
         " without a self-close or an update, it is discarded 30 s later."
@@ -210,7 +210,7 @@ def test_autoclose_text():
         " its preset, so the orchestrator asks you to wrap up. Finish or checkpoint your work,"
         " post a final status (a <chat-send> envelope or a task comment) and since this session"
         " saves its workspace, write handoff notes into the workdir and record what you learned"
-        " (room notes, mind map, skills; volume_save for changed skills), then call"
+        " (room notes, any-rag, skills; volume_save for changed skills), then call"
         " orchestrator_self_close. The session is never closed while you work; if it is idle"
         " after 14:05Z without a self-close, it is discarded 30 s later. Only the user can keep it."
     )
